@@ -91,10 +91,11 @@ void main() {
       s.dispose();
     });
 
-    testWidgets('green = 恢復 / 保持中, red = 暫停, tap calls back', (tester) async {
+    testWidgets('green = 正在運作, red = 暫停, tap calls back', (tester) async {
       var taps = 0;
       final s = await pump(tester, onTap: () => taps++);
-      expect(find.text('恢復'), findsOneWidget);
+      expect(find.text('正在運作'), findsOneWidget);
+      expect(find.text('煞車保持中'), findsNothing);
       expect(find.text('點擊暫停'), findsOneWidget);
       expect(find.byIcon(Icons.front_hand_rounded), findsOneWidget);
       final active = tester.widget<Material>(find.descendant(of: find.byKey(const ValueKey('autoHold')),
@@ -112,6 +113,19 @@ void main() {
           matching: find.byType(Material)).first);
       expect(pausedBtn.color, PortraitPanel.autoHoldRed);
       g.dispose();
+    });
+
+    testWidgets('holding: white 煞車保持中 replaces 正在運作', (tester) async {
+      final s = UIState()
+        ..isConnected = true
+        ..applyCarState(_car(holding: true));
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: Center(child: SizedBox(width: 320, height: 400,
+          child: PortraitPanel(state: s, autoHoldEnabled: true, onAutoHold: () {}))))));
+      expect(tester.takeException(), isNull);
+      expect(find.text('煞車保持中'), findsOneWidget);
+      expect(find.text('正在運作'), findsNothing);
+      expect(find.text('保持中'), findsNothing);
+      s.dispose();
     });
   });
 }

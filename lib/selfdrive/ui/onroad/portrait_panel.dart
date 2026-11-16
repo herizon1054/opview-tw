@@ -222,17 +222,17 @@ class PortraitPanel extends StatelessWidget {
     },
   );
 
-  /// Auto Hold 按鈕：顏色依 comma 回報的實際狀態（綠 = 恢復 / 作用中 / 保持中、紅 = 暫停），點擊切換。
+  /// Auto Hold 按鈕：顏色依 comma 回報的實際狀態（綠 = 正在運作 / 煞車保持中、紅 = 暫停），點擊切換。
   /// 不只靠顏色辨識：
-  ///   左：白底圓形圖示（恢復 = 手掌「保持」、暫停 = 暫停符號）
-  ///   中：小字 AUTO HOLD ＋ 大字狀態「恢復」/「暫停」
-  ///   保持中：按鈕加粗白框，狀態旁白底「保持中」標籤
+  ///   左：白底圓形圖示（運作中 = 手掌「保持」、暫停 = 暫停符號）
+  ///   中：小字 AUTO HOLD ＋ 狀態：大字「正在運作」/「暫停」；
+  ///       正在煞住車時改為白底「煞車保持中」，且按鈕加粗白框
   ///   右：白框動作鈕「點擊暫停」/「點擊恢復」（送出中顯示「切換中…」）
   Widget _autoHoldButton() {
     final paused = state.autoHoldPaused;
     final holding = state.autoHoldHolding && !paused;
     final color = paused ? autoHoldRed : autoHoldGreen;
-    final stateText = paused ? '暫停' : '恢復';
+    final stateText = paused ? '暫停' : '正在運作';
     final action = autoHoldBusy ? '切換中…' : paused ? '點擊恢復' : '點擊暫停';
     return Material(
       color: autoHoldBusy ? color.withAlpha(150) : color,
@@ -258,16 +258,20 @@ class PortraitPanel extends StatelessWidget {
                 Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
                   const Text('AUTO HOLD', style: TextStyle(color: Colors.white70, fontSize: 11,
                       fontWeight: FontWeight.w700, letterSpacing: 1, height: 1.1)),
-                  Text(stateText, style: const TextStyle(color: Colors.white, fontSize: 24,
-                      fontWeight: FontWeight.w900, height: 1.1)),
+                  if (holding)
+                    // 正在煞住車：狀態字改為白底「煞車保持中」（取代「正在運作」）
+                    Container(
+                      margin: const EdgeInsets.only(top: 1),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+                      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8)),
+                      // 白底上用深綠字，比按鈕綠更清楚
+                      child: const Text('煞車保持中', style: TextStyle(color: Color(0xFF1F7A35), fontSize: 20,
+                          fontWeight: FontWeight.w900, height: 1.1)),
+                    )
+                  else
+                    Text(stateText, style: const TextStyle(color: Colors.white, fontSize: 24,
+                        fontWeight: FontWeight.w900, height: 1.1)),
                 ]),
-                if (holding && !autoHoldBusy)
-                  Container(
-                    margin: const EdgeInsets.only(left: 10),
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8)),
-                    child: Text('保持中', style: TextStyle(color: color, fontSize: 15, fontWeight: FontWeight.w900)),
-                  ),
               ]))),
             const SizedBox(width: 8),
             // 動作鈕：明確寫出點下去會做什麼
