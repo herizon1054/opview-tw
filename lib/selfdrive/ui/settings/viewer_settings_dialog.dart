@@ -17,6 +17,7 @@ import '../onroad/stop_go_overlay.dart' show stopGoSettingIcon;
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
 import 'package:opview/services/parking/parking_config.dart';
 import 'package:opview/services/line_notifications.dart';
+import 'package:opview/selfdrive/ui/settings/help_text.dart';
 
 // 分享 / 清除 log 的結果文字（顯示在對話框底部）
 final _logResult = ValueNotifier<String?>(null);
@@ -25,60 +26,120 @@ const _muted = TextStyle(fontSize: 12, color: Colors.white54);
 const _warnColor = Colors.orangeAccent;
 
 // ---- 說明文字（ⓘ）----
-const _helpLayout = '儀表介面：opview 的版面（路況卡、儀表卡片、提示都整理在畫面上）。\n'
-    '原版介面：與 comma 螢幕相同的 openpilot 畫面。\n'
-    '儀表＋車輛資訊：儀表介面再加上右上角的車輛資訊框。';
-const _helpHudCard = '關閉後不顯示車速卡片（MAX｜車速｜前車），直向下方的空間讓給路況卡、LINE 與停車。';
-const _helpRainbow = '行駛路徑改為流動彩虹色。只在儀表介面有效，原版介面看不到。';
-const _helpHudEvery = '儀表文字約 5 Hz 更新一次，省電、減少發熱。行駛路徑與警示不降頻。';
-const _helpProximity = '行進中（20–60 km/h）前方有目標，但模型信心度只有 0.2 以上、未達 0.5（openpilot 不會當成前車），'
-    '且在行駛路徑左右 0.9 公尺內、距車頭 2 公尺（20 km/h）～3 公尺（60 km/h）內，連續 5 幀（約 0.25 秒）時：\n'
-    '・道路畫面顯示紅色箭頭\n・上方警示列顯示「碰撞注意」\n・嗶一聲（1.6 kHz；30 秒內只嗶一次）\n\n'
-    '直向、橫向都有；不受起步提醒聲音設定影響。需要 comma 端 webrtcd 已更新（送出 leadsV3）。'
-    '僅供參考，不會控制車輛。';
-const _helpDisengage = '行駛中 openpilot 解除（踩煞車、按取消、系統解除）時：\n'
-    '・滴滴兩聲（2.0 kHz，類似豐田解除定速）\n・道路畫面上方顯示藍色「巡航解除」2 秒\n\n'
-    '踩油門介入不算解除；停車中解除不提示。直向、橫向都有；不受起步提醒聲音設定影響。';
-const _helpAutoHold = '【僅限豐田 TSS2，舊款油電專用】給沒有原廠 Auto Hold 的舊款油電車；汽油車與非 TSS2 車款不會顯示。\n\n'
-    '直向時，在儀表卡片正下方顯示 Auto Hold 按鈕（優先於其他資訊），點一下切換 comma 端自動煞車維持：\n'
-    '・綠色「正在運作」（手掌圖示）：自動煞車維持作用中；正在煞住車時加白框並改為白底「煞車保持中」，點擊暫停\n'
-    '・紅色「暫停」（暫停圖示）：已暫停，保持中會立即放開，點擊恢復（恢復後停車滿 2 秒才再保持）\n\n'
-    '只在車速 60 km/h 以下、巡航未啟用時出現。按鈕顏色以 comma 回報的實際狀態為準；'
-    '暫停中車速超過 30 km/h 會自動恢復，每次發動也會重置為「恢復」。\n'
-    '需要 comma 端已開啟自動煞車維持（dp：自動煞車維持；sunnypilot：AUTO HOLD BRAKE）並更新分支；'
-    'comma 判定為豐田 TSS2 才會回報可用，按鈕才會出現。';
-const _helpStopGo = '畫面提示（道路畫面右側圓形）與聲音，直向、橫向都有。\n'
-    '只在停車中且 openpilot 未啟用時運作；提醒僅供參考，起步前請自行確認路況。';
+// 格式（由 help_text.dart 的 helpBody 排版）：
+//   第一段：一句話說明這個功能
+//   【小標】：獨立一行，顯示為粗體小標
+//   ・條列：一行一件事，換行時與文字對齊（懸掛縮排）
+//   空行：段落間距
+const _helpLayout = '選擇行車畫面的版面。\n\n'
+    '・儀表介面：opview 的版面，路況卡、儀表卡片、提示都整理在畫面上\n'
+    '・原版介面：與 comma 螢幕相同的 openpilot 畫面\n'
+    '・儀表＋車輛資訊：儀表介面再加上右上角的車輛資訊框';
+const _helpHudCard = '顯示車速卡片（MAX｜車速｜前車）。\n\n'
+    '關閉後，直向下方的空間讓給路況卡、LINE 與停車。';
+const _helpRainbow = '行駛路徑改為流動彩虹色。\n\n'
+    '只在儀表介面有效，原版介面看不到。';
+const _helpHudEvery = '儀表文字約 5 Hz 更新一次，省電、減少發熱。\n\n'
+    '行駛路徑與警示不降頻。';
+const _helpProximity = '前方有 openpilot 不會當成前車的低信心目標太靠近時提醒。僅供參考，不會控制車輛。\n\n'
+    '【觸發條件】\n'
+    '・車速 20–60 km/h\n'
+    '・模型信心度 0.2 以上、未達 0.5\n'
+    '・在行駛路徑左右 0.9 公尺內\n'
+    '・距車頭 2 公尺（20 km/h）～3 公尺（60 km/h）內\n'
+    '・連續 5 幀（約 0.25 秒）\n\n'
+    '【提醒方式】\n'
+    '・道路畫面顯示紅色箭頭\n'
+    '・上方警示列顯示「碰撞注意」\n'
+    '・嗶一聲（1.6 kHz；30 秒內只嗶一次）\n\n'
+    '【注意】\n'
+    '・直向、橫向都有\n'
+    '・不受起步提醒聲音設定影響\n'
+    '・需要 comma 端 webrtcd 已更新（送出 leadsV3）';
+const _helpDisengage = '行駛中 openpilot 解除時提醒（踩煞車、按取消、系統解除）。\n\n'
+    '【提醒方式】\n'
+    '・滴滴兩聲（2.0 kHz，類似豐田解除定速）\n'
+    '・道路畫面上方顯示藍色「巡航解除」2 秒\n\n'
+    '【注意】\n'
+    '・踩油門介入不算解除\n'
+    '・停車中解除不提示\n'
+    '・直向、橫向都有；不受起步提醒聲音設定影響';
+const _helpAutoHold = '直向時在儀表卡片正下方顯示按鈕，暫停或恢復 comma 端的自動煞車維持。\n\n'
+    '【適用車款】\n'
+    '・僅限豐田 TSS2 舊款油電車（沒有原廠 Auto Hold）\n'
+    '・汽油車、非 TSS2 車款不會出現\n\n'
+    '【按鈕】\n'
+    '・綠色「正在運作」：作用中，點一下暫停\n'
+    '・綠色白框「煞車保持中」：正在煞住車\n'
+    '・紅色「暫停」：已暫停，點一下恢復\n\n'
+    '【出現條件】\n'
+    '・車速 60 km/h 以下\n'
+    '・巡航未啟用\n'
+    '・comma 回報可用\n\n'
+    '【注意】\n'
+    '・暫停時若正在煞住車，會立即放開\n'
+    '・恢復後停車滿 2 秒才會再保持\n'
+    '・暫停中車速超過 30 km/h 自動恢復；每次發動也會恢復\n\n'
+    '【comma 端】\n'
+    '・需開啟自動煞車維持（dp：自動煞車維持；sunnypilot：AUTO HOLD BRAKE）\n'
+    '・需更新分支';
+const _helpStopGo = '【共通】\n'
+    '・畫面提示（道路畫面右側圓形）與聲音，直向、橫向都有\n'
+    '・只在停車中且 openpilot 未啟用時運作\n'
+    '・提醒僅供參考，起步前請自行確認路況';
 const _helpLeadDepart = '停在前車後方（8 公尺內）時，前車開走即提醒。\n\n$_helpStopGo';
 const _helpGreenLight = '停車且前方 8 公尺內沒有車時，模型判斷前方可通行（綠燈）即提醒。\n\n$_helpStopGo';
-const _helpStandstill = '車輛靜止時在畫面上顯示停等時間（分:秒），直向、橫向都有。';
-const _helpAlertSound = '前車起步、綠燈起步提醒要播的聲音：靜音／Google 語音／嗶嗶聲。按喇叭圖示可試聽。\n\n'
-    'Google 語音使用手機 Google 文字轉語音的台灣中文預設聲音；男聲或女聲由系統決定，'
-    '要換聲音請到系統「文字轉語音」設定更改。\n\n'
-    '近距離警示、巡航解除、車速驟降的提示音不受這個設定影響。';
-const _helpBackground = '在 opview 畫面切到其他 App 或關閉螢幕時，繼續連線並播放前車起步、綠燈起步提醒'
-    '（需開啟其中一項偵測、聲音不是靜音）。\n\n'
-    '通知列會顯示「opview 背景執行中」，可按「停止」結束；耗電與流量和前景相同。'
-    '小米等手機請把 opview 的省電策略設為「無限制」。';
-const _helpTdxKey = '交通部 TDX 的 Client ID / Client Secret。路況顯示與停車查詢共用同一組金鑰與每分鐘 5 次額度，'
-    '都使用手機定位與手機網路，不需要 comma 分支支援。';
-const _helpTdx = '前方車速、壅塞分級與路況事件，顯示在路況卡（儀表介面）或上方警示列（原版介面）。\n'
-    '國道另顯示回堵長度與前方偵測器的各車道車速。';
-const _helpTdxDrop = '國道上前方 2 公里內開始回堵（低於 40 km/h），且比本車慢 40 km/h 以上時，'
-    '顯示黃色「車速驟降」並嗶一聲（1.0 kHz；3 分鐘內不重複）。\n\n'
-    '儀表介面在路況卡，原版介面在上方警示列。關閉只取消聲音，畫面照常顯示。';
-const _helpParking = '查詢附近停車場與剩餘空位，顯示在直向資訊區。半徑與開關在停車設定裡。';
-const _helpLine = '直向資訊區顯示 LINE 訊息，每則 30 秒；與停車查詢同時開啟時，LINE 在上、停車在下。\n\n'
-    '需授權「通知存取權」；訊息內容不會寫入 log。';
-const _helpAutoEnter = '開啟後跳過主畫面，打開 App 直接進入 opview 畫面。';
-const _helpAutoFullscreen = '連線且畫面開始更新後 3 秒進入全螢幕並轉為橫向；點右上角可退出，下次連線再自動進入。';
-const _helpLog = '記錄連線、探索、WebRTC、影像、各資料收到的筆數，可分享給開發者排查問題。';
+const _helpStandstill = '車輛靜止時在畫面上顯示停等時間（分:秒）。\n\n'
+    '直向、橫向都有。';
+const _helpAlertSound = '前車起步、綠燈起步提醒要播的聲音。按喇叭圖示可試聽。\n\n'
+    '【選項】\n'
+    '・靜音\n'
+    '・Google 語音：手機 Google 文字轉語音的台灣中文預設聲音\n'
+    '・嗶嗶聲\n\n'
+    '【注意】\n'
+    '・男聲或女聲由系統決定，要換請到系統「文字轉語音」設定\n'
+    '・近距離警示、巡航解除、車速驟降的提示音不受這個設定影響';
+const _helpBackground = '切到其他 App 或關閉螢幕時，繼續連線並播放前車起步、綠燈起步提醒。\n\n'
+    '【需要】\n'
+    '・開啟前車起步或綠燈起步其中一項\n'
+    '・提醒聲音不是靜音\n\n'
+    '【注意】\n'
+    '・通知列會顯示「opview 背景執行中」，按「停止」可結束\n'
+    '・耗電與流量和前景相同\n'
+    '・小米等手機請把 opview 的省電策略設為「無限制」';
+const _helpTdxKey = '交通部 TDX 的 Client ID / Client Secret。\n\n'
+    '・路況顯示與停車查詢共用同一組金鑰\n'
+    '・每分鐘 5 次額度（兩者合計）\n'
+    '・使用手機定位與手機網路，不需要 comma 分支支援';
+const _helpTdx = '顯示前方車速、壅塞分級與路況事件。\n\n'
+    '・儀表介面：顯示在路況卡\n'
+    '・原版介面：顯示在上方警示列\n'
+    '・國道另顯示回堵長度與前方偵測器的各車道車速';
+const _helpTdxDrop = '國道前方開始回堵時提醒。\n\n'
+    '【觸發條件】\n'
+    '・前方 2 公里內開始回堵（低於 40 km/h）\n'
+    '・比本車慢 40 km/h 以上\n\n'
+    '【提醒方式】\n'
+    '・顯示黃色「車速驟降」（儀表介面在路況卡，原版介面在上方警示列）\n'
+    '・嗶一聲（1.0 kHz；3 分鐘內不重複）\n\n'
+    '關閉只取消聲音，畫面照常顯示。';
+const _helpParking = '查詢附近停車場與剩餘空位，顯示在直向資訊區。\n\n'
+    '半徑與開關在停車設定裡。';
+const _helpLine = '直向資訊區顯示 LINE 訊息。\n\n'
+    '・每則顯示 30 秒\n'
+    '・與停車查詢同時開啟時，LINE 在上、停車在下\n'
+    '・需授權「通知存取權」\n'
+    '・訊息內容不會寫入 log';
+const _helpAutoEnter = '打開 App 時跳過主畫面，直接進入 opview 畫面。';
+const _helpAutoFullscreen = '連線且畫面開始更新後 3 秒，自動進入全螢幕並轉為橫向。\n\n'
+    '點右上角可退出，下次連線再自動進入。';
+const _helpLog = '記錄連線、探索、WebRTC、影像與各資料收到的筆數，可分享給開發者排查問題。';
 
 Future<void> _showHelp(BuildContext context, String title, String text) => showDialog<void>(
   context: context,
   builder: (ctx) => AlertDialog(
     title: Text(title),
-    content: SingleChildScrollView(child: Text(text, style: const TextStyle(height: 1.45))),
+    content: SingleChildScrollView(child: helpBody(ctx, text)),
     actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('知道了'))],
   ));
 
@@ -209,8 +270,8 @@ class ViewerSettingsDialog extends StatelessWidget {
             _switch(icon: const Icon(Icons.pause_circle_filled_rounded, color: Color(0xFF4A90D9)),
               title: '巡航解除提示', help: _helpDisengage,
               value: settings.disengageAlert, onChanged: settings.setDisengageAlert),
-            _switch(icon: const Icon(Icons.local_parking_rounded, color: Color(0xFFFF3B30)),
-              title: 'Auto Hold 按鈕（TSS2 舊款油電專用）', help: _helpAutoHold,
+            _switch(icon: const Icon(Icons.front_hand_rounded, color: Color(0xFF2EAD4B)), // 與按鈕「正在運作」同圖示同色
+              title: '自動煞車維持按鈕', status: '僅限 TSS2 舊款油電', help: _helpAutoHold,
               value: settings.autoHoldButton, onChanged: settings.setAutoHoldButton),
 
             // ── 停等與起步 ──
