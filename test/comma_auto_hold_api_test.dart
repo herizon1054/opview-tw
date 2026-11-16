@@ -91,22 +91,26 @@ void main() {
       s.dispose();
     });
 
-    testWidgets('red = 恢復, green = 暫停, tap calls back', (tester) async {
+    testWidgets('green = 恢復 / 保持中, red = 暫停, tap calls back', (tester) async {
       var taps = 0;
       final s = await pump(tester, onTap: () => taps++);
-      expect(find.text('AUTO HOLD 恢復'), findsOneWidget);
-      final red = tester.widget<Material>(find.descendant(of: find.byKey(const ValueKey('autoHold')),
+      expect(find.text('恢復'), findsOneWidget);
+      expect(find.text('點擊暫停'), findsOneWidget);
+      expect(find.byIcon(Icons.front_hand_rounded), findsOneWidget);
+      final active = tester.widget<Material>(find.descendant(of: find.byKey(const ValueKey('autoHold')),
           matching: find.byType(Material)).first);
-      expect(red.color, PortraitPanel.autoHoldRed.withAlpha(235));
-      await tester.tap(find.text('AUTO HOLD 恢復'));
+      expect(active.color, PortraitPanel.autoHoldGreen);
+      await tester.tap(find.text('點擊暫停'));
       expect(taps, 1);
       s.dispose();
 
       final g = await pump(tester, paused: true);
-      expect(find.text('AUTO HOLD 暫停'), findsOneWidget);
-      final green = tester.widget<Material>(find.descendant(of: find.byKey(const ValueKey('autoHold')),
+      expect(find.text('暫停'), findsOneWidget);
+      expect(find.text('點擊恢復'), findsOneWidget);
+      expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
+      final pausedBtn = tester.widget<Material>(find.descendant(of: find.byKey(const ValueKey('autoHold')),
           matching: find.byType(Material)).first);
-      expect(green.color, PortraitPanel.autoHoldGreen.withAlpha(235));
+      expect(pausedBtn.color, PortraitPanel.autoHoldRed);
       g.dispose();
     });
   });

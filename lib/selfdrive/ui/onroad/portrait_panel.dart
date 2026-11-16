@@ -1,8 +1,8 @@
 // 直向 opview 的下方資訊區（方案 B）：影像在上方完整顯示，這裡放在影像與操作列之間。
 //
-//   ┌ Auto Hold 按鈕（紅 = 恢復 / 綠 = 暫停）            ┐  ← 優先級最高：顯示設定開啟、60 km/h 以下、巡航未啟用、
-//   │                                                  │     comma 回報可用時才出現，出現時其他區塊讓出空間
-//   │ ◀ 儀表卡片：MAX ｜ 車速 ｜ 前車距離 / 車頭時距 ▶   │  ← 兩側為方向燈箭頭；v21 卡片變矮、字級不變
+//   ┌ ◀ 儀表卡片：MAX ｜ 車速 ｜ 前車距離 / 車頭時距 ▶  ┐  ← 兩側為方向燈箭頭；v21 卡片變矮、字級不變
+//   │ Auto Hold 按鈕（綠 = 恢復 / 紅 = 暫停）            │  ← 儀表卡片正下方；空間分配優先級最高：顯示設定開啟、
+//   │                                                  │     60 km/h 以下、巡航未啟用、comma 回報可用時才出現
 //   │   （v21 移除上方徽章列：ENGAGED / 資料中斷 / EXPERIMENTAL / opview）│
 //   │ 路況卡：前方車速＋國道回堵＋車道車速（TdxRouteCard）│  ← 有 TDX 資料才顯示（橫向同一張卡，在左上角）
 //   │ LINE 通知（每則 30 秒）                          │  ← 有訊息才出現
@@ -47,7 +47,8 @@ class PortraitPanel extends StatelessWidget {
   });
 
   // Auto Hold 按鈕高度（與下方卡片間距 gap）
-  static const double autoHoldH = 52;
+  static const double autoHoldH = 56;
+  // 綠 = 恢復（作用中 / 保持中）、紅 = 暫停
   static const autoHoldRed = Color(0xFFE53935), autoHoldGreen = Color(0xFF2EAD4B);
 
   /// Auto Hold 按鈕是否顯示：顯示設定開啟、已連線且資料未中斷、comma 回報可用、60 km/h 以下、巡航未啟用
@@ -165,10 +166,6 @@ class PortraitPanel extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (holdH > 0) ...[
-              SizedBox(key: const ValueKey('autoHold'), height: holdH, child: _autoHoldButton()),
-              const SizedBox(height: gap),
-            ],
             // 上方徽章列（ENGAGED / 資料中斷 / EXPERIMENTAL / opview）已移除，空間給下方；
             // 連線狀態仍由卡片顏色與卡片內 LIVE TELEMETRY / TELEMETRY STALE 表示
             if (showCard)
@@ -177,6 +174,11 @@ class PortraitPanel extends StatelessWidget {
                 height: cardBoxH,
                 child: _cardWithBlinkers(cardH, cardBoxH, w - 2 * pad),
               ),
+            // Auto Hold 按鈕：儀表卡片正下方（沒有卡片時在最上方）
+            if (holdH > 0) ...[
+              if (showCard) const SizedBox(height: gap),
+              SizedBox(key: const ValueKey('autoHold'), height: holdH, child: _autoHoldButton()),
+            ],
             if (routeH > 0) ...[
               const SizedBox(height: gap),
               SizedBox(key: const ValueKey('route'), height: routeH,
@@ -220,36 +222,61 @@ class PortraitPanel extends StatelessWidget {
     },
   );
 
-  /// Auto Hold 按鈕：顏色依 comma 回報的實際狀態（紅 = 恢復 / 作用中、綠 = 暫停），點擊切換
+  /// Auto Hold 按鈕：顏色依 comma 回報的實際狀態（綠 = 恢復 / 作用中 / 保持中、紅 = 暫停），點擊切換。
+  /// 不只靠顏色辨識：
+  ///   左：白底圓形圖示（恢復 = 手掌「保持」、暫停 = 暫停符號）
+  ///   中：小字 AUTO HOLD ＋ 大字狀態「恢復」/「暫停」
+  ///   保持中：按鈕加粗白框，狀態旁白底「保持中」標籤
+  ///   右：白框動作鈕「點擊暫停」/「點擊恢復」（送出中顯示「切換中…」）
   Widget _autoHoldButton() {
     final paused = state.autoHoldPaused;
-    final color = paused ? autoHoldGreen : autoHoldRed;
-    final label = paused ? 'AUTO HOLD 暫停' : 'AUTO HOLD 恢復';
-    final hint = autoHoldBusy ? '切換中…' : paused ? '點擊恢復' : '點擊暫停';
+    final holding = state.autoHoldHolding && !paused;
+    final color = paused ? autoHoldRed : autoHoldGreen;
+    final stateText = paused ? '暫停' : '恢復';
+    final action = autoHoldBusy ? '切換中…' : paused ? '點擊恢復' : '點擊暫停';
     return Material(
-      color: color.withAlpha(autoHoldBusy ? 150 : 235),
-      borderRadius: BorderRadius.circular(14),
+      color: autoHoldBusy ? color.withAlpha(150) : color,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: holding ? const BorderSide(color: Colors.white, width: 3) : BorderSide.none,
+      ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: autoHoldBusy ? null : onAutoHold,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
           child: Row(children: [
-            Icon(paused ? Icons.play_circle_fill_rounded : Icons.pause_circle_filled_rounded,
-                color: Colors.white, size: 28),
+            // 白底圓形圖示：形狀與狀態對應，色弱也能分辨
+            Container(
+              width: 36, height: 36,
+              decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+              child: Icon(paused ? Icons.pause_rounded : Icons.front_hand_rounded, color: color, size: 24),
+            ),
             const SizedBox(width: 10),
             Expanded(child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft,
-              child: Text(label, style: const TextStyle(color: Colors.white, fontSize: 20,
-                  fontWeight: FontWeight.w800, letterSpacing: .5)))),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('AUTO HOLD', style: TextStyle(color: Colors.white70, fontSize: 11,
+                      fontWeight: FontWeight.w700, letterSpacing: 1, height: 1.1)),
+                  Text(stateText, style: const TextStyle(color: Colors.white, fontSize: 24,
+                      fontWeight: FontWeight.w900, height: 1.1)),
+                ]),
+                if (holding && !autoHoldBusy)
+                  Container(
+                    margin: const EdgeInsets.only(left: 10),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8)),
+                    child: Text('保持中', style: TextStyle(color: color, fontSize: 15, fontWeight: FontWeight.w900)),
+                  ),
+              ]))),
             const SizedBox(width: 8),
-            if (state.autoHoldHolding && !paused && !autoHoldBusy)
-              Container(
-                margin: const EdgeInsets.only(right: 8),
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8)),
-                child: Text('保持中', style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w900)),
-              ),
-            Text(hint, style: const TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.w600)),
+            // 動作鈕：明確寫出點下去會做什麼
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.white, width: 1.5)),
+              child: Text(action, style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w700)),
+            ),
           ]),
         ),
       ),
