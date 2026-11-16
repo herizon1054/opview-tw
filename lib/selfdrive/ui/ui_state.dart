@@ -99,6 +99,16 @@ class UIState extends ChangeNotifier {
   // carState.standstill / gasPressed（停等計時、前車 / 綠燈起步偵測）
   bool standstill = false;
   bool gasPressed = false;
+  // carState.cruiseState.enabled（webrtcd 有送才有；Auto Hold 按鈕巡航中不顯示）
+  bool cruiseEnabled = false;
+  // Auto Hold（comma 端豐田自動煞車維持）實際狀態：webrtcd 附在 carState 的 opviewAutoHold
+  //   autoHoldAvailable：comma 端功能已啟用且車輛符合（舊版 comma 不送 → false，按鈕不顯示）
+  //   autoHoldPaused：已被 opview 暫停；autoHoldHolding：正在保持（煞住車）
+  bool autoHoldAvailable = false;
+  bool autoHoldPaused = false;
+  bool autoHoldHolding = false;
+  /// Auto Hold 按鈕顯示條件（不含顯示設定開關與連線狀態）：comma 端可用、車速 60 km/h 以下、openpilot / 巡航未啟用
+  bool get autoHoldButtonEligible => autoHoldAvailable && vEgo * 3.6 < 60 && !enabled && !cruiseEnabled;
   bool experimentalMode = false;
   String alertText1 = '';
   String alertText2 = '';
@@ -410,6 +420,12 @@ class UIState extends ChangeNotifier {
     vEgo = (data['vEgo'] as num?)?.toDouble() ?? 0.0;
     standstill = data['standstill'] == true;
     gasPressed = data['gasPressed'] == true;
+    final cruise = data['cruiseState'];
+    cruiseEnabled = cruise is Map && cruise['enabled'] == true;
+    final hold = data['opviewAutoHold'];
+    autoHoldAvailable = hold is Map && hold['available'] == true;
+    autoHoldPaused = autoHoldAvailable && hold['paused'] == true;
+    autoHoldHolding = autoHoldAvailable && hold['holding'] == true;
     vEgoCluster = (data['vEgoCluster'] as num?)?.toDouble() ?? 0.0;
     vCruiseCluster = (data['vCruiseCluster'] as num?)?.toDouble() ?? 0.0;
     if (!vEgoClusterSeen && vEgoCluster != 0.0) vEgoClusterSeen = true;

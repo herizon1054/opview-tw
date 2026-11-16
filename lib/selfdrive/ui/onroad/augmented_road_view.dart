@@ -23,6 +23,7 @@ import 'vehicle_details.dart';
 import '../settings/viewer_settings_dialog.dart';
 import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/services/comma_experimental_api.dart';
+import 'package:opview/services/comma_auto_hold_api.dart';
 import 'package:opview/services/comma_models_api.dart' show CommaApiException;
 import 'package:opview/services/parking/parking_config.dart';
 import 'package:opview/services/viewer_system.dart' as system;
@@ -267,6 +268,36 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
       say(e is CommaApiException ? e.message : '連不到 comma，實驗模式未切換');
     } finally {
       if (mounted) setState(() => _expBusy = false);
+    }
+  }
+
+  bool _autoHoldBusy = false;
+
+  /// Auto Hold 按鈕（直向道路畫面下方）：暫停 ↔ 恢復。按鈕顏色以 comma 回報（carState.opviewAutoHold）為準。
+  Future<void> _toggleAutoHold() async {
+    if (_autoHoldBusy) return;
+    final host = widget.opHost?.call();
+    void say(String text) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 2)));
+    }
+    if (host == null || host.isEmpty || !widget.uiState.isConnected) {
+      say('未連線 comma，無法切換 Auto Hold');
+      return;
+    }
+    final want = !widget.uiState.autoHoldPaused;
+    setState(() => _autoHoldBusy = true);
+    try {
+      final now = await setCommaAutoHoldPaused(host, want);
+      debugPrint('[opview] Auto Hold：要求 ${want ? '暫停' : '恢復'} → comma 回報 ${now ? '暫停' : '恢復'}');
+      say(now == want ? (now ? 'Auto Hold 已暫停' : 'Auto Hold 已恢復') : 'comma 未切換 Auto Hold');
+    } catch (e) {
+      debugPrint('[opview] Auto Hold 切換失敗：$e');
+      say(e is CommaApiException ? e.message : '連不到 comma，Auto Hold 未切換');
+    } finally {
+      if (mounted) setState(() => _autoHoldBusy = false);
     }
   }
 
@@ -622,9 +653,16 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                 widget.uiState.tdxDropText, freewayInfoKey(widget.uiState),
                 widget.uiState.leftBlinker, widget.uiState.rightBlinker,
                 widget.settings?.lineNotify ?? false, ParkingConfig.instance.enabled,
-                widget.uiState.hideHudCard),
+                widget.uiState.hideHudCard,
+                // Auto Hold 按鈕：出現 / 消失、顏色、保持中、送出中都要立即重畫（不等儀表節流）
+                (PortraitPanel.showAutoHold(widget.uiState,
+                    enabled: widget.settings?.autoHoldButton ?? false, stale: _stale),
+                  widget.uiState.autoHoldPaused, widget.uiState.autoHoldHolding, _autoHoldBusy)),
               builder: () => PortraitPanel(state: widget.uiState, stale: _stale,
-                  lineEnabled: widget.settings?.lineNotify ?? false),
+                  lineEnabled: widget.settings?.lineNotify ?? false,
+                  autoHoldEnabled: widget.settings?.autoHoldButton ?? false,
+                  autoHoldBusy: _autoHoldBusy,
+                  onAutoHold: _toggleAutoHold),
             ),
           ),
         )),

@@ -1,6 +1,8 @@
 // 直向 opview 的下方資訊區（方案 B）：影像在上方完整顯示，這裡放在影像與操作列之間。
 //
-//   ┌ ◀ 儀表卡片：MAX ｜ 車速 ｜ 前車距離 / 車頭時距 ▶  ┐  ← 兩側為方向燈箭頭；v21 卡片變矮、字級不變
+//   ┌ Auto Hold 按鈕（紅 = 恢復 / 綠 = 暫停）            ┐  ← 優先級最高：顯示設定開啟、60 km/h 以下、巡航未啟用、
+//   │                                                  │     comma 回報可用時才出現，出現時其他區塊讓出空間
+//   │ ◀ 儀表卡片：MAX ｜ 車速 ｜ 前車距離 / 車頭時距 ▶   │  ← 兩側為方向燈箭頭；v21 卡片變矮、字級不變
 //   │   （v21 移除上方徽章列：ENGAGED / 資料中斷 / EXPERIMENTAL / opview）│
 //   │ 路況卡：前方車速＋國道回堵＋車道車速（TdxRouteCard）│  ← 有 TDX 資料才顯示（橫向同一張卡，在左上角）
 //   │ LINE 通知（每則 30 秒）                          │  ← 有訊息才出現
@@ -28,12 +30,29 @@ class PortraitPanel extends StatelessWidget {
   final bool stale;
   /// 顯示設定「顯示 LINE 通知」
   final bool lineEnabled;
+  /// 顯示設定「Auto Hold 按鈕（直向）」
+  final bool autoHoldEnabled;
+  /// Auto Hold 暫停 / 恢復請求送出中
+  final bool autoHoldBusy;
+  /// 點擊 Auto Hold 按鈕（null = 不顯示按鈕）
+  final VoidCallback? onAutoHold;
   const PortraitPanel({
     super.key,
     required this.state,
     this.stale = false,
     this.lineEnabled = false,
+    this.autoHoldEnabled = false,
+    this.autoHoldBusy = false,
+    this.onAutoHold,
   });
+
+  // Auto Hold 按鈕高度（與下方卡片間距 gap）
+  static const double autoHoldH = 52;
+  static const autoHoldRed = Color(0xFFE53935), autoHoldGreen = Color(0xFF2EAD4B);
+
+  /// Auto Hold 按鈕是否顯示：顯示設定開啟、已連線且資料未中斷、comma 回報可用、60 km/h 以下、巡航未啟用
+  static bool showAutoHold(UIState state, {required bool enabled, required bool stale}) =>
+      enabled && !stale && state.isConnected && state.autoHoldButtonEligible;
 
   // v20：TDX 與 LINE 字級 ×1.3
   static const double fontZoom = 1.3;
@@ -101,6 +120,9 @@ class PortraitPanel extends StatelessWidget {
     builder: (context, box) {
       final w = box.maxWidth;
       final modern = state.modernOverlay;
+      // Auto Hold 按鈕優先級最高：先扣掉它的高度，卡片 / 路況 / LINE / 停車用剩下的空間
+      final holdH = onAutoHold != null && showAutoHold(state, enabled: autoHoldEnabled, stale: stale)
+          ? math.min(autoHoldH, math.max(0.0, box.maxHeight - topPad)) : 0.0;
       // 路況卡（前方車速＋國道資訊），高度依內容行數
       final routeH = modern && !stale && TdxRouteCard.visible(state, withAlerts: true)
           ? TdxRouteCard.heightFor(state, fontZoom, withAlerts: true) : 0.0;
@@ -109,6 +131,7 @@ class PortraitPanel extends StatelessWidget {
       // 剩餘高度不夠時再一起縮（短螢幕不溢出）
       final fixed =
           topPad +
+          (holdH > 0 ? holdH + gap : 0) +
           (routeH > 0 ? routeH + gap : 0) +
           8 +
           // 開啟 LINE 時，卡片大小以「LINE 至少兩行」計算（不論當下有沒有訊息），卡片不會因訊息跳動
@@ -126,6 +149,7 @@ class PortraitPanel extends StatelessWidget {
 
       final used =
           topPad +
+          (holdH > 0 ? holdH + gap : 0) +
           (showCard ? cardBoxH : 0) +
           (routeH > 0 ? gap + routeH : 0);
       // 下方剩餘高度：LINE 與停車共用（各自上方間距 8，底部留 8），分配規則見 splitRest
@@ -141,6 +165,10 @@ class PortraitPanel extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (holdH > 0) ...[
+              SizedBox(key: const ValueKey('autoHold'), height: holdH, child: _autoHoldButton()),
+              const SizedBox(height: gap),
+            ],
             // 上方徽章列（ENGAGED / 資料中斷 / EXPERIMENTAL / opview）已移除，空間給下方；
             // 連線狀態仍由卡片顏色與卡片內 LIVE TELEMETRY / TELEMETRY STALE 表示
             if (showCard)
@@ -191,6 +219,42 @@ class PortraitPanel extends StatelessWidget {
       );
     },
   );
+
+  /// Auto Hold 按鈕：顏色依 comma 回報的實際狀態（紅 = 恢復 / 作用中、綠 = 暫停），點擊切換
+  Widget _autoHoldButton() {
+    final paused = state.autoHoldPaused;
+    final color = paused ? autoHoldGreen : autoHoldRed;
+    final label = paused ? 'AUTO HOLD 暫停' : 'AUTO HOLD 恢復';
+    final hint = autoHoldBusy ? '切換中…' : paused ? '點擊恢復' : '點擊暫停';
+    return Material(
+      color: color.withAlpha(autoHoldBusy ? 150 : 235),
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: autoHoldBusy ? null : onAutoHold,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(children: [
+            Icon(paused ? Icons.play_circle_fill_rounded : Icons.pause_circle_filled_rounded,
+                color: Colors.white, size: 28),
+            const SizedBox(width: 10),
+            Expanded(child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft,
+              child: Text(label, style: const TextStyle(color: Colors.white, fontSize: 20,
+                  fontWeight: FontWeight.w800, letterSpacing: .5)))),
+            const SizedBox(width: 8),
+            if (state.autoHoldHolding && !paused && !autoHoldBusy)
+              Container(
+                margin: const EdgeInsets.only(right: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8)),
+                child: Text('保持中', style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w900)),
+              ),
+            Text(hint, style: const TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.w600)),
+          ]),
+        ),
+      ),
+    );
+  }
 
   /// 儀表卡片置中、寬度為原本的 90%；兩側固定留方向燈欄位（不亮時空白，卡片不會跳動），
   /// 與橫向 DashboardHud 相同位置邏輯。卡片縮窄後多出的寬度給方向燈箭頭（上限 卡片高 × 0.42）。
