@@ -50,7 +50,10 @@ const leadBoxRed = Color(0xFFFF2D2D);
 // - 純色（HSL 飽和 1、亮度 .5），透明度遠近一致約 50%（不往遠處淡出）
 const _rainbowDegPerMeter = 3.4;
 const _rainbowDegPerSec = 50.0;
-const _rainbowAlpha = .5;
+// 路徑邊線（一般、彩虹相同）：近 67% → 尾端 10%
+const _pathEdgeNearAlpha = 0xAA, _pathEdgeFarAlpha = 0x1A;
+const _rainbowAlpha = .5;      // 彩虹路徑最近處 50%
+const _rainbowFarAlpha = .05;  // 彩虹路徑最遠處 5%（與一般路徑相同，越遠越透明）
 const _rainbowMaxStops = 24;
 
 // 前車鎖定框：以車身尺寸投影到畫面（距離越近框越大），超過原本上限（85 × 縮放）時改為「近距離樣式」
@@ -213,9 +216,7 @@ class ModelRendererPainter extends CustomPainter {
         // 糖果色等多彩配色：近 → 遠三色漸層
         _drawGradientPolygon(canvas, pathPoly, UiPalette.current.pathGradient, [0.0, 0.6, 1.0]);
       }
-      final outline = Path()..addPolygon(pathPoly, true);
-      canvas.drawPath(outline, Paint()..color = UiPalette.current.accent.withAlpha(0xAA)
-        ..style = PaintingStyle.stroke..strokeWidth = 2);
+      _drawPathEdges(canvas, pathPoly);
       return;
     }
     if (state.experimentalMode) {
@@ -231,14 +232,41 @@ class ModelRendererPainter extends CustomPainter {
     _drawGradientPolygon(canvas, pathPoly, colors, [0.0, 0.5, 1.0]);
   }
 
+  /// 儀表介面路徑外框：只畫左右兩條邊線，不畫兩端的封口（原本封閉多邊形外框在最遠端會多一條橫線）；
+  /// 邊線由近到遠線性漸淡：近 67%（0xAA）→ 尾端 10%（0x1A）；最遠端不畫封口橫線。一般、彩虹模式相同。
+  /// pathPoly = 左邊（近 → 遠）＋ 右邊（遠 → 近），見 _mapLineToPolygon。
+  void _drawPathEdges(Canvas canvas, List<Offset> pathPoly) {
+    if (pathPoly.length < 4 || pathPoly.length.isOdd) return;
+    final k = pathPoly.length ~/ 2;
+    var minY = double.infinity, maxY = double.negativeInfinity;
+    for (final p in pathPoly) {
+      if (p.dy < minY) minY = p.dy;
+      if (p.dy > maxY) maxY = p.dy;
+    }
+    if (maxY - minY < 1) return;
+    final accent = UiPalette.current.accent;
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2
+      ..strokeJoin = StrokeJoin.round
+      ..shader = ui.Gradient.linear(Offset(0, maxY), Offset(0, minY),
+          [accent.withAlpha(_pathEdgeNearAlpha), accent.withAlpha(_pathEdgeFarAlpha)], const [0.0, 1.0]);
+    final edges = Path()
+      ..addPolygon(pathPoly.sublist(0, k), false)   // 左邊：近 → 遠
+      ..addPolygon(pathPoly.sublist(k), false);     // 右邊：遠 → 近
+    canvas.drawPath(edges, paint);
+  }
+
   /// 彩虹模式：沿路徑排列的彩虹色帶（色相依路徑點的實際距離），隨時間流動。
   /// 每次 modelV2 更新重畫（約 20 Hz），以牆鐘決定相位，不需要另外的動畫計時器。
   void _drawRainbowPath(Canvas canvas, List<Offset> pathPoly, double maxDist) {
     if (pathPoly.length < 3) return;
     final t = DateTime.now().millisecondsSinceEpoch / 1000.0;
     final phase = (t * _rainbowDegPerSec) % 360.0;
-    Color colorAt(double d) => HSLColor.fromAHSL(
-        _rainbowAlpha, (d * _rainbowDegPerMeter - phase) % 360.0, 1.0, .5).toColor();
+    // 透明度隨畫面位置 f（0 = 最近、1 = 最遠）遞減：近 _rainbowAlpha → 遠 _rainbowFarAlpha，越遠越透明
+    Color colorAt(double d, double f) => HSLColor.fromAHSL(
+        _rainbowAlpha + (_rainbowFarAlpha - _rainbowAlpha) * f.clamp(0.0, 1.0).toDouble(),
+        (d * _rainbowDegPerMeter - phase) % 360.0, 1.0, .5).toColor();
 
     // 漸層範圍 = 多邊形上下界（同 _drawGradientPolygon）
     var minY = double.infinity, maxY = double.negativeInfinity;
@@ -277,7 +305,7 @@ class ModelRendererPainter extends CustomPainter {
       if (over) break;
     }
     if (dist.isEmpty) {
-      _drawPolygon(canvas, pathPoly, colorAt(0));
+      _drawGradientPolygon(canvas, pathPoly, [colorAt(0, 0), colorAt(0, 1)], const [0.0, 1.0]);
       return;
     }
 
@@ -285,23 +313,23 @@ class ModelRendererPainter extends CustomPainter {
     final colors = <Color>[], stops = <double>[];
     final step = max(1, (dist.length / _rainbowMaxStops).ceil());
     if (pos.first > 0) {
-      colors.add(colorAt(dist.first));
+      colors.add(colorAt(dist.first, 0));
       stops.add(0.0);
     }
     for (var i = 0; i < dist.length; i += step) {
-      colors.add(colorAt(dist[i]));
+      colors.add(colorAt(dist[i], pos[i]));
       stops.add(pos[i]);
     }
     if (stops.last < pos.last) {
-      colors.add(colorAt(dist.last));
+      colors.add(colorAt(dist.last, pos.last));
       stops.add(pos.last);
     }
     if (stops.last < 1) {
-      colors.add(colorAt(dist.last));
+      colors.add(colorAt(dist.last, 1));
       stops.add(1.0);
     }
     if (colors.length < 2) {
-      _drawPolygon(canvas, pathPoly, colors.first);
+      _drawGradientPolygon(canvas, pathPoly, [colors.first, colorAt(dist.last, 1)], const [0.0, 1.0]);
       return;
     }
     _drawGradientPolygon(canvas, pathPoly, colors, stops);

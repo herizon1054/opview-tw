@@ -46,7 +46,8 @@ void main() {
     final teal = opPaletteById('teal');
     expect(teal.multi(0), isNull);
     expect(teal.swatch, [teal.accent]);
-    expect(teal.pathGradient, const [Color(0x882CD4C3), Color(0x552CD4C3), Color(0x102CD4C3)]); // 改版前路徑色
+    // 路徑：近 50% → 遠 5%（2026-11-17 起；色相仍為改版前的 0x2CD4C3）
+    expect(teal.pathGradient, const [Color(0x802CD4C3), Color(0x3B2CD4C3), Color(0x0D2CD4C3)]);
     final candy = opPaletteById('candy');
     expect(candy.name, '糖果色');
     expect(candy.swatch.length, 5);

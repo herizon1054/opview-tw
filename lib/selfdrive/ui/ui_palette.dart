@@ -73,12 +73,14 @@ class OpPalette {
   /// 預覽用的色點（多彩配色顯示全部，單色只有主色）
   List<Color> get swatch => multiColors ?? [accent];
 
-  /// 行駛路徑漸層（近 0x88 → 中 0x55 → 遠 0x10）
+  /// 行駛路徑漸層：透明度由近到遠線性遞減，近 50%（0x80）→ 中 23%（0x3B，位置 0.6，線性）→ 遠 5%（0x0D）
+  /// （彩虹路徑同樣 50% → 5%，見 model_renderer.dart _rainbowAlpha / _rainbowFarAlpha）
+  static const pathNearAlpha = 0x80, pathMidAlpha = 0x3B, pathFarAlpha = 0x0D;
   List<Color> get pathGradient {
     final c = pathColors;
     return c == null || c.length < 3
-        ? [path.withAlpha(0x88), path.withAlpha(0x55), path.withAlpha(0x10)]
-        : [c[0].withAlpha(0x88), c[1].withAlpha(0x55), c[2].withAlpha(0x10)];
+        ? [path.withAlpha(pathNearAlpha), path.withAlpha(pathMidAlpha), path.withAlpha(pathFarAlpha)]
+        : [c[0].withAlpha(pathNearAlpha), c[1].withAlpha(pathMidAlpha), c[2].withAlpha(pathFarAlpha)];
   }
 
   /// 面板內分隔線
