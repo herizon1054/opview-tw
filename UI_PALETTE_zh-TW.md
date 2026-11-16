@@ -25,8 +25,7 @@
 | 項目 | 位置 | 欄位 |
 |---|---|---|
 | 車速錶 ENGAGED 色、LIVE、側欄 / 操作列圖示、退出全螢幕鈕 | dashboard_hud、augmented_road_view | `accent` |
-| 前車鎖定框（遠 / 近；**20 m 內固定亮紅 `#FF2D2D`，不跟配色**）、行駛路徑外框 | model_renderer | `accent` |
-| 行駛路徑漸層填色 | model_renderer | `path` |
+| 前車鎖定框（遠 / 近；**20 m 內固定亮紅 `#FF2D2D`，不跟配色**）、彩虹路徑邊線 | model_renderer | `accent` |
 | 側欄、直向操作列、LINE 標籤底 | augmented_road_view、portrait_panel | `card` |
 | 側欄 / 操作列按鈕、退出全螢幕鈕底 | augmented_road_view | `raised` |
 | 儀表卡片、路況卡、停車、車輛資訊、TDX 跑馬燈面板 | `opviewPanel()`、tdx_marquee | `panelFill` / `panelBorder` |
@@ -109,3 +108,20 @@
 主畫面較淡：背景 `#2A1D33`，車型卡片染薰衣草，四顆按鈕依序染桃紅 / 橘 / 粉紅 / 奶油，標題 o-p-v-i-e-w 每字一色。行車畫面維持深底（夜間不刺眼）。原圖的顏色都調亮一階，在黑底與陽光下比較清楚。
 - 2026-11-16 f：糖果色主畫面改淡、更繽紛（淡梅紫底、卡片 / 按鈕各染一色、彩色標題）。
 - 2026-11-17：預測線（一般 / 彩虹）填色透明度統一為近 50% → 遠 5%；外框只畫左右邊線（不畫尾端封口橫線），邊線近 67% → 尾端 10%。
+- 2026-11-17 b：行駛預測線改為與 openpilot 原版相同，不跟介面配色；彩虹只在 openpilot 啟用時顯示。
+
+## 行駛預測線（與 openpilot 原版相同）
+
+依 openpilot `selfdrive/ui/onroad/model_renderer.py` 的 `_draw_path`（已對照 dplcc 分支原始碼），opview 原版介面原本就是這套，現在儀表介面也一樣：
+
+| 狀態 | 顏色 | 透明度（近 → 中 → 遠） |
+|---|---|---|
+| 允許油門（`longitudinalPlan.allowThrottle`） | `THROTTLE_COLORS` 綠 rgb(13,248,122) → rgb(114,255,92) | 40% → 35% → 0% |
+| 不允許油門（收油門） | `NO_THROTTLE_COLORS` 白灰 rgb(242,242,242) | 40% → 35% → 0% |
+| 兩者切換 | 一階濾波 τ = 0.25 s 漸變 | |
+| 實驗模式 | 依模型 `acceleration.x`：色相 = clip(60 + a×35, 0, 120)（綠加速 → 黃 → 紅減速）、飽和度 = min(\|a\|×1.5, 1) | 0.4 → 0（畫面高度 37.5%～75%） |
+
+- 原版沒有外框線，所以非彩虹時不畫邊線。
+- 彩虹模式只在 openpilot 啟用（`UIStatus.engaged`）時畫；駕駛介入（overriding / preEnabled）或未啟用立即回到原版顏色。彩虹透明度維持近 50% → 遠 5%、邊線 67% → 10%。
+- 與 dp 原版的差異（刻意）：dp 的彩虹模式不管啟用與否都畫彩虹；opview 依你的需求只在啟用時畫。
+- `OpPalette.path` / `pathColors` / `pathGradient` 保留但不再用於畫面。

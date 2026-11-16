@@ -30,7 +30,7 @@ class OpPalette {
   final Color panelFill;
   /// 共用面板邊框
   final Color panelBorder;
-  /// 儀表介面行駛路徑（漸層填色的 RGB）
+  /// 行駛路徑色（2026-11-17 起預測線改用 openpilot 原版顏色，此欄位保留但不再用於畫面）
   final Color path;
   /// 車速錶背景弧
   final Color gaugeTrack;

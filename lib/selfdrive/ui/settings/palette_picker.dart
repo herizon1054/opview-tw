@@ -12,13 +12,14 @@ const paletteHelp = '選擇 opview 介面的主色與深色底，點一下立即
     '【會跟著換】\n'
     '・車速 / MAX 數字、LIVE、側欄與操作列、按鈕\n'
     '・儀表卡片、路況卡、停車面板的底色與邊框\n'
-    '・行駛路徑、前車鎖定框（20 公尺內固定亮紅色）\n'
+    '・前車鎖定框（20 公尺內固定亮紅色）\n'
     '・主畫面、設定頁的標題與開關\n\n'
     '【不會換（顏色本身有意義）】\n'
     '・警示列、方向燈、盲點、近距離警示\n'
     '・自動煞車維持紅綠、LINE 綠\n'
     '・TDX 壅塞分級、紅綠燈與起步提示\n'
-    '・實驗模式琥珀色、openpilot 啟用狀態邊框、彩虹模式\n\n'
+    '・行駛預測線（與 openpilot 原版相同）、彩虹模式\n'
+    '・實驗模式琥珀色、openpilot 啟用狀態邊框\n\n'
     '「青綠（預設）」與改版前的配色相同。';
 
 Future<void> showPalettePicker(BuildContext context, ViewerSettings settings) => showDialog<void>(

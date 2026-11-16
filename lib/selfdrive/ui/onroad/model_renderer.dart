@@ -208,17 +208,14 @@ class ModelRendererPainter extends CustomPainter {
   void _drawPath(Canvas canvas, List<Offset> pathPoly, double maxDist) {
     if (pathPoly.isEmpty) return;
 
-    if (state.modernOverlay) {
-      if (state.rainbowPath) {
-        _drawRainbowPath(canvas, pathPoly, maxDist);
-      } else {
-        // 路徑顏色跟隨介面配色（預設 0x2CD4C3 / 外框 0x61E3D4）
-        // 糖果色等多彩配色：近 → 遠三色漸層
-        _drawGradientPolygon(canvas, pathPoly, UiPalette.current.pathGradient, [0.0, 0.6, 1.0]);
-      }
+    // 2026-11-17：預測線顏色與 openpilot 原版 UI 相同（selfdrive/ui/onroad/model_renderer.py _draw_path），不跟介面配色。
+    // 彩虹模式只在 openpilot 啟用（UIStatus.engaged）時畫；駕駛介入（override_）或未啟用時回到原版畫法。
+    if (state.modernOverlay && state.rainbowPath && state.status == UIStatus.engaged) {
+      _drawRainbowPath(canvas, pathPoly, maxDist);
       _drawPathEdges(canvas, pathPoly);
       return;
     }
+    // openpilot 原版：實驗模式依模型加速度著色；否則 allowThrottle 綠 ↔ 不允許油門白灰，0.25 秒一階濾波過渡
     if (state.experimentalMode) {
       _drawExperimentalPath(canvas, pathPoly);
       return;

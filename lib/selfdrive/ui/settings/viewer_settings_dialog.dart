@@ -37,8 +37,13 @@ const _helpLayout = '選擇行車畫面的版面。\n\n'
     '・儀表＋車輛資訊：儀表介面再加上右上角的車輛資訊框';
 const _helpHudCard = '顯示車速卡片（MAX｜車速｜前車）。\n\n'
     '關閉後，直向下方的空間讓給路況卡、LINE 與停車。';
-const _helpRainbow = '行駛路徑改為流動彩虹色。\n\n'
-    '只在儀表介面有效，原版介面看不到。';
+const _helpRainbow = 'openpilot 啟用時，行駛預測線改為流動彩虹色。\n\n'
+    '・駕駛介入（踩油門、轉方向盤）或未啟用時，回到 openpilot 原版顏色\n'
+    '・只在儀表介面有效，原版介面看不到\n\n'
+    '【原版顏色】\n'
+    '・綠色：模型允許加速\n'
+    '・白灰：模型要求收油門（約 0.25 秒漸變）\n'
+    '・實驗模式：依模型加減速，綠 → 黃 → 紅';
 const _helpHudEvery = '儀表文字約 5 Hz 更新一次，省電、減少發熱。\n\n'
     '行駛路徑與警示不降頻。';
 const _helpProximity = '前方有 openpilot 不會當成前車的低信心目標太靠近時提醒。僅供參考，不會控制車輛。\n\n'
@@ -190,9 +195,9 @@ class _Opt extends StatelessWidget {
                   style: _muted.copyWith(color: statusColor)),
           ]))),
         if (help != null)
-          IconButton(tooltip: '說明：$title', visualDensity: VisualDensity.compact,
+          IconButton(tooltip: '說明：${title.replaceAll('\n', '')}', visualDensity: VisualDensity.compact,
             icon: const Icon(Icons.info_outline, size: 20, color: Colors.white60),
-            onPressed: () => _showHelp(context, title, help!)),
+            onPressed: () => _showHelp(context, title.replaceAll('\n', ''), help!)),
         if (control != null) control!,
       ])),
     );
@@ -271,7 +276,7 @@ class ViewerSettingsDialog extends StatelessWidget {
               title: '巡航解除提示', help: _helpDisengage,
               value: settings.disengageAlert, onChanged: settings.setDisengageAlert),
             _switch(icon: const Icon(Icons.front_hand_rounded, color: Color(0xFF2EAD4B)), // 與按鈕「正在運作」同圖示同色
-              title: '自動煞車維持按鈕', status: '僅限 TSS2 舊款油電', help: _helpAutoHold,
+              title: '自動煞車\n維持按鈕', status: '僅限 TSS2 舊款油電', help: _helpAutoHold,
               value: settings.autoHoldButton, onChanged: settings.setAutoHoldButton),
 
             // ── 停等與起步 ──
