@@ -5,7 +5,7 @@
 // 文字放得下就整段靜止顯示；超過 maxWidth 才固定寬度、循環捲動。
 
 import 'package:flutter/material.dart';
-import 'dashboard_hud.dart' show tdxSlowColor;
+import 'dashboard_hud.dart' show tdxSlowColor, opviewPanelFill, opviewPanelBorder;
 
 class TdxMarquee extends StatefulWidget {
   final String text;
@@ -127,13 +127,13 @@ class _TdxMarqueeState extends State<TdxMarquee> with SingleTickerProviderStateM
     return Center(child: Container(
       height: widget.fontSize * 2.2,
       padding: const EdgeInsets.symmetric(horizontal: _padH),
-      // 底色 / 邊框沿用儀表板面板（0xDC0D171C + 低透明度 teal 邊框）
+      // 底色 / 邊框沿用儀表板面板（跟隨介面配色；預設 0xDC0D171C + 低透明度 teal 邊框）
       decoration: BoxDecoration(
         color: widget.collision ? const Color(0xF0C92231) : widget.disengage ? const Color(0xF01F5F9E)
-            : widget.warn ? const Color(0xF0F2B731) : const Color(0xDC0D171C),
+            : widget.warn ? const Color(0xF0F2B731) : opviewPanelFill,
         borderRadius: BorderRadius.circular(widget.fontSize * 1.1),
         border: Border.all(color: widget.collision || widget.disengage ? Colors.white
-            : widget.warn ? const Color(0xFF1A1300) : const Color(0x335DE3D4),
+            : widget.warn ? const Color(0xFF1A1300) : opviewPanelBorder,
             width: _strong ? 2 : 1),
       ),
       child: Row(mainAxisSize: MainAxisSize.min, children: [

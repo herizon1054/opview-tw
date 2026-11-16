@@ -10,10 +10,17 @@
 //   Android 9 以下沒有 MediaStore Downloads，改分享最後 100 KB 文字
 //
 // 只記錄連線與資料統計，不記錄定位等個資。
+//
+// 2026-11-14 效能：原本每一行都在 UI 執行緒同步開檔、寫入、關檔（writeAsStringSync），
+// 手機儲存忙碌時單行可能卡到數十 ms（例如設定畫面按按鈕、網段掃描每 10 秒寫 log 時畫面頓一下）。
+// 改為先放進記憶體緩衝，flushDelay 後一次非同步寫入；錯誤行立即寫。
+// 3 天清理（讀整個檔、逐行比對時間）改在背景 isolate 做。
+// 另外記錄卡頓的畫面幀（[jank]），之後的 log 可看出卡在 build（Dart）還是 raster（繪圖）。
 
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 const _channel = MethodChannel('org.dragonpilot.opview/log');
@@ -28,6 +35,43 @@ DateTime? _lineTime(String line) {
   if (m == null) return null;
   int g(int i) => int.parse(m.group(i)!);
   return DateTime(g(1), g(2), g(3), g(4), g(5), g(6));
+}
+
+/// 背景 isolate：整份文字做 3 天清理；沒有變動回傳 null
+String? _pruneText((String, int) a) {
+  final (text, cutoffMs) = a;
+  final lines = text.split('\n');
+  if (lines.isNotEmpty && lines.last.isEmpty) lines.removeLast();
+  final kept = pruneLogLines(lines, DateTime.fromMillisecondsSinceEpoch(cutoffMs));
+  if (kept.length == lines.length) return null;
+  return kept.isEmpty ? '' : '${kept.join('\n')}\n';
+}
+
+/// 卡頓幀統計：累積 [window] 內超過 [threshold] 的幀，每段時間最多記一行
+@visibleForTesting
+class JankTracker {
+  static const threshold = Duration(milliseconds: 80);
+  static const window = Duration(seconds: 2);
+  int count = 0;
+  Duration worst = Duration.zero, worstBuild = Duration.zero, worstRaster = Duration.zero;
+
+  /// 加入一幀；回傳 true 表示是卡頓幀
+  bool add(Duration total, Duration build, Duration raster) {
+    if (total < threshold) return false;
+    count++;
+    if (total > worst) { worst = total; worstBuild = build; worstRaster = raster; }
+    return true;
+  }
+
+  /// 輸出一行並歸零；沒有卡頓幀回傳 null
+  String? take() {
+    if (count == 0) return null;
+    final s = '[jank] $count 幀超過 ${threshold.inMilliseconds} ms，最長 ${worst.inMilliseconds} ms'
+        '（build ${worstBuild.inMilliseconds} ms / raster ${worstRaster.inMilliseconds} ms）';
+    count = 0;
+    worst = worstBuild = worstRaster = Duration.zero;
+    return s;
+  }
 }
 
 /// 刪掉 [cutoff] 之前的行；沒有時間戳的行跟著前一個有時間戳的行走
@@ -59,6 +103,15 @@ class AppLog {
   File? _file;
   final List<String> _pending = []; // init 完成前先暫存
   int _writesSinceCheck = 0;
+  /// 緩衝多久寫一次檔
+  static const flushDelay = Duration(milliseconds: 500);
+  final _buf = StringBuffer();
+  Timer? _flushTimer;
+  /// 檔案操作依序執行（寫入、輪替、清理、刪除不會交錯）
+  Future<void> _io = Future.value();
+  final _jank = JankTracker();
+  Timer? _jankTimer;
+  bool _jankInstalled = false;
   DebugPrintCallback? _origDebugPrint;
   Timer? _pruneTimer;
 
@@ -79,6 +132,26 @@ class AppLog {
       add('[error] uncaught: $error\n$stack');
       return false; // 交回預設處理
     };
+    _installJankMonitor();
+  }
+
+  /// 記錄卡頓幀：每 2 秒最多一行「[jank] N 幀超過 80 ms，最長 …（build / raster）」
+  void _installJankMonitor() {
+    if (_jankInstalled) return;
+    _jankInstalled = true;
+    SchedulerBinding.instance.addTimingsCallback((timings) {
+      var any = false;
+      for (final t in timings) {
+        any = _jank.add(t.totalSpan, t.buildDuration, t.rasterDuration) || any;
+      }
+      if (any) {
+        _jankTimer ??= Timer(JankTracker.window, () {
+          _jankTimer = null;
+          final s = _jank.take();
+          if (s != null) add(s);
+        });
+      }
+    });
   }
 
   /// 取得 App 私有目錄、寫入啟動資訊
@@ -87,8 +160,8 @@ class AppLog {
       final dir = await _channel.invokeMethod<String>('dir');
       if (dir == null) return;
       _file = File('$dir/opview.log');
-      _pruneOld();
-      _pruneTimer ??= Timer.periodic(const Duration(hours: 6), (_) => _pruneOld());
+      unawaited(_pruneOld());
+      _pruneTimer ??= Timer.periodic(const Duration(hours: 6), (_) => unawaited(_pruneOld()));
       final info = await _channel.invokeMapMethod<String, dynamic>('info') ?? const {};
       _writeRaw('\n========== opview start ${_ts()} ==========');
       _writeRaw('app ${info['version'] ?? '?'} (${info['build'] ?? '?'}) · '
@@ -139,49 +212,66 @@ class AppLog {
   }
 
   void _writeRaw(String line) {
-    final f = _file;
-    if (f == null) return;
-    try {
-      f.writeAsStringSync('$line\n', mode: FileMode.append, flush: false);
-      if (++_writesSinceCheck >= 50) {
-        _writesSinceCheck = 0;
-        if (f.existsSync() && f.lengthSync() > _maxFileBytes) {
-          final old = File('${f.path}.1');
-          if (old.existsSync()) old.deleteSync();
-          f.renameSync(old.path);
-        }
-      }
-    } catch (_) {
-      // 磁碟滿 / 權限：放棄這行，不影響 App
+    if (_file == null) return;
+    _buf.writeln(line);
+    if (line.contains('[error]')) {
+      unawaited(flush()); // 例外馬上寫，萬一接著閃退也留得住
+    } else {
+      _flushTimer ??= Timer(flushDelay, () => unawaited(flush()));
     }
   }
 
-  /// 只保留最近 3 天（見檔頭說明）
-  void _pruneOld() {
+  /// 把緩衝寫進檔案（非同步、依序）；App 進背景、分享前呼叫
+  Future<void> flush() {
+    _flushTimer?.cancel();
+    _flushTimer = null;
     final f = _file;
-    if (f == null) return;
-    final cutoff = DateTime.now().subtract(logRetention);
-    for (final p in ['${f.path}.1', f.path]) {
-      final x = File(p);
+    if (f == null || _buf.isEmpty) return _io;
+    final text = _buf.toString();
+    _buf.clear();
+    return _io = _io.then((_) async {
       try {
-        if (!x.existsSync()) continue;
-        if (x.lastModifiedSync().isBefore(cutoff)) { x.deleteSync(); continue; } // 整檔都是 3 天前
-        final lines = x.readAsLinesSync();
-        final kept = pruneLogLines(lines, cutoff);
-        if (kept.length != lines.length) {
-          x.writeAsStringSync(kept.isEmpty ? '' : '${kept.join('\n')}\n', flush: true);
+        await f.writeAsString(text, mode: FileMode.append, flush: false);
+        if (++_writesSinceCheck >= 20) {
+          _writesSinceCheck = 0;
+          if (await f.exists() && await f.length() > _maxFileBytes) {
+            final old = File('${f.path}.1');
+            if (await old.exists()) await old.delete();
+            await f.rename(old.path);
+          }
         }
       } catch (_) {
-        // best-effort
+        // 磁碟滿 / 權限：放棄這批，不影響 App
       }
-    }
+    });
+  }
+
+  /// 只保留最近 3 天（見檔頭說明）；讀檔與逐行比對在背景 isolate
+  Future<void> _pruneOld() {
+    final f = _file;
+    if (f == null) return _io;
+    final cutoff = DateTime.now().subtract(logRetention);
+    return _io = _io.then((_) async {
+      for (final p in ['${f.path}.1', f.path]) {
+        final x = File(p);
+        try {
+          if (!await x.exists()) continue;
+          if ((await x.lastModified()).isBefore(cutoff)) { await x.delete(); continue; } // 整檔都是 3 天前
+          final out = await compute(_pruneText, (await x.readAsString(), cutoff.millisecondsSinceEpoch));
+          if (out != null) await x.writeAsString(out, flush: true);
+        } catch (_) {
+          // best-effort
+        }
+      }
+    });
   }
 
   /// 合併 opview.log.1 + opview.log 成分享用檔案，回傳路徑
   Future<String?> export() async {
     final f = _file;
     if (f == null) return null;
-    _pruneOld();
+    await _pruneOld();
+    await flush();
     final out = File('${f.parent.path}/opview-log-${_stamp()}.txt');
     final sink = out.openWrite();
     for (final p in ['${f.path}.1', f.path]) {
@@ -190,9 +280,9 @@ class AppLog {
     }
     await sink.close();
     // 清掉舊的匯出檔，只留這一份
-    for (final e in f.parent.listSync()) {
+    await for (final e in f.parent.list()) {
       if (e is File && e.path != out.path && e.path.contains('opview-log-')) {
-        try { e.deleteSync(); } catch (_) {}
+        try { await e.delete(); } catch (_) {}
       }
     }
     return out.path;
@@ -225,10 +315,15 @@ class AppLog {
   Future<void> clear() async {
     final f = _file;
     if (f == null) return;
-    for (final p in [f.path, '${f.path}.1']) {
-      final x = File(p);
-      if (await x.exists()) await x.delete();
-    }
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    _buf.clear();
+    await (_io = _io.then((_) async {
+      for (final p in [f.path, '${f.path}.1']) {
+        final x = File(p);
+        if (await x.exists()) await x.delete();
+      }
+    }));
     add('[opview] log cleared');
   }
 }

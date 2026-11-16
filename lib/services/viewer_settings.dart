@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'viewer_system.dart' as system;
 import 'alert_sound.dart';
+import 'package:opview/selfdrive/ui/ui_palette.dart';
 
 enum ViewerLayout { dashboard, classic, detailed }
 
@@ -23,6 +24,7 @@ class ViewerSettings extends ChangeNotifier {
   bool hideHudCard = false; // 儀表介面不顯示儀表卡片（直向空間讓給 LINE / 停車）
   bool tdxDropBeep = true; // 國道車速驟降嗶聲（TDX：前方 2 公里內回堵，且比本車慢 40 km/h 以上）
   bool disengageAlert = false; // 巡航解除提示（預設關閉，2026-11-14）：行駛中 openpilot 從啟用變成未啟用 → 滴滴兩聲 + 警示列「巡航解除」2 秒
+  String palette = 'teal'; // 介面配色（lib/selfdrive/ui/ui_palette.dart 的 id；預設青綠 = 改版前配色）
   bool autoHoldButton = false; // 直向道路畫面下方顯示 Auto Hold 暫停 / 恢復按鈕（預設關閉）
   bool proximityAlert = false; // 近距離警示：20–60 km/h、低信心目標（0.2 ≤ 機率 < 0.5）在路徑 ±0.9 m、車頭 2 m（20 km/h）～3 m（60 km/h）內、連續 5 幀、30 秒內只嗶一次 → 箭頭 + 嗶一聲
   double? brightness;
@@ -53,6 +55,8 @@ class ViewerSettings extends ChangeNotifier {
     hideHudCard = prefs.getBool('viewer_hide_hud_card') ?? false;
     proximityAlert = prefs.getBool('viewer_proximity_alert') ?? false;
     autoHoldButton = prefs.getBool('viewer_auto_hold_button') ?? false;
+    palette = opPaletteById(prefs.getString('viewer_palette')).id;
+    UiPalette.apply(palette);
     tdxDropBeep = prefs.getBool('viewer_tdx_drop_beep') ?? true;
     disengageAlert = prefs.getBool('viewer_disengage_alert') ?? false;
     final b = prefs.getDouble('viewer_brightness');
@@ -87,6 +91,10 @@ class ViewerSettings extends ChangeNotifier {
   }
   void setProximityAlert(bool value) {
     proximityAlert = value; _prefs?.setBool('viewer_proximity_alert', value); notifyListeners();
+  }
+  void setPalette(String id) {
+    palette = opPaletteById(id).id; UiPalette.apply(palette);
+    _prefs?.setString('viewer_palette', palette); notifyListeners();
   }
   void setAutoHoldButton(bool value) {
     autoHoldButton = value; _prefs?.setBool('viewer_auto_hold_button', value); notifyListeners();

@@ -179,6 +179,7 @@ class ViewerSettingsDialog extends StatelessWidget {
                   DropdownMenuItem(value: ViewerLayout.classic, child: Text('原版介面')),
                   DropdownMenuItem(value: ViewerLayout.detailed, child: Text('儀表＋車輛資訊')),
                 ], onChanged: (v) { if (v != null) settings.setLayout(v); })),
+            // 介面配色：2026-11-16 移到主畫面「介面配色」按鈕（palette_picker.dart）
             _switch(icon: const Icon(Icons.speed), title: '顯示儀表卡片', help: _helpHudCard,
               value: !settings.hideHudCard, onChanged: (v) => settings.setHideHudCard(!v)),
             _switch(icon: const Icon(Icons.gradient), title: '彩虹模式', help: _helpRainbow,

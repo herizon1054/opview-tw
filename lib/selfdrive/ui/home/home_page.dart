@@ -16,9 +16,12 @@ import 'package:opview/services/comma_models_api.dart';
 import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/selfdrive/ui/settings/viewer_settings_dialog.dart';
 import 'package:opview/selfdrive/ui/settings/op_settings_link.dart';
+import 'package:opview/selfdrive/ui/ui_palette.dart';
+import 'package:opview/selfdrive/ui/settings/palette_picker.dart';
 
-const _teal = Color(0xFF48D1CC);
-const _card = Color(0xFF0D151B);
+// 主畫面主色 / 卡片底跟隨「介面配色」（預設 0xFF48D1CC / 0xFF0D151B）
+Color get _teal => UiPalette.current.home;
+Color get _card => UiPalette.current.card;
 
 // App 存活期間保留最後一次讀到的車型清單（HomePage 每次回到主畫面都會重建）
 CommaModels? _lastModels;
@@ -207,10 +210,11 @@ class _HomePageState extends State<HomePage> {
     );
     return Container(
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(color: _card, borderRadius: BorderRadius.circular(16)),
+      // 多彩配色（糖果色）：車型卡片染薰衣草（multi 第 3 色）；單色配色 = 原本卡片底
+      decoration: BoxDecoration(color: UiPalette.current.homeTile(2), borderRadius: BorderRadius.circular(16)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Row(children: [
-          const Icon(Icons.directions_car_outlined, color: _teal, size: 20),
+          Icon(Icons.directions_car_outlined, color: _teal, size: 20),
           const SizedBox(width: 8),
           const Text('車型選擇', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           const SizedBox(width: 8),
@@ -242,7 +246,7 @@ class _HomePageState extends State<HomePage> {
         const SizedBox(height: 8),
         Text.rich(TextSpan(children: [
           const TextSpan(text: '目前車型：', style: TextStyle(color: Colors.white70)),
-          TextSpan(text: _currentText, style: const TextStyle(color: _teal, fontWeight: FontWeight.bold)),
+          TextSpan(text: _currentText, style: TextStyle(color: _teal, fontWeight: FontWeight.bold)),
           if (_pendingDiffers)
             TextSpan(text: '　（待確認：${_brand == null ? '自動偵測' : (_model ?? '未選車型')}）',
               style: const TextStyle(color: Colors.orangeAccent)),
@@ -271,11 +275,11 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _button(IconData icon, String label, VoidCallback onTap, {Color? color}) {
+  Widget _button(IconData icon, String label, VoidCallback onTap, {Color? color, Color? fill}) {
     return Expanded(child: Padding(
       padding: const EdgeInsets.symmetric(horizontal: 5),
       child: Material(
-        color: _card,
+        color: fill ?? _card,
         borderRadius: BorderRadius.circular(16),
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
@@ -290,6 +294,45 @@ class _HomePageState extends State<HomePage> {
     ));
   }
 
+  /// 標題 opview：多彩配色每個字母輪流用糖果色；單色配色 = 主畫面主色
+  Widget _title() {
+    const style = TextStyle(fontSize: 22, fontWeight: FontWeight.bold);
+    final p = UiPalette.current;
+    if (p.multiColors == null) return Text('opview', style: style.copyWith(color: _teal));
+    const word = 'opview';
+    return Text.rich(TextSpan(style: style, children: [
+      for (var i = 0; i < word.length; i++) TextSpan(text: word[i], style: TextStyle(color: p.multi(i))),
+    ]));
+  }
+
+  /// 介面配色按鈕：目前配色的主色圓點 + 名稱，點了開啟配色選擇
+  Widget _paletteButton() {
+    final p = UiPalette.current;
+    return Material(
+      color: _card,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: p.accent.withAlpha(110))),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => showPalettePicker(context, widget.settings),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(Icons.palette_outlined, size: 18, color: p.accent),
+            const SizedBox(width: 6),
+            const Text('介面配色', style: TextStyle(fontSize: 13)),
+            const SizedBox(width: 8),
+            // 目前配色的色點（糖果色等多彩配色顯示全部顏色）
+            for (var i = 0; i < p.swatch.length; i++)
+              Padding(padding: EdgeInsets.only(left: i == 0 ? 0 : 2),
+                child: Container(width: p.swatch.length > 1 ? 9 : 12, height: p.swatch.length > 1 ? 9 : 12,
+                    decoration: BoxDecoration(color: p.swatch[i], shape: BoxShape.circle))),
+          ]),
+        ),
+      ),
+    );
+  }
+
   Future<void> _openSettings() => showDialog<void>(context: context,
       builder: (_) => ViewerSettingsDialog(settings: widget.settings, opHost: widget.hostGetter));
 
@@ -298,18 +341,29 @@ class _HomePageState extends State<HomePage> {
     final size = MediaQuery.sizeOf(context);
     final portrait = size.height > size.width;
     final buttons = [
-      _button(Icons.play_circle_outline, '進入 opview', widget.onEnterOpview),
-      _button(Icons.settings_outlined, '顯示設定', _openSettings),
-      _button(Icons.tune, '裝置設定', () => openOpSettings(context, widget.hostGetter() ?? _host)),
-      _button(Icons.power_settings_new, '離開程式', () => SystemNavigator.pop(), color: Colors.redAccent),
+      // 多彩配色（糖果色）：三顆按鈕圖示輪流用不同糖果色；單色配色 multi() 為 null → 主色
+      // 糖果色：每顆按鈕底色也各染一種糖果色（homeTile）；單色配色 homeTile = 原本卡片底
+      _button(Icons.play_circle_outline, '進入 opview', widget.onEnterOpview,
+          color: UiPalette.current.multi(0), fill: UiPalette.current.homeTile(0)),
+      _button(Icons.settings_outlined, '顯示設定', _openSettings,
+          color: UiPalette.current.multi(1), fill: UiPalette.current.homeTile(1)),
+      _button(Icons.tune, '裝置設定', () => openOpSettings(context, widget.hostGetter() ?? _host),
+          color: UiPalette.current.multi(2), fill: UiPalette.current.homeTile(3)),
+      _button(Icons.power_settings_new, '離開程式', () => SystemNavigator.pop(), color: Colors.redAccent,
+          fill: UiPalette.current.homeTile(4)),
     ];
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: UiPalette.current.homeBg ?? Colors.black,
       body: SafeArea(child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          const Padding(padding: EdgeInsets.only(left: 4, bottom: 8),
-            child: Text('opview', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: _teal))),
+          // 標題列：opview ｜ 介面配色按鈕（2026-11-16 從顯示設定移來）
+          Padding(padding: const EdgeInsets.only(left: 4, bottom: 8),
+            child: Row(children: [
+              _title(),
+              const Spacer(),
+              _paletteButton(),
+            ])),
           _modelSection(portrait: portrait),
           const SizedBox(height: 14),
           // 直向 2×2，橫向一排四個

@@ -19,6 +19,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../ui_state.dart';
+import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'dashboard_hud.dart';
 import 'freeway_info.dart';
 import 'parking_panel.dart';
@@ -364,7 +365,7 @@ class PortraitPanel extends StatelessWidget {
       // 「LINE · N 則」小標籤貼在上邊框（落在上方 8 px 間距裡，不佔訊息行數）
       Positioned(right: 14, top: -8, child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 6),
-        decoration: BoxDecoration(color: const Color(0xFF0D151B), borderRadius: BorderRadius.circular(6), // 不透明：蓋住邊框線
+        decoration: BoxDecoration(color: UiPalette.current.card, borderRadius: BorderRadius.circular(6), // 不透明：蓋住邊框線
             border: Border.all(color: lineGreen.withAlpha(140))),
         child: Text(msgs.length > 1 ? 'LINE · ${msgs.length} 則' : 'LINE',
           style: const TextStyle(fontSize: 9 * fontZoom, color: lineGreen, fontWeight: FontWeight.w800,

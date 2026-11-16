@@ -14,11 +14,13 @@ import 'package:opview/selfdrive/ui/onroad/augmented_road_view.dart';
 import 'package:opview/selfdrive/ui/home/home_page.dart';
 import 'package:opview/services/connection_manager.dart';
 import 'package:opview/services/viewer_settings.dart';
+import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/services/stop_go_alerts.dart';
 import 'package:opview/services/proximity_alert.dart';
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
 import 'package:opview/services/line_notifications.dart';
 import 'package:opview/services/alert_sound.dart';
+import 'package:opview/services/app_log.dart';
 import 'package:opview/services/viewer_system.dart' as system;
 import 'package:opview/selfdrive/ui/settings/op_settings_link.dart'
     show opSettingsGuardState;
@@ -60,7 +62,11 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     system.setPipEnabled(want);
   }
 
+  int _paletteVersion = UiPalette.version;
+
   void _settingsChanged() {
+    // 介面配色改變：重建 MaterialApp（主題主色、主畫面）
+    if (_paletteVersion != UiPalette.version) setState(() => _paletteVersion = UiPalette.version);
     _uiState.isMetric = _settings.metric;
     _uiState.tdxEnabled = _settings.tdx;
     _syncTdx();
@@ -224,6 +230,10 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     debugPrint('[opview] lifecycle ${state.name}');
+    // log 有緩衝（AppLog.flushDelay）：離開前景時先寫進檔案，避免被系統結束時遺失最後幾行
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
+      unawaited(AppLog.instance.flush());
+    }
     if (state == AppLifecycleState.resumed) {
       ParkingStartup.instance.foreground(true);
     } else if (state == AppLifecycleState.paused ||
@@ -252,6 +262,16 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     }
   }
 
+  /// 主題：深色 Material 3，主色（設定標題、開關、按鈕）跟隨「介面配色」
+  ThemeData _theme() {
+    final base = ThemeData.dark(useMaterial3: true);
+    final accent = UiPalette.current.accent;
+    return base.copyWith(
+      scaffoldBackgroundColor: Colors.black,
+      colorScheme: base.colorScheme.copyWith(primary: accent, onPrimary: Colors.black),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -263,9 +283,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
         builder: (context, pip, _) =>
             _SystemUiSync(onHome: _onHome, pip: pip, child: child!),
       ),
-      theme: ThemeData.dark(
-        useMaterial3: true,
-      ).copyWith(scaffoldBackgroundColor: Colors.black),
+      theme: _theme(),
       home: !_ready
           ? const Scaffold(body: Center(child: CircularProgressIndicator()))
           : _onHome

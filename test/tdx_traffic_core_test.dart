@@ -132,4 +132,37 @@ void main() {
     expect(tdxCongestionOf('City', 10), 'congested');
     expect(tdxCongestionOf('Freeway', -1), 'unknown');
   });
+
+  // 市區前方車速（2026-11-11 實車：市區平面道路出現前方車速 87）：
+  // 目前路段也算進最慢值、市區只沿同一條路往前接、往前只看 800 m
+  test('city next speed: include current section, same road only, short look-ahead', () {
+    final city = TdxSections(
+      tdxShrinkShapes({'SectionShapes': [
+        {'SectionID': 'D', 'Geometry': 'LINESTRING(121.6 25.0, 121.6 25.005)'}, // 中山路，約 553 m
+        {'SectionID': 'G', 'Geometry': 'LINESTRING(121.6 25.005, 121.6 25.01)'}, // 路口直行接到別條路
+        {'SectionID': 'H', 'Geometry': 'LINESTRING(121.6 25.01, 121.6 25.02)'}, // 中山路 1.1 km 外
+      ]}),
+      tdxShrinkSections({'Sections': [
+        {'SectionID': 'D', 'SectionName': '一路-二路', 'RoadName': '中山路'},
+        {'SectionID': 'G', 'SectionName': '民族路口-三路', 'RoadName': '民族路'},
+        {'SectionID': 'H', 'SectionName': '三路-四路', 'RoadName': '中山路'},
+      ]}));
+    final (cx, cy) = tdxXY(25.001, 121.6);
+    final hit = city.locate(cx, cy, 0)!;
+    expect(hit.$1, 'D');
+    Map<String, dynamic> rep(String auth, Map<String, int> sp) => tdxReport(
+      auth: auth, sections: city, sid: hit.$1, along: hit.$2, x: cx, y: cy, hd: 0, road: '',
+      speeds: sp, events: const [], showCurrentFirst: true);
+
+    // 目前路段 30、下一段 87 → 30（以前只看下一段以後，會顯示 87）
+    final r = rep('City:Kaohsiung', {'D': 30, 'G': 87});
+    expect(r['nextSpeed'], 30);
+    expect(r['nextSid'], 'D');
+    // 市區不會接到別條路：目前路段沒資料、別條路 87 → 不顯示
+    expect(rep('City:Kaohsiung', {'G': 87})['nextSpeed'], -1);
+    // 國道 / 省道照舊沿最直的路往前接
+    expect(rep('Highway', {'G': 87})['nextSpeed'], 87);
+    expect(city.path('D', hit.$2, sameRoad: true).$1.map((e) => e.sid), ['D']);
+    expect(city.path('D', hit.$2).$1.map((e) => e.sid), ['D', 'G', 'H']);
+  });
 }

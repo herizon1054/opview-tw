@@ -9,6 +9,7 @@ import 'dart:math';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
+import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/common/transformations.dart';
 import 'package:opview/services/proximity_alert.dart';
 
@@ -38,6 +39,9 @@ const _leadChevronBase = Color.fromARGB(255, 201, 34, 49);
 const _leadClosingWarnKph = 20.0;
 // 系統紅色：同 alert_renderer 的 critical 警示底色（openpilot 0xC92231）
 const _leadClosingBg = Color(0xF1C92231);
+// 前車距離低於 20 m：鎖定框（遠 / 近兩種）改為亮紅色，不跟介面配色
+const leadBoxRedDistance = 20.0;
+const leadBoxRed = Color(0xFFFF2D2D);
 
 // 彩虹模式（儀表介面路徑）：對照參考影片逐格取樣（66–74 秒，10 fps）校正：
 // - 色相隨「實際距離」線性變化（不是畫面高度）：近端大片同色、往遠處色帶越來越密；
@@ -205,12 +209,12 @@ class ModelRendererPainter extends CustomPainter {
       if (state.rainbowPath) {
         _drawRainbowPath(canvas, pathPoly, maxDist);
       } else {
-        _drawGradientPolygon(canvas, pathPoly, const [
-          Color(0x882CD4C3), Color(0x552CD4C3), Color(0x102CD4C3),
-        ], [0.0, 0.6, 1.0]);
+        // 路徑顏色跟隨介面配色（預設 0x2CD4C3 / 外框 0x61E3D4）
+        // 糖果色等多彩配色：近 → 遠三色漸層
+        _drawGradientPolygon(canvas, pathPoly, UiPalette.current.pathGradient, [0.0, 0.6, 1.0]);
       }
       final outline = Path()..addPolygon(pathPoly, true);
-      canvas.drawPath(outline, Paint()..color = const Color(0xAA61E3D4)
+      canvas.drawPath(outline, Paint()..color = UiPalette.current.accent.withAlpha(0xAA)
         ..style = PaintingStyle.stroke..strokeWidth = 2);
       return;
     }
@@ -400,6 +404,10 @@ class ModelRendererPainter extends CustomPainter {
     }
   }
 
+  /// 前車鎖定框顏色：距離低於 [leadBoxRedDistance]（20 m）為亮紅色 [leadBoxRed]，否則介面主色
+  static Color leadBoxColor(double distance) =>
+      distance.isFinite && distance < leadBoxRedDistance ? leadBoxRed : UiPalette.current.accent;
+
   // A projected radar marker, not an image-detection bounding box.
   //
   // 遠距離（車身投影寬度 ≤ 85 × 縮放）：四角括號 + 十字線，標籤在框下方；框寬改為跟著車身投影變大。
@@ -415,8 +423,11 @@ class ModelRendererPainter extends CustomPainter {
     final closing = vLead.isFinite && state.vEgo.isFinite &&
         (state.vEgo - vLead) * msToKph > _leadClosingWarnKph;
 
+    // 鎖定框顏色：低於 20 m 亮紅色，否則介面主色
+    final boxColor = leadBoxColor(distance);
+
     if (body != null && body.width > _leadBoxMaxW * scale && body.height > 0) {
-      _drawLeadBoxNear(canvas, body, label, closing, scale);
+      _drawLeadBoxNear(canvas, body, label, closing, scale, boxColor);
       return;
     }
 
@@ -428,7 +439,7 @@ class ModelRendererPainter extends CustomPainter {
     final t = ((width / maxW - .6) / .4).clamp(0.0, 1.0);
     final rect = Rect.fromLTWH(point.dx - width / 2, point.dy - width * .3 * (1 - t) - width * .7,
         width, width * .7);
-    final paint = Paint()..color = const Color(0xFF61E3D4)
+    final paint = Paint()..color = boxColor
       ..style = PaintingStyle.stroke..strokeWidth = 2 * scale;
     final arm = width * .23;
     for (final corner in [rect.topLeft, rect.topRight, rect.bottomLeft, rect.bottomRight]) {
@@ -453,7 +464,7 @@ class ModelRendererPainter extends CustomPainter {
   }
 
   /// 近距離鎖定框：框住整台車，細邊框 + 半透明底 + 四角加粗；標籤在框內約車牌高度
-  void _drawLeadBoxNear(Canvas canvas, Rect body, String label, bool closing, double scale) {
+  void _drawLeadBoxNear(Canvas canvas, Rect body, String label, bool closing, double scale, Color c) {
     var rect = body;
     final maxW = contentRect.width * _leadNearMaxFrac;
     if (rect.width > maxW) {
@@ -464,8 +475,7 @@ class ModelRendererPainter extends CustomPainter {
     }
     rect = rect.intersect(contentRect.deflate(2));
     if (rect.width <= 0 || rect.height <= 0) return;
-    const c = Color(0xFF61E3D4);
-    canvas.drawRect(rect, Paint()..color = const Color(0x2261E3D4));
+    canvas.drawRect(rect, Paint()..color = c.withAlpha(0x22));
     canvas.drawRect(rect, Paint()..color = c.withAlpha(220)
       ..style = PaintingStyle.stroke..strokeWidth = 1.6 * scale);
     // 四角加粗短邊，與遠距離的括號樣式呼應
@@ -497,7 +507,7 @@ class ModelRendererPainter extends CustomPainter {
     canvas.drawRRect(RRect.fromRectAndRadius(
       Rect.fromLTWH(origin.dx - 7 * scale, origin.dy - 4 * scale,
         text.width + 14 * scale, text.height + 8 * scale), Radius.circular(10 * scale)),
-      Paint()..color = closing ? _leadClosingBg : const Color(0xDD10191D));
+      Paint()..color = closing ? _leadClosingBg : UiPalette.current.panel.withAlpha(0xDD));
     text.paint(canvas, origin);
     text.dispose();
   }
@@ -519,7 +529,7 @@ class ModelRendererPainter extends CustomPainter {
       ..lineTo(point.dx - w / 2, top + h * .55)
       ..close();
     canvas.drawPath(path, Paint()..color = const Color(0xFFE5393B));
-    canvas.drawPath(path, Paint()..color = const Color(0xCC10191D)
+    canvas.drawPath(path, Paint()..color = UiPalette.current.panel.withAlpha(0xCC)
       ..style = PaintingStyle.stroke..strokeWidth = 1.5 * scale);
   }
 

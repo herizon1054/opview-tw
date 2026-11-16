@@ -2,8 +2,10 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../ui_state.dart';
+import 'package:opview/selfdrive/ui/ui_palette.dart';
 
-const dashboardTeal = Color(0xFF61E3D4);
+// 主色跟隨「介面配色」（預設 0xFF61E3D4）
+Color get dashboardTeal => UiPalette.current.accent;
 
 /// TDX 壅塞分級顏色。分級與 tici 相同（smooth / slow / congested），
 /// 色值改用 opview 儀表盤色系：順暢 = 主色青綠，車多 / 壅塞用低飽和琥珀 / 珊瑚，
@@ -30,7 +32,7 @@ const _cardBottomOfH = .02;
 // 直向：卡片放寬到畫面寬 66%（橫向比例在窄螢幕只剩約 160dp），兩側仍留方向燈空間
 const _cardWidthOfWPortrait = .66;   // CommaView 為 3.9%，依需求改 2%
 
-const tdxSmoothColor = dashboardTeal;              // tici: (128, 216, 166)
+const tdxSmoothColor = Color(0xFF61E3D4);     // tici: (128, 216, 166)；路況分級色固定，不跟介面配色
 const tdxSlowColor = Color(0xFFE2C275);            // tici: (255, 204, 0)
 const tdxCongestedColor = Color(0xFFE88A80);       // tici: (255, 100, 100)
 /// 壅塞分級文字（路況卡用）
@@ -40,10 +42,11 @@ String tdxCongestionLabel(String c) => switch (c) {
 
 /// 所有資訊面板共用的外觀（2026-11-12 版面統一）：儀表卡片同色系的半透明深底、細青綠邊框、圓角 14。
 /// 警示（碰撞注意 / 車速驟降）另有自己的底色。
-const opviewPanelFill = Color(0xDC0D171C);
-const opviewPanelBorder = Color(0x335DE3D4);
-BoxDecoration opviewPanel({double radius = 14, Color border = opviewPanelBorder}) => BoxDecoration(
-  color: opviewPanelFill, borderRadius: BorderRadius.circular(radius), border: Border.all(color: border));
+// 共用面板底色 / 邊框跟隨「介面配色」（預設 0xDC0D171C / 0x335DE3D4）
+Color get opviewPanelFill => UiPalette.current.panelFill;
+Color get opviewPanelBorder => UiPalette.current.panelBorder;
+BoxDecoration opviewPanel({double radius = 14, Color? border}) => BoxDecoration(
+  color: opviewPanelFill, borderRadius: BorderRadius.circular(radius), border: Border.all(color: border ?? opviewPanelBorder));
 
 Color tdxCongestionColor(String congestion) => switch (congestion) {
   'smooth' => tdxSmoothColor,
@@ -118,7 +121,7 @@ class DashboardHud extends StatelessWidget {
 
 Widget dashboardBadge(String text, Color color) => Container(
   padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-  decoration: BoxDecoration(color: const Color(0xDB10191D),
+  decoration: BoxDecoration(color: UiPalette.current.panel.withAlpha(0xDB),
     borderRadius: BorderRadius.circular(20), border: Border.all(color: color.withAlpha(100))),
   child: Text(text, style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.w700)),
 );
@@ -201,6 +204,8 @@ class DashboardCard extends StatelessWidget {
 class _GaugePainter extends CustomPainter {
   final double speed, maximum;
   final Color color;
+  // 背景弧跟隨介面配色；建構時取用，換配色後下一幀即重畫（shouldRepaint 比對 track）
+  final Color track = UiPalette.current.gaugeTrack;
   _GaugePainter(this.speed, this.maximum, this.color);
   @override
   void paint(Canvas canvas, Size size) {
@@ -209,7 +214,7 @@ class _GaugePainter extends CustomPainter {
     final center = Offset(size.width / 2, size.height * .82);
     final rect = Rect.fromCircle(center: center, radius: radius);
     final pen = Paint()..style = PaintingStyle.stroke..strokeWidth = 4..strokeCap = StrokeCap.round;
-    canvas.drawArc(rect, math.pi, math.pi, false, pen..color = const Color(0xFF35484D));
+    canvas.drawArc(rect, math.pi, math.pi, false, pen..color = track);
     final fraction = speed.isFinite ? (speed / maximum).clamp(0.0, 1.0) : 0.0;
     canvas.drawArc(rect, math.pi, math.pi * fraction, false, pen..color = color);
     pen..strokeWidth = 1.5..color = Colors.white38;
@@ -220,7 +225,7 @@ class _GaugePainter extends CustomPainter {
     }
   }
   @override
-  bool shouldRepaint(_GaugePainter old) => old.speed != speed || old.maximum != maximum || old.color != color;
+  bool shouldRepaint(_GaugePainter old) => old.speed != speed || old.maximum != maximum || old.color != color || old.track != track;
 }
 
 /// 方向燈箭頭：亮 / 暗交替，週期約 0.8 秒（接近實車方向燈頻率）。

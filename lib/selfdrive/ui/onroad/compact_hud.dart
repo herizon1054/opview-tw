@@ -1,6 +1,7 @@
 // Small-window presentation adapted to the existing dplcc telemetry fields.
 import 'package:flutter/material.dart';
 import '../ui_state.dart';
+import 'package:opview/selfdrive/ui/ui_palette.dart';
 
 class CompactHud extends StatelessWidget {
   final UIState state;
@@ -10,7 +11,7 @@ class CompactHud extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, c) {
     final u = c.maxHeight / 100;
     Widget pill(String text, double font) => Container(
-      padding: EdgeInsets.all(3 * u), color: const Color(0xCC10191D),
+      padding: EdgeInsets.all(3 * u), color: UiPalette.current.panel.withAlpha(0xCC),
       child: Text(text, style: TextStyle(fontSize: font * u, color: Colors.white,
         fontWeight: FontWeight.bold, height: 1.1)),
     );

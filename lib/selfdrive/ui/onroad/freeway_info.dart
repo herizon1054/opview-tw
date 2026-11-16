@@ -14,6 +14,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
+import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/services/tdx/tdx_traffic_core.dart' show tdxCongestionOf;
 import 'dashboard_hud.dart' show tdxCongestionColor, tdxCongestedColor, opviewPanel, tdxCongestionLabel;
 import 'tdx_marquee.dart';
@@ -161,7 +162,7 @@ class TdxRouteCard extends StatelessWidget {
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         head,
         if (rows.isNotEmpty) ...[
-          SizedBox(height: _divH * s, child: Center(child: Container(height: 1, color: const Color(0x245DE3D4)))),
+          SizedBox(height: _divH * s, child: Center(child: Container(height: 1, color: UiPalette.current.divider))),
           ...rows,
         ],
       ]),

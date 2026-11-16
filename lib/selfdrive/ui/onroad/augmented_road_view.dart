@@ -32,6 +32,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:opview/common/transformations.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
+import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/selfdrive/ui/onroad/model_renderer.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_renderer.dart';
 import 'package:opview/selfdrive/ui/onroad/alert_renderer.dart';
@@ -197,18 +198,18 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     fit: BoxFit.scaleDown,
     child: Text(text, maxLines: 1, softWrap: false, style: style));
 
-  Widget _railButton(_RailItem item, double height, double t) {
+  Widget _railButton(_RailItem item, double height, double t, [int index = 0]) {
     final iconSize = _railIconMin + (_railIconMax - _railIconMin) * t;
     final fontSize = _railFontMin + (_railFontMax - _railFontMin) * t;
     return Padding(padding: const EdgeInsets.symmetric(vertical: _railBtnGapV, horizontal: 6),
       child: SizedBox(height: height, child: Material(
-        color: const Color(0xFF182127), borderRadius: BorderRadius.circular(12 + 2 * t),
+        color: UiPalette.current.raised, borderRadius: BorderRadius.circular(12 + 2 * t),
         clipBehavior: Clip.antiAlias,
         // 點任何側欄按鈕都視為使用者在操作，取消這次的自動全螢幕
         child: InkWell(onTap: () { _cancelAutoFullscreen(); item.onTap(); },
           child: Padding(padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Icon(item.icon, color: item.color ?? dashboardTeal, size: iconSize),
+              Icon(item.icon, color: item.color ?? UiPalette.current.multi(index) ?? dashboardTeal, size: iconSize),
               SizedBox(height: 2 + 2 * t),
               _railLabel(item.label, TextStyle(fontSize: fontSize, height: 1.15,
                   color: Colors.white70)),
@@ -333,7 +334,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     final items = _railItems();
     return MediaQuery(
     data: mq.copyWith(textScaler: mq.textScaler.clamp(minScaleFactor: 1.0, maxScaleFactor: 1.2)),
-    child: Container(width: _railContentWidth + inset.left, color: const Color(0xFF0D151B),
+    child: Container(width: _railContentWidth + inset.left, color: UiPalette.current.card,
     padding: EdgeInsets.only(left: inset.left, top: inset.top, bottom: inset.bottom),
     child: LayoutBuilder(builder: (context, box) {
       final avail = box.maxHeight - _railHeaderH - _railFooterH;
@@ -344,8 +345,8 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
         crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         SizedBox(height: _railHeaderH, child: Center(child: _railLabel(
           widget.uiState.isConnected ? '● LIVE' : '○ OFFLINE',
-          const TextStyle(color: dashboardTeal, fontSize: 11, fontWeight: FontWeight.bold)))),
-        for (final item in items) _railButton(item, h, t),
+          TextStyle(color: dashboardTeal, fontSize: 11, fontWeight: FontWeight.bold)))),
+        for (var i = 0; i < items.length; i++) _railButton(items[i], h, t, i),
         const SizedBox(height: _railFooterH),
       ]));
     })));
@@ -356,11 +357,11 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   Widget _exitFullscreenButton() => Positioned(top: 0, right: 0,
     child: SafeArea(left: false, bottom: false, child: Padding(
       padding: const EdgeInsets.all(10),
-      child: Material(color: const Color(0xB3182127), shape: const CircleBorder(),
+      child: Material(color: UiPalette.current.raised.withAlpha(0xB3), shape: const CircleBorder(),
         clipBehavior: Clip.antiAlias,
         child: IconButton(
           tooltip: '顯示操作列', iconSize: 26,
-          icon: const Icon(Icons.fullscreen_exit, color: dashboardTeal),
+          icon: Icon(Icons.fullscreen_exit, color: dashboardTeal),
           onPressed: _exitFullscreen)))));
 
   // TDX 事件跑馬燈：畫面上方。儀表介面在左上 "opview" 標題右側；
@@ -404,7 +405,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
 
   Widget _details() => Positioned(top: 50, bottom: 20, right: 16,
     child: Container(width: 270, padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(color: const Color(0xED10191D), borderRadius: BorderRadius.circular(18)),
+      decoration: BoxDecoration(color: UiPalette.current.panel.withAlpha(0xED), borderRadius: BorderRadius.circular(18)),
       child: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
         const Text('連線資訊', style: TextStyle(fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
@@ -690,24 +691,24 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     return MediaQuery(
       data: mq.copyWith(textScaler: mq.textScaler.clamp(minScaleFactor: 1.0, maxScaleFactor: 1.2)),
       child: Container(
-        color: const Color(0xFF0D151B),
+        color: UiPalette.current.card,
         padding: EdgeInsets.only(left: inset.left + 4, right: inset.right + 4, bottom: inset.bottom),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           SizedBox(height: 18, child: Center(child: _railLabel(
             widget.uiState.isConnected ? '● LIVE' : '○ OFFLINE',
-            const TextStyle(color: dashboardTeal, fontSize: 10, fontWeight: FontWeight.bold)))),
+            TextStyle(color: dashboardTeal, fontSize: 10, fontWeight: FontWeight.bold)))),
           SizedBox(height: _barHeight, child: Row(children: [
-            for (final item in items) Expanded(child: Padding(
+            for (var i = 0; i < items.length; i++) Expanded(child: Padding(
               padding: const EdgeInsets.fromLTRB(2, 0, 2, 6),
               child: Material(
-                color: const Color(0xFF182127), borderRadius: BorderRadius.circular(12),
+                color: UiPalette.current.raised, borderRadius: BorderRadius.circular(12),
                 clipBehavior: Clip.antiAlias,
-                child: InkWell(onTap: () { _cancelAutoFullscreen(); item.onTap(); },
+                child: InkWell(onTap: () { _cancelAutoFullscreen(); items[i].onTap(); },
                   child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                    Icon(item.icon, color: item.color ?? dashboardTeal, size: 28),
+                    Icon(items[i].icon, color: items[i].color ?? UiPalette.current.multi(i) ?? dashboardTeal, size: 28),
                     const SizedBox(height: 4),
                     Padding(padding: const EdgeInsets.symmetric(horizontal: 2),
-                      child: _railLabel(item.label, const TextStyle(fontSize: 14, height: 1.15, color: Colors.white70))),
+                      child: _railLabel(items[i].label, const TextStyle(fontSize: 14, height: 1.15, color: Colors.white70))),
                   ])),
               ),
             )),
@@ -879,6 +880,6 @@ class _RailItem {
   final IconData icon;
   final String label;
   final VoidCallback onTap;
-  final Color? color; // 圖示顏色（預設 dashboardTeal；實驗模式開啟時為琥珀色）
+  final Color? color; // 圖示顏色（預設介面主色 dashboardTeal；實驗模式開啟時為琥珀色）
   const _RailItem(this.icon, this.label, this.onTap, {this.color});
 }
