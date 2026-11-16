@@ -4,6 +4,8 @@
 
 ## 功能
 
+> **僅限豐田 TSS2，舊款油電專用**（沒有原廠 Auto Hold 的舊款油電車）。汽油車實測無法保持；非 TSS2 車款 comma 不會回報可用，按鈕不會出現。
+
 直向 opview 在**儀表卡片正下方**（PortraitPanel；空間分配優先級最高，關閉儀表卡片時在最上方）顯示一顆 Auto Hold 按鈕，點一下切換 comma 端
 豐田自動煞車維持的「暫停 / 恢復」。
 
@@ -17,9 +19,9 @@
 
 **顯示條件（全部成立才出現）**
 
-1. 顯示設定 →「行車提醒」→「Auto Hold 按鈕（直向）」開啟（**預設關閉**）
+1. 顯示設定 →「行車提醒」→「Auto Hold 按鈕（TSS2 舊款油電專用）」開啟（**預設關閉**）
 2. 直向；已連線且資料未中斷（`_stale` 為 false）
-3. comma 回報「可用」（自動煞車維持設定已開啟、車輛符合條件、已發動）；舊版 comma 不回報 → 不顯示
+3. comma 回報「可用」：豐田 TSS2、自動煞車維持設定已開啟、車輛符合條件、已發動；舊版 comma 不回報 → 不顯示
 4. 車速 < 60 km/h（`carState.vEgo × 3.6`）
 5. 非巡航狀態：`selfdriveState.enabled` 與 `carState.cruiseState.enabled` 皆為 false
 
@@ -79,7 +81,7 @@ Content-Type: application/json
 | `OpviewAutoHoldPaused` | BOOL | CLEAR_ON_MANAGER_START \| CLEAR_ON_ONROAD_TRANSITION | opview 寫入的暫停旗標，每次發動重置 |
 | `OpviewAutoHoldState` | INT | CLEAR_ON_MANAGER_START \| CLEAR_ON_ONROAD_TRANSITION \| CLEAR_ON_OFFROAD_TRANSITION | card 回報：bit0 可用、bit1 已暫停、bit2 保持中 |
 
-「可用」的判定：
+「可用」的判定（card 另外明確檢查 `CP.brand == "toyota"`；dp 再檢查 `ToyotaFlags.TSS2`）：
 - dp：`ToyotaFlags.AUTO_BRAKE_HOLD`（`dp_toyota_auto_brake_hold` ≠ 關閉，且 interface.py 判定合格：TSS2 相機 ACC、非 SecOC、openpilot 縱向）
 - sp：`ToyotaFlagsSP.SP_AUTO_BRAKE_HOLD`（`ToyotaEnableAutoHold` ≠ 0）且 `ToyotaFlags.TSS2`（與原本送出條件相同）
 
@@ -136,3 +138,4 @@ Content-Type: application/json
 - 2026-11-16 c：位置改到儀表卡片正下方。
 - 2026-11-16 d：顏色維持紅 = 恢復、綠 = 暫停；加強辨識（圖示形狀、大字狀態、保持中白框、動作鈕），高度 52 → 56。
 - 2026-11-16 e：顏色對調為綠 = 恢復 / 保持中、紅 = 暫停（版面與辨識設計同 d 版）。
+- 2026-11-16 f：僅限豐田 TSS2（card 明確檢查品牌與 TSS2）；opview 設定標示「TSS2 舊款油電專用」。

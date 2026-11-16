@@ -39,12 +39,14 @@ const _helpProximity = '行進中（20–60 km/h）前方有目標，但模型�
 const _helpDisengage = '行駛中 openpilot 解除（踩煞車、按取消、系統解除）時：\n'
     '・滴滴兩聲（2.0 kHz，類似豐田解除定速）\n・道路畫面上方顯示藍色「巡航解除」2 秒\n\n'
     '踩油門介入不算解除；停車中解除不提示。直向、橫向都有；不受起步提醒聲音設定影響。';
-const _helpAutoHold = '直向時，在儀表卡片正下方顯示 Auto Hold 按鈕（優先於其他資訊），點一下切換 comma 端自動煞車維持：\n'
+const _helpAutoHold = '【僅限豐田 TSS2，舊款油電專用】給沒有原廠 Auto Hold 的舊款油電車；汽油車與非 TSS2 車款不會顯示。\n\n'
+    '直向時，在儀表卡片正下方顯示 Auto Hold 按鈕（優先於其他資訊），點一下切換 comma 端自動煞車維持：\n'
     '・綠色「恢復」（手掌圖示）：自動煞車維持作用中；正在煞住車時加白框並顯示「保持中」，點擊暫停\n'
     '・紅色「暫停」（暫停圖示）：已暫停，保持中會立即放開，點擊恢復（恢復後停車滿 2 秒才再保持）\n\n'
     '只在車速 60 km/h 以下、巡航未啟用時出現。按鈕顏色以 comma 回報的實際狀態為準；'
     '暫停中車速超過 30 km/h 會自動恢復，每次發動也會重置為「恢復」。\n'
-    '需要 comma 端已開啟自動煞車維持（dp：自動煞車維持；sunnypilot：AUTO HOLD BRAKE）並更新分支。';
+    '需要 comma 端已開啟自動煞車維持（dp：自動煞車維持；sunnypilot：AUTO HOLD BRAKE）並更新分支；'
+    'comma 判定為豐田 TSS2 才會回報可用，按鈕才會出現。';
 const _helpStopGo = '畫面提示（道路畫面右側圓形）與聲音，直向、橫向都有。\n'
     '只在停車中且 openpilot 未啟用時運作；提醒僅供參考，起步前請自行確認路況。';
 const _helpLeadDepart = '停在前車後方（8 公尺內）時，前車開走即提醒。\n\n$_helpStopGo';
@@ -207,7 +209,7 @@ class ViewerSettingsDialog extends StatelessWidget {
               title: '巡航解除提示', help: _helpDisengage,
               value: settings.disengageAlert, onChanged: settings.setDisengageAlert),
             _switch(icon: const Icon(Icons.local_parking_rounded, color: Color(0xFFFF3B30)),
-              title: 'Auto Hold 按鈕（直向）', help: _helpAutoHold,
+              title: 'Auto Hold 按鈕（TSS2 舊款油電專用）', help: _helpAutoHold,
               value: settings.autoHoldButton, onChanged: settings.setAutoHoldButton),
 
             // ── 停等與起步 ──
