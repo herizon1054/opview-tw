@@ -107,10 +107,10 @@ void main() {
     expect(find.byIcon(Icons.straighten), findsNothing);
     expect(find.descendant(of: find.byType(InkWell), matching: find.text('km/h')), findsNothing);
     expect(find.byIcon(Icons.science_outlined), findsOneWidget);
-    // 未連線：不送出，提示原因
+    // 沒有 comma IP：不送出，提示原因（2026-11-17 起只要有 IP 就會送出，不再要求影像串流已連線）
     await tester.tap(find.descendant(of: find.byType(InkWell), matching: find.text('實驗 關')));
     await tester.pump();
-    expect(find.text('未連線 comma，無法切換實驗模式'), findsOneWidget);
+    expect(find.text('找不到 comma 的 IP，無法切換實驗模式'), findsOneWidget);
     // 狀態以 comma 回報為準
     state.experimentalMode = true;
     await show();
