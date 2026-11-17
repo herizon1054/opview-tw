@@ -832,6 +832,11 @@ final parkingCoreCases = <String, Future<void> Function()>{
     check(parseParkingLight('#808080') == null, 'gray unknown');
     check(parseParkingLight('2') == null, 'numeric code unknown');
     check(parseParkingLight(null) == null, 'missing');
+    // 2026-11-17 實網分布：B×900、G×370、Y×104、R×54 → G/Y/R 為燈號，B 視為無即時資料
+    check(parseParkingLight('G') == ParkingLight.available, 'real G');
+    check(parseParkingLight('Y') == ParkingLight.nearlyFull, 'real Y');
+    check(parseParkingLight('R') == ParkingLight.full, 'real R');
+    check(parseParkingLight('B') == null, 'real B = no live data');
   },
   'Taichung local lots and lights parse with retrieval-time expiry': () async {
     final now = DateTime.utc(2026, 11, 17);
