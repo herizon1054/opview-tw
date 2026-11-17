@@ -366,7 +366,10 @@ class ParkingApi {
         await sleep(Duration(milliseconds: math.min(delay, 1000)));
       }
       // Deliberately has no Authorization/header/body credentials.
-      return utf8.decode((await _send(http.Request('GET', url), gen)).bodyBytes);
+      final request = http.Request('GET', url);
+      // 臺中為 ASP.NET Web API，明確要求 JSON，避免回傳 XML。
+      if (city == 'Taichung') request.headers['Accept'] = 'application/json';
+      return utf8.decode((await _send(request, gen)).bodyBytes);
     }
 
     if (city != 'NewTaipei') return fetch(Uri.parse(localParkingUrl(city, live: live)));
@@ -473,10 +476,18 @@ class ParkingApi {
               waitForSlot: true,
               progress: tick,
             );
-            final count = job.live
-                ? localParkingAvailability(job.city, body, clock()).length
-                : localParkingLots(job.city, body).length;
-            results[job.key] = '成功／解析 $count 筆';
+            if (job.live && job.city == 'Taichung') {
+              final values = localParkingAvailability(job.city, body, clock());
+              final known = values.values.where((v) => v.light != null).length;
+              results[job.key] =
+                  '成功／解析 ${values.length} 筆，燈號可辨識 $known 筆；'
+                  'AvailableCarRGB 樣本=${tcgLightSample(body) ?? '（空）'}';
+            } else {
+              final count = job.live
+                  ? localParkingAvailability(job.city, body, clock()).length
+                  : localParkingLots(job.city, body).length;
+              results[job.key] = '成功／解析 $count 筆';
+            }
           }
           _check(gen);
         } catch (e) {
@@ -680,12 +691,18 @@ class ParkingApi {
         )
         .toList();
     final localGroup = candidates.where((e) => e.isLocal).toList();
+    // 臺中：市府只有燈號，另以原始 ID 向 TDX 路外空位查格數（多 1 筆請求）。
+    final tdxForLocal =
+        city == 'Taichung' &&
+        offLiveCities.contains(city) &&
+        localGroup.any((e) => !e.onStreet);
     // A static download can fill the shared 5/minute window (e.g. Kaohsiung:
     // 2 off-street + 3 on-street pages). Check before starting the 30 s click
     // cooldown so live groups are not silently dropped by local throttling.
     // 新北即時空位約 1,374 筆 → JSON API 2 頁（2 筆請求）
     final liveRequests = needed.length +
-        (localGroup.isEmpty ? 0 : (city == 'NewTaipei' ? 2 : 1));
+        (localGroup.isEmpty ? 0 : (city == 'NewTaipei' ? 2 : 1)) +
+        (tdxForLocal ? 1 : 0);
     final cooldown = await gate.remaining();
     final wait = await gate.remaining(dataSlots: liveRequests);
     if (wait > cooldown) {
@@ -699,7 +716,7 @@ class ParkingApi {
       return ParkingResult(candidates, '此縣市的這類場地尚無動態空位資料', clock());
     }
     // Auth failures must not suppress an independent local feed.
-    final tokenFuture = needed.isEmpty
+    final tokenFuture = needed.isEmpty && !tdxForLocal
         ? Future<String>.value('')
         : _authorization(id.trim(), secret.trim(), gen);
     // Attach the error handler immediately; each TDX group reports its own failure.
@@ -754,6 +771,7 @@ class ParkingApi {
 
     Future<String?> loadLocal() async {
       if (localGroup.isEmpty) return null;
+      String? localNote;
       try {
         final body = await _localGet(city, gen, live: true);
         final values = localParkingAvailability(city, body, clock());
@@ -761,11 +779,64 @@ class ParkingApi {
         for (final lot in localGroup) {
           lot.availability = values[lot.id];
         }
-        return city == 'NewTaipei' ? '*新北回報值未附來源時間；取得時間不代表現場更新時間' : null;
+        localNote = city == 'NewTaipei'
+            ? '*新北回報值未附來源時間；取得時間不代表現場更新時間'
+            : city == 'Taichung'
+            ? '*臺中市府資料僅有滿車率燈號，無格數與來源時間'
+            : null;
       } catch (e) {
-        return e is ParkingApiError || e is ParkingGateError
+        localNote = e is ParkingApiError || e is ParkingGateError
             ? e.toString()
             : '地方政府空位更新失敗，請檢查網路或資料格式';
+      }
+      if (!tdxForLocal) return localNote;
+      // 臺中：TDX 有對應 CarParkID 的場站改用 TDX 格數（含來源時間），覆蓋燈號。
+      try {
+        final auth = await safeToken;
+        if (auth is! String) throw auth;
+        final byRaw = <String, ParkingLot>{
+          for (final lot in localGroup.where((e) => !e.onStreet))
+            localRawId(lot.id): lot,
+        };
+        final data = await _get(
+          '/api/basic/v1/Parking/OffStreet/ParkingAvailability/City/$city',
+          {
+            r'$filter': byRaw.keys
+                .map((id) => "CarParkID eq '${id.replaceAll("'", "''")}'")
+                .join(' or '),
+            r'$select':
+                'CarParkID,Availabilities,AvailableSpaces,ServiceStatus,DataCollectTime',
+            r'$top': '100',
+            r'$format': 'JSON',
+          },
+          auth,
+          gen,
+        );
+        if (data is! Map || data['Items'] is! List) {
+          throw ParkingApiError('TDX 空位資料格式異常');
+        }
+        var matched = 0;
+        for (final row
+            in (data['Items'] as List).whereType<Map<String, dynamic>>()) {
+          final lot = byRaw[row['CarParkID']];
+          if (lot == null) continue;
+          final a = ParkingAvailability.parse(row);
+          if (a.cars == null && a.unclassified == null) continue;
+          // TDX 資料過期時保留市府燈號，不用過期格數覆蓋。
+          if (!a.fresh(clock()) && lot.availability?.light != null) continue;
+          lot.availability = a;
+          matched++;
+        }
+        if (matched == byRaw.length) return null;
+        return localNote;
+      } catch (e) {
+        final why = e is ParkingApiError || e is ParkingGateError
+            ? e.toString()
+            : '連線失敗';
+        return [
+          if (localNote != null) localNote,
+          'TDX 臺中格數補充失敗（$why），顯示市府燈號',
+        ].join('；');
       }
     }
 

@@ -74,7 +74,7 @@ class OpPalette {
   List<Color> get swatch => multiColors ?? [accent];
 
   /// 行駛路徑漸層：透明度由近到遠線性遞減，近 50%（0x80）→ 中 23%（0x3B，位置 0.6，線性）→ 遠 5%（0x0D）
-  /// （彩虹路徑同樣 50% → 5%，見 model_renderer.dart _rainbowAlpha / _rainbowFarAlpha）
+  /// （目前預測線改照 dp / openpilot 原版顏色與透明度，見 model_renderer.dart；此漸層保留給測試與預覽）
   static const pathNearAlpha = 0x80, pathMidAlpha = 0x3B, pathFarAlpha = 0x0D;
   List<Color> get pathGradient {
     final c = pathColors;

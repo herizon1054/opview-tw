@@ -6,7 +6,7 @@ import 'package:csv/csv.dart';
 import 'parking_model.dart';
 
 /// Official public feeds only. Never pass TDX credentials to these hosts.
-const localParkingCities = {'NewTaipei', 'Hsinchu'};
+const localParkingCities = {'NewTaipei', 'Hsinchu', 'Taichung'};
 const ntpcStaticUrl =
     'https://data.ntpc.gov.tw/api/datasets/B1464EF0-9C7C-4A6F-ABF7-6BDF32847E68/csv/file';
 const ntpcLiveUrl =
@@ -24,13 +24,79 @@ String ntpcJsonUrl({required bool live, required int page}) =>
     '/json?page=$page&size=$ntpcPageSize';
 const hsinchuParkingUrl = 'https://hispark.hccg.gov.tw/OpenData/GetParkInfo';
 
+// 臺中市：data.gov.tw 資料集 83931「臺中市路外剩餘車位」。
+// 依市府 API 說明頁，此端點為「停車場靜態資訊(Opendata)」：名稱、經緯度、
+// 總車位及滿車率燈號（AvailableCarRGB），沒有剩餘格數與來源時間。
+// TDX 臺中「路外位置」目前回空資料，但「路外空位」有資料，因此：
+//   位置 ← 市府 Opendata；空位 ← 先以原始 ID 向 TDX 路外空位查格數，查不到才用市府燈號。
+const tcgParkingUrl =
+    'https://motoretag.taichung.gov.tw/DataAPI/api/ParkingAPIV2/Opendata';
+
 String localParkingUrl(String city, {required bool live}) => switch (city) {
   'NewTaipei' => live ? ntpcLiveUrl : ntpcStaticUrl,
   'Hsinchu' => hsinchuParkingUrl,
+  'Taichung' => tcgParkingUrl,
   _ => throw ArgumentError('Unsupported local parking city'),
 };
 
+String _prefix(String city) => switch (city) {
+  'NewTaipei' => 'ntpc',
+  'Hsinchu' => 'hccg',
+  'Taichung' => 'tcg',
+  _ => throw ArgumentError('Unsupported local parking city'),
+};
+
+/// 'local:tcg:123' → '123'（向 TDX 以原始 CarParkID 查詢用）
+String localRawId(String lotId) {
+  final parts = lotId.split(':');
+  return parts.length >= 3 ? parts.sublist(2).join(':') : lotId;
+}
+
+/// 臺中：接受 JSON 陣列，或包一層物件（取第一個陣列值），或 JSON 字串再包一次。
+/// 欄位名稱一律轉大寫；ID 缺漏時改用 SeqNo，存成 '_ID'。
+List<Map<String, dynamic>> _tcgRows(String body, bool live) {
+  if (body.trimLeft().startsWith('<')) {
+    throw const FormatException('臺中市停車資料不是 JSON（可能是錯誤頁或 XML）');
+  }
+  dynamic value = jsonDecode(body);
+  if (value is String) value = jsonDecode(value);
+  if (value is Map) {
+    value = value.values.firstWhere((v) => v is List, orElse: () => null);
+  }
+  if (value is! List || value.isEmpty || value.any((e) => e is! Map)) {
+    throw const FormatException('臺中市停車資料格式異常或空白');
+  }
+  final rows = <Map<String, dynamic>>[];
+  for (final e in value) {
+    final row = <String, dynamic>{
+      for (final kv in (e as Map).entries)
+        kv.key.toString().trim().toUpperCase(): kv.value,
+    };
+    final id = row['ID']?.toString().trim() ?? '';
+    row['_ID'] = id.isNotEmpty ? id : (row['SEQNO']?.toString().trim() ?? '');
+    rows.add(row);
+  }
+  final required = live
+      ? ['AVAILABLECARRGB']
+      : ['POSITION', 'LNG', 'LAT'];
+  if (rows.any((r) => !required.every(r.containsKey))) {
+    throw const FormatException('臺中市停車資料缺少必要欄位');
+  }
+  return rows;
+}
+
+/// 測試用：回傳第一個非空 AvailableCarRGB 原始值，方便確認燈號格式。
+String? tcgLightSample(String body) {
+  for (final row in _tcgRows(body, true)) {
+    final s = row['AVAILABLECARRGB']?.toString().trim() ?? '';
+    // 只回傳短值（顏色碼／名稱），避免把整段回應內容寫進測試結果。
+    if (s.isNotEmpty) return s.length <= 20 ? s : '${s.substring(0, 20)}…';
+  }
+  return null;
+}
+
 List<Map<String, dynamic>> _rows(String city, String body, bool live) {
+  if (city == 'Taichung') return _tcgRows(body, live);
   if (city == 'Hsinchu') {
     final value = jsonDecode(body);
     if (value is! List || value.isEmpty || value.any((e) => e is! Map)) {
@@ -181,37 +247,56 @@ List<Map<String, dynamic>> _uniqueRows(
       .toList();
 }
 
+String _idField(String city) => switch (city) {
+  'NewTaipei' => 'ID',
+  'Taichung' => '_ID',
+  _ => 'PARKNO',
+};
+
 List<ParkingLot> localParkingLots(String city, String body) {
-  final rows = _uniqueRows(
-    _rows(city, body, false),
-    city == 'NewTaipei' ? 'ID' : 'PARKNO',
-    city == 'NewTaipei'
-        ? ['NAME', 'TW97X', 'TW97Y']
-        : ['PARKINGNAME', 'LONGITUDE', 'LATITUDE'],
-  );
+  final ntpc = city == 'NewTaipei', tcg = city == 'Taichung';
+  final idField = _idField(city);
+  final nameField = ntpc ? 'NAME' : tcg ? 'POSITION' : 'PARKINGNAME';
+  final xField = ntpc ? 'TW97X' : tcg ? 'LNG' : 'LONGITUDE';
+  final yField = ntpc ? 'TW97Y' : tcg ? 'LAT' : 'LATITUDE';
+  final rows = _uniqueRows(_rows(city, body, false), idField, [
+    nameField,
+    xField,
+    yField,
+  ]);
   final result = <ParkingLot>[];
   final seen = <String>{};
   for (final row in rows) {
-    final ntpc = city == 'NewTaipei';
-    final id = row[ntpc ? 'ID' : 'PARKNO']?.toString().trim() ?? '';
+    final id = row[idField]?.toString().trim() ?? '';
     if (id.isEmpty || !seen.add(id)) {
       throw const FormatException('地方停車場編號缺漏或重複');
     }
-    if ((_integer(row[ntpc ? 'TOTALCAR' : 'TOTALQUANTITY']) ?? 0) <= 0) {
-      continue;
-    }
-    final x = _double(row[ntpc ? 'TW97X' : 'LONGITUDE']);
-    final y = _double(row[ntpc ? 'TW97Y' : 'LATITUDE']);
+    final total = _integer(
+      row[ntpc ? 'TOTALCAR' : tcg ? 'TOTALCAR' : 'TOTALQUANTITY'],
+    );
+    // 臺中欄位缺漏時不排除；明確 0（純機車場）才排除。
+    if (tcg ? (total != null && total <= 0) : (total ?? 0) <= 0) continue;
+    final x = _double(row[xField]);
+    final y = _double(row[yField]);
     if (x == null || y == null) continue;
-    final p = ntpc ? twd97ToWgs84(x, y) : (y, x);
+    (double, double)? p;
+    if (ntpc) {
+      p = twd97ToWgs84(x, y);
+    } else if (tcg && x > 1000 && y > 1000) {
+      p = twd97ToWgs84(x, y); // 防範臺中改提供 TWD97
+    } else if (tcg && x < 30 && y > 100) {
+      p = (x, y); // 經緯度欄位對調
+    } else {
+      p = (y, x);
+    }
     if (p == null || p.$1 < 21.5 || p.$1 > 26.5 || p.$2 < 119 || p.$2 > 123) {
       continue;
     }
-    final name = row[ntpc ? 'NAME' : 'PARKINGNAME']?.toString().trim() ?? '';
+    final name = row[nameField]?.toString().trim() ?? '';
     if (name.isEmpty) continue;
     result.add(
       ParkingLot(
-        'local:${ntpc ? 'ntpc' : 'hccg'}:$id',
+        'local:${_prefix(city)}:$id',
         city,
         name,
         row['ADDRESS']?.toString() ?? '',
@@ -237,19 +322,35 @@ Map<String, ParkingAvailability> localParkingAvailability(
   DateTime fetchedAt,
 ) {
   final result = <String, ParkingAvailability>{};
+  final ntpc = city == 'NewTaipei', tcg = city == 'Taichung';
+  final idField = _idField(city);
   final rows = _uniqueRows(
     _rows(city, body, true),
-    city == 'NewTaipei' ? 'ID' : 'PARKNO',
-    city == 'NewTaipei'
+    idField,
+    ntpc
         ? ['AVAILABLECAR']
+        : tcg
+        ? ['AVAILABLECARRGB']
         : ['FREEQUANTITY', 'TOTALQUANTITY', 'UPDATETIME'],
   );
   for (final row in rows) {
-    final ntpc = city == 'NewTaipei';
-    final id = row[ntpc ? 'ID' : 'PARKNO']?.toString().trim() ?? '';
-    final key = 'local:${ntpc ? 'ntpc' : 'hccg'}:$id';
+    final id = row[idField]?.toString().trim() ?? '';
+    final key = 'local:${_prefix(city)}:$id';
     if (id.isEmpty || result.containsKey(key)) {
       throw const FormatException('地方空位編號缺漏或重複');
+    }
+    if (tcg) {
+      // 只有燈號、沒有來源時間：以取得時間判斷 5 分鐘內有效。
+      result[key] = ParkingAvailability(
+        null,
+        null,
+        null,
+        null,
+        receivedAt: fetchedAt,
+        reportWithoutTime: true,
+        light: parseParkingLight(row['AVAILABLECARRGB']),
+      );
+      continue;
     }
     final n = _integer(row[ntpc ? 'AVAILABLECAR' : 'FREEQUANTITY']);
     final total = ntpc ? null : _integer(row['TOTALQUANTITY']);

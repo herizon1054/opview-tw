@@ -39,9 +39,12 @@ opview 點擊 ──POST :5088/api/auto_hold {"paused": bool}──▶ serverd�
                                                           ▼
                         card.params_thread（10 Hz）讀 OpviewAutoHoldPaused
                           （暫停中且 CS.vEgo > 30 km/h → 寫回 false，自動恢復）
-                          ├─ dp ：CI.CC.auto_brake_hold.paused   → AutoBrakeHold._update_state
-                          └─ sp ：CI.CC.opview_auto_hold_paused  → create_auto_brake_hold_messages
-                             （brake_hold_allowed 加上「且未暫停」→ 暫停時狀態機回 IDLE、立即放開）
+                          → card.opview_auto_hold_paused
+                        card 主迴圈每次 CI.apply 前（100 Hz）：暫停中就把 carcontroller 的狀態機歸零
+                          ├─ dp ：CI.CC.auto_brake_hold.state = IDLE、.counter = 0
+                          └─ sp ：CI.CC._brake_hold_state = IDLE、._brake_hold_counter = 0
+                             （狀態機 50 Hz 才跑一次，每次跑之前都被歸零 → 計數到不了門檻、不會保持；
+                               保持中則下一次就放開。opendbc 完全不修改）
                           回報實際狀態（只在變化時寫入）Params OpviewAutoHoldState
                              bit0 可用、bit1 已暫停、bit2 保持中
                                                           │
@@ -87,22 +90,23 @@ Content-Type: application/json
 
 「保持中」的判定：
 - dp：`CS.auto_brake_hold_active`（真的送出 -2.0 保持指令時才為 true，與 autoBrakeHold 事件相同）
-- sp：`CC.brake_hold_active`
+- sp：`CC.brake_hold_active`（opendbc 原有屬性）
 
 ## 修改檔案
 
 ### openpilot-dplcc / openpilot-dp0111pre
 - `common/params_keys.h`：新增兩個 Params（dp0111pre 與 dplcc 的此檔原本就有一行差異，**請各自覆蓋自己的版本**）
-- `opendbc_repo/opendbc/car/toyota/auto_brake_hold.py`：`paused` 屬性；允許保持條件加上「且未暫停」
-- `selfdrive/car/card.py`：`opview_auto_hold_update()`，在 `params_thread` 每 0.1 秒執行；30 km/h 自動恢復
+- `opendbc_repo/opendbc/car/toyota/auto_brake_hold.py`：**不修改**（壓縮檔內附原版，用來還原先前版本的修改）
+- `selfdrive/car/card.py`：`opview_auto_hold_update()`（`params_thread` 每 0.1 秒讀參數、30 km/h 自動恢復）、`opview_auto_hold_apply()`（主迴圈 `CI.apply` 前歸零狀態機）
+  - 不能用 `auto_brake_hold.enabled = False` 暫停：停車時 panda 已擋掉相機原始 0x344，openpilot 停止轉送會讓 PRE_COLLISION_2 中斷
 - `system/webrtc/webrtcd.py`：carState 精簡欄位加 `cruiseState.enabled`；附加 `opviewAutoHold`
 - `dragonpilot/dashy/serverd.py`：`GET/POST /api/auto_hold`
 - `dragonpilot/dashy/tests/test_auto_hold.py`：端點條件測試（新檔）
 
 ### openpilot-test（sunnypilot）
 - `openpilot/common/params_keys.h`：新增兩個 Params
-- `opendbc_repo/opendbc/car/toyota/carcontroller.py`：`opview_auto_hold_available` / `opview_auto_hold_paused`；允許保持條件加上「且未暫停」
-- `openpilot/selfdrive/car/card.py`：`opview_auto_hold_update()`，在 `params_thread` 每 0.1 秒執行；30 km/h 自動恢復
+- `opendbc_repo/opendbc/car/toyota/carcontroller.py`：**不修改**（壓縮檔內附原版，用來還原先前版本的修改）
+- `openpilot/selfdrive/car/card.py`：`opview_auto_hold_available()`（`ToyotaFlagsSP.SP_AUTO_BRAKE_HOLD` 且 `ToyotaFlags.TSS2`）、`opview_auto_hold_update()`（`params_thread` 每 0.1 秒）、`opview_auto_hold_apply()`（主迴圈 `CI.apply` 前歸零狀態機）
 - `openpilot/system/webrtc/webrtcd.py`：同 dp（只在 opview 連線時附加）
 - `openpilot/sunnypilot/opview/opviewd.py`：`GET/POST /api/auto_hold`
 - `openpilot/sunnypilot/opview/tests/test_opviewd.py`：新增 4 個測試

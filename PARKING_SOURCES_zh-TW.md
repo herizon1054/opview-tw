@@ -50,3 +50,30 @@ https://hispark.hccg.gov.tw/OpenData/GetParkInfo
 44 項純 Dart 核心檢查通過。增加地方資料解析、重複 ID、負值、時間、座標轉換、HTTP 200 拒絕頁、來源失敗互不抹除結果、取消、快取遷移與金鑰隔離檢查。TWD97 測試點與獨立 PROJ EPSG:3826 → EPSG:4326 結果相符。實際新北靜態與新竹回應另完成解析驗證。
 
 未用真實 TDX 帳戶端到端驗證，未完成 Flutter Widget 測試及 APK/iOS 編譯；新北動態受來源拒絕仍需實機網路驗證，程式不繞過來源限制。
+
+## 2026-11-17 補充：臺中市政府路外資料
+
+TDX 臺中「路外位置」回空資料，但「路外空位」有資料，因此加入臺中市政府來源補位置。
+
+| 項目 | 內容 |
+|---|---|
+| 資料集 | data.gov.tw 83931「臺中市路外剩餘車位」 https://data.gov.tw/dataset/83931 |
+| 端點 | https://motoretag.taichung.gov.tw/DataAPI/api/ParkingAPIV2/Opendata （送 `Accept: application/json`） |
+| 端點性質 | 市府 API 說明頁標示為「取得停車場靜態資訊(Opendata)」 |
+| 欄位 | ID、SeqNo、Position、Lng、Lat、AvailableCarRGB（汽車滿車率燈號）、TotalCar 等；**沒有剩餘格數與來源時間** |
+| 場地 ID | `local:tcg:<ID>`；ID 空白時改用 SeqNo |
+
+查詢流程（每次手動查詢最多多 1 筆 TDX 請求，已計入每分鐘 5 筆節流）：
+
+1. 位置：市府 Opendata，與 TDX 清單以既有規則合併（同名且 80 公尺內才去重）。
+2. 空位：先抓市府燈號；再用原始 ID 向 TDX `OffStreet/ParkingAvailability/City/Taichung` 查 `CarParkID`。對得上而且 TDX 資料未過期的場地改顯示 TDX 格數（有來源時間）；對不上、過期或 TDX 失敗時顯示市府燈號。
+3. 燈號顯示「燈號 有位*／將滿*／已滿*」，以取得時間判斷 5 分鐘內有效；無法辨識的顏色（灰、黑、白、純數字代碼）一律顯示「無空位資料」，不猜測。
+4. 純機車場（TotalCar = 0）排除；欄位缺 TotalCar 時保留。經緯度對調或改提供 TWD97 時會自動修正，超出臺灣範圍的點排除。
+
+**未驗證事項（需實機確認）**：本機環境無法連線市府網站，以下依官方說明撰寫、未實際取得回應：
+
+- 回應外層是陣列或包一層物件（兩者都已支援）。
+- AvailableCarRGB 的實際格式（已支援 #RRGGBB、#RGB、rgb(r,g,b)、r,g,b、green/red/yellow 及中文顏色名稱）。到「設定 → 停車端點測試」看「臺中市 地方空位」一列，會顯示可辨識燈號筆數與一個樣本值；若可辨識 0 筆，請把樣本值回報以調整解析。
+- 市府 ID 是否等於 TDX CarParkID。若不相同，空位只會顯示燈號，不會出錯。
+
+市府另有 `api/ParkingListAPIV2?id={id}`（說明頁標示「取得多個停車場動態剩餘格位數」），但回應格式查不到公開文件，本版沒有使用。

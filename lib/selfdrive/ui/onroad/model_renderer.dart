@@ -52,8 +52,8 @@ const _rainbowDegPerMeter = 3.4;
 const _rainbowDegPerSec = 50.0;
 // 路徑邊線（一般、彩虹相同）：近 67% → 尾端 10%
 const _pathEdgeNearAlpha = 0xAA, _pathEdgeFarAlpha = 0x1A;
-const _rainbowAlpha = .5;      // 彩虹路徑最近處 50%
-const _rainbowFarAlpha = .05;  // 彩虹路徑最遠處 5%（與一般路徑相同，越遠越透明）
+// 彩虹路徑透明度：照 dp（selfdrive/ui/onroad/model_renderer.py DP_RAINBOW_ALPHA = 128），遠近一致約 50%，不淡出
+const _rainbowAlpha = 128 / 255;
 const _rainbowMaxStops = 24;
 
 // 前車鎖定框：以車身尺寸投影到畫面（距離越近框越大），超過原本上限（85 × 縮放）時改為「近距離樣式」
@@ -226,7 +226,9 @@ class ModelRendererPainter extends CustomPainter {
       for (int i = 0; i < throttleColors.length; i++)
         Color.lerp(noThrottleColors[i], throttleColors[i], blend)!,
     ];
-    _drawGradientPolygon(canvas, pathPoly, colors, [0.0, 0.5, 1.0]);
+    // 漸層範圍 = 整個道路畫面（與 dp / openpilot 相同：Gradient start=(0,1) end=(0,0) 以 self._rect 為基準），
+    // 不是路徑多邊形本身 → 畫面底 40%、畫面中間 35%、畫面頂 0%，路徑尾端（約地平線）仍有約 3 成透明度
+    _drawGradientPolygon(canvas, pathPoly, colors, [0.0, 0.5, 1.0], span: contentRect);
   }
 
   /// 儀表介面路徑外框：只畫左右兩條邊線，不畫兩端的封口（原本封閉多邊形外框在最遠端會多一條橫線）；
@@ -260,10 +262,9 @@ class ModelRendererPainter extends CustomPainter {
     if (pathPoly.length < 3) return;
     final t = DateTime.now().millisecondsSinceEpoch / 1000.0;
     final phase = (t * _rainbowDegPerSec) % 360.0;
-    // 透明度隨畫面位置 f（0 = 最近、1 = 最遠）遞減：近 _rainbowAlpha → 遠 _rainbowFarAlpha，越遠越透明
-    Color colorAt(double d, double f) => HSLColor.fromAHSL(
-        _rainbowAlpha + (_rainbowFarAlpha - _rainbowAlpha) * f.clamp(0.0, 1.0).toDouble(),
-        (d * _rainbowDegPerMeter - phase) % 360.0, 1.0, .5).toColor();
+    // 透明度照 dp：遠近一致 128/255（f 保留參數，色相只依距離）
+    Color colorAt(double d, double f) =>
+        HSLColor.fromAHSL(_rainbowAlpha, (d * _rainbowDegPerMeter - phase) % 360.0, 1.0, .5).toColor();
 
     // 漸層範圍 = 多邊形上下界（同 _drawGradientPolygon）
     var minY = double.infinity, maxY = double.negativeInfinity;
@@ -368,7 +369,8 @@ class ModelRendererPainter extends CustomPainter {
     }
 
     if (_expColors.length > 1) {
-      _drawGradientPolygon(canvas, pathPoly, _expColors, _expStops);
+      // linGradPoint 以道路畫面為基準（同 dp），漸層範圍也要用道路畫面，位置才對得上
+      _drawGradientPolygon(canvas, pathPoly, _expColors, _expStops, span: contentRect);
     } else {
       _drawPolygon(canvas, pathPoly, const Color.fromARGB(30, 255, 255, 255));
     }
@@ -699,7 +701,8 @@ class ModelRendererPainter extends CustomPainter {
   }
 
   /// draw polygon with vertical gradient
-  void _drawGradientPolygon(Canvas canvas, List<Offset> points, List<Color> colors, List<double> stops) {
+  /// span：漸層的上下範圍；null = 多邊形上下界，給道路畫面 = 與 dp / openpilot 的 shader_polygon 相同
+  void _drawGradientPolygon(Canvas canvas, List<Offset> points, List<Color> colors, List<double> stops, {Rect? span}) {
     if (points.length < 3) return;
 
     final path = ui.Path()..addPolygon(points, true);
@@ -711,6 +714,10 @@ class ModelRendererPainter extends CustomPainter {
       if (p.dy > maxY) maxY = p.dy;
     }
 
+    if (span != null) {
+      maxY = span.bottom;
+      minY = span.top;
+    }
     final shader = ui.Gradient.linear(
       Offset(0, maxY),  // bottom (gradient start = 0.0)
       Offset(0, minY),  // top (gradient end = 1.0)

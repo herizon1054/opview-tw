@@ -88,6 +88,22 @@ class Fixture {
               },
             ]);
     }
+    if (r.url.host == 'motoretag.taichung.gov.tw') {
+      // 臺中 Opendata：包一層物件測試容錯；ID 'same' 與 TDX 測試 CarParkID 相同
+      return response({
+        'data': [
+          {
+            'ID': 'same',
+            'SeqNo': 1,
+            'Position': '臺中測試場',
+            'Lng': 121,
+            'Lat': 25.0005,
+            'AvailableCarRGB': '#00FF00',
+            'TotalCar': 50,
+          },
+        ],
+      });
+    }
     if (r.url.host == 'hispark.hccg.gov.tw') {
       return response([
         {
@@ -274,8 +290,8 @@ final parkingCoreCases = <String, Future<void> Function()>{
       'all jobs completed',
     );
     check(
-      f.requests.where((r) => r.method == 'GET').length == 57,
-      'all 57 endpoints',
+      f.requests.where((r) => r.method == 'GET').length == 59,
+      'all 59 endpoints',
     );
     check(!f.api.busy, 'operation released');
   },
@@ -805,6 +821,50 @@ final parkingCoreCases = <String, Future<void> Function()>{
     check(
       result.lots.firstWhere((e) => e.isLocal).availability?.cars == 12,
       'Hsinchu count',
+    );
+  },
+  'Taichung lights parse tolerantly and never guess unknown values': () async {
+    check(parseParkingLight('#00FF00') == ParkingLight.available, 'hex green');
+    check(parseParkingLight('rgb(255, 255, 0)') == ParkingLight.nearlyFull, 'rgb yellow');
+    check(parseParkingLight('#f80') == ParkingLight.nearlyFull, 'hex3 orange');
+    check(parseParkingLight('Red') == ParkingLight.full, 'name red');
+    check(parseParkingLight('綠') == ParkingLight.available, 'zh green');
+    check(parseParkingLight('#808080') == null, 'gray unknown');
+    check(parseParkingLight('2') == null, 'numeric code unknown');
+    check(parseParkingLight(null) == null, 'missing');
+  },
+  'Taichung local lots and lights parse with retrieval-time expiry': () async {
+    final now = DateTime.utc(2026, 11, 17);
+    final body = jsonEncode([
+      {'ID': '', 'SeqNo': 7, 'Position': '甲場', 'Lng': '120.68', 'Lat': '24.15', 'TotalCar': 10, 'AvailableCarRGB': 'red'},
+      {'ID': 'B', 'Position': '乙場', 'Lng': 24.16, 'Lat': 120.69, 'TotalCar': 10, 'AvailableCarRGB': ''},
+      {'ID': 'C', 'Position': '機車場', 'Lng': 120.7, 'Lat': 24.1, 'TotalCar': 0, 'AvailableCarRGB': 'green'},
+    ]);
+    final lots = localParkingLots('Taichung', body);
+    check(lots.length == 2, 'motorcycle-only excluded');
+    check(lots.first.id == 'local:tcg:7', 'SeqNo fallback');
+    check((lots[1].lat - 24.16).abs() < 1e-9, 'swapped lat/lng fixed');
+    check(lots.first.sourceLabel == '臺中市政府', 'source label');
+    final values = localParkingAvailability('Taichung', body, now);
+    check(values['local:tcg:7']!.label(now) == '燈號 已滿*', 'light label');
+    check(values['local:tcg:B']!.label(now) == '無空位資料', 'empty light');
+    check(
+      values['local:tcg:7']!.label(now.add(const Duration(minutes: 6))) == '資料過期',
+      'retrieval expiry',
+    );
+    check(localRawId('local:tcg:7') == '7', 'raw id');
+  },
+  'Taichung TDX count overrides city light when CarParkID matches': () async {
+    final f = Fixture();
+    await f.download(city: 'Taichung');
+    f.advance(3601);
+    final result = await f.query(city: 'Taichung');
+    final lot = result.lots.firstWhere((e) => e.isLocal);
+    check(lot.availability?.cars == 3, 'TDX count used');
+    check(
+      f.requests.any((r) => r.url.host == 'motoretag.taichung.gov.tw' &&
+          r.headers['Accept'] == 'application/json'),
+      'JSON accept header',
     );
   },
   'NTPC negative counts stay unknown and missing times are explicit': () async {

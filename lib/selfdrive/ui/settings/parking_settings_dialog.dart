@@ -205,7 +205,7 @@ class _ParkingSettingsDialogState extends State<ParkingSettingsDialog> {
               '（路況每分鐘最多 2 筆，停車查詢或下載進行中路況會暫停讓出額度）。',
             ),
             const SizedBox(height: 8),
-            const Text('路外另接新北市／新竹市政府資料。新北「回報 N 位*」未附來源時間，請以現場為準。'),
+            const Text('路外另接新北市／新竹市／臺中市政府資料。新北「回報 N 位*」、臺中「燈號*」未附來源時間，請以現場為準。'),
             const SizedBox(height: 12),
             if (_testMode)
               const Text(
