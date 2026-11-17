@@ -187,9 +187,11 @@ class ParkingApi {
     final tdx = request.url.host == 'tdx.transportdata.tw';
     final source = tdx ? 'TDX' : '地方政府';
     request.followRedirects = false;
-    request.headers['Accept'] = tdx
-        ? 'application/json'
-        : 'application/json, text/csv';
+    // 呼叫端已指定 Accept（臺中只收 JSON）就保留，不覆蓋
+    request.headers.putIfAbsent(
+      'Accept',
+      () => tdx ? 'application/json' : 'application/json, text/csv',
+    );
     request.headers['Accept-Encoding'] =
         'gzip'; // Native IOClient automatically decompresses.
     final response = await _client!
