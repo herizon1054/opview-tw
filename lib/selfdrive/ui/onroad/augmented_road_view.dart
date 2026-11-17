@@ -244,7 +244,17 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   }
 
   bool _expBusy = false;
+  /// 影像串流沒連上時，最後一次從 comma（:5088）讀到 / 寫入的實驗模式；連上後以 selfdriveState 為準
+  bool? _expFromComma;
 
+  /// 按鈕顯示的實驗模式：串流連線中用 selfdriveState，否則用最後一次從 comma 讀到的值
+  bool get _expShown => widget.uiState.isConnected ? widget.uiState.experimentalMode
+      : (_expFromComma ?? widget.uiState.experimentalMode);
+
+  /// 實驗模式開關（2026-11-17 修正）：
+  ///   原本要求 uiState.isConnected（WebRTC 影像通道 connected）才送出，但切換走的是 :5088 設定服務，與影像串流無關；
+  ///   串流重新協商 / 重連的空檔（畫面仍停在最後一格）會被擋下並誤報「未連線」。
+  ///   現在只要有 comma IP 就送出；串流沒連上時先 GET 目前狀態再切成相反值。
   Future<void> _toggleExperimental() async {
     if (_expBusy) return;
     final host = widget.opHost?.call();
@@ -254,18 +264,22 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 2)));
     }
-    if (host == null || host.isEmpty || !widget.uiState.isConnected) {
-      say('未連線 comma，無法切換實驗模式');
+    if (host == null || host.isEmpty) {
+      say('找不到 comma 的 IP，無法切換實驗模式');
       return;
     }
-    final want = !widget.uiState.experimentalMode;
+    final streaming = widget.uiState.isConnected;
     setState(() => _expBusy = true);
     try {
+      final current = streaming ? widget.uiState.experimentalMode : await getCommaExperimentalMode(host);
+      final want = !current;
       final now = await setCommaExperimentalMode(host, want);
-      debugPrint('[opview] 實驗模式：要求 ${want ? '開' : '關'} → comma 回報 ${now ? '開' : '關'}');
+      _expFromComma = now;
+      debugPrint('[opview] 實驗模式：串流${streaming ? '連線中' : '未連線（改讀 :5088）'}，'
+          '要求 ${want ? '開' : '關'} → comma 回報 ${now ? '開' : '關'}');
       say(now == want ? (now ? '已開啟實驗模式' : '已關閉實驗模式') : 'comma 未切換實驗模式');
     } catch (e) {
-      debugPrint('[opview] 實驗模式切換失敗：$e');
+      debugPrint('[opview] 實驗模式切換失敗（串流${streaming ? '連線中' : '未連線'}）：$e');
       say(e is CommaApiException ? e.message : '連不到 comma，實驗模式未切換');
     } finally {
       if (mounted) setState(() => _expBusy = false);
@@ -304,13 +318,13 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
 
   List<_RailItem> _railItems() => [
     // 第一顆：實驗模式開關（寫入 comma 的 ExperimentalMode，見 comma_experimental_api.dart）。
-    // 顯示的狀態以 comma 回報的 selfdriveState.experimentalMode 為準。
+    // 顯示的狀態：串流連線中以 selfdriveState.experimentalMode 為準，否則用最後一次從 comma :5088 讀到的值（_expShown）。
     // （km/h 按鈕已移除，單位在顯示設定切換；介面 / 儀表卡片也只在顯示設定切換）
     _RailItem(
-      widget.uiState.experimentalMode ? Icons.science : Icons.science_outlined,
-      _expBusy ? '切換中…' : widget.uiState.experimentalMode ? '實驗 開' : '實驗 關',
+      _expShown ? Icons.science : Icons.science_outlined,
+      _expBusy ? '切換中…' : _expShown ? '實驗 開' : '實驗 關',
       _toggleExperimental,
-      color: widget.uiState.experimentalMode ? Colors.amberAccent : null),
+      color: _expShown ? Colors.amberAccent : null),
     // TDX 路況顯示開關已移到「顯示設定」
     if (widget.settings != null && widget.uiState.alertSize == 0)
       _RailItem(Icons.settings_outlined, '顯示設定', _openSettings),

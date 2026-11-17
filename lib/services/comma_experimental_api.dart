@@ -18,6 +18,28 @@ import 'package:http/http.dart' as http;
 
 import 'comma_models_api.dart' show CommaApiException, commaSettingsPort;
 
+/// 讀取 comma 目前的 ExperimentalMode（GET /api/experimental_mode；dp serverd 與 sp opviewd 都有）。
+/// 影像串流沒連上時（selfdriveState 收不到）用它決定按鈕要切成開或關。
+Future<bool> getCommaExperimentalMode(String host, {http.Client? client}) async {
+  final get = client?.get ?? http.get;
+  final r = await get(Uri(scheme: 'http', host: host, port: commaSettingsPort, path: '/api/experimental_mode'))
+      .timeout(const Duration(seconds: 3));
+  if (r.statusCode == 404) {
+    throw CommaApiException('comma 端沒有實驗模式設定（請更新 comma 分支）');
+  }
+  Object? body;
+  try {
+    body = jsonDecode(utf8.decode(r.bodyBytes));
+  } catch (_) {
+    body = null;
+  }
+  final v = body is Map ? body['experimental_mode'] : null;
+  if (r.statusCode != 200 || v is! bool) {
+    throw CommaApiException('讀不到 comma 的實驗模式狀態（${r.statusCode}）');
+  }
+  return v;
+}
+
 /// 送出開關；回傳 comma 寫入後的值（回應沒有帶值時回傳 [enabled]）
 Future<bool> setCommaExperimentalMode(String host, bool enabled, {http.Client? client}) async {
   final post = client?.post ?? http.post;

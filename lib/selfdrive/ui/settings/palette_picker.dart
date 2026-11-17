@@ -34,11 +34,17 @@ Future<void> showPalettePicker(BuildContext context, ViewerSettings settings) =>
       ]),
       content: SizedBox(width: 420, child: SingleChildScrollView(child: Column(
         mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            for (final p in opPalettes)
-              PaletteChip(palette: p, selected: settings.palette == p.id,
-                onTap: () => settings.setPalette(p.id)),
-          ]),
+          // 每格同寬：直向手機（寬度 < 360）一欄、較寬時兩欄；名稱靠左、色點靠右，選取時只換顏色，排版不會跳動
+          LayoutBuilder(builder: (ctx, box) {
+            const gap = 8.0;
+            final cols = box.maxWidth >= 360 ? 2 : 1;
+            final w = ((box.maxWidth - gap * (cols - 1)) / cols).floorToDouble();
+            return Wrap(spacing: gap, runSpacing: gap, children: [
+              for (final p in opPalettes)
+                SizedBox(width: w, child: PaletteChip(palette: p, selected: settings.palette == p.id,
+                  onTap: () => settings.setPalette(p.id))),
+            ]);
+          }),
           const SizedBox(height: 14),
           helpBody(ctx, paletteHelp),
         ]))),
@@ -47,7 +53,8 @@ Future<void> showPalettePicker(BuildContext context, ViewerSettings settings) =>
   ),
 );
 
-/// 配色色塊：用該配色的卡片底 + 主色圓點預覽，選中加主色粗框與勾號
+/// 配色色塊：用該配色的卡片底 + 主色圓點預覽，選中加主色框與勾號。
+/// 選取 / 未選取尺寸完全相同（框線固定 2、字重固定、勾號位置永遠保留），避免排版跳動。
 class PaletteChip extends StatelessWidget {
   final OpPalette palette;
   final bool selected;
@@ -60,24 +67,25 @@ class PaletteChip extends StatelessWidget {
     child: Material(
       color: palette.card,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10),
-        side: BorderSide(color: selected ? palette.accent : palette.accent.withAlpha(70), width: selected ? 2 : 1)),
+        side: BorderSide(color: selected ? palette.accent : palette.accent.withAlpha(70), width: 2)),
       clipBehavior: Clip.antiAlias,
       child: InkWell(onTap: onTap, child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        child: Row(children: [
+          // 名稱在前（靠左對齊），色點與勾號在後（靠右），每格對齊整齊
+          Expanded(child: Text(palette.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600,
+                  color: selected ? palette.accent : Colors.white70))),
+          const SizedBox(width: 6),
           // 色點：單色配色一顆主色；多彩配色（糖果色）把每種顏色都排出來
           for (var i = 0; i < palette.swatch.length; i++)
             Padding(padding: EdgeInsets.only(left: i == 0 ? 0 : 2),
-              child: Container(width: palette.swatch.length > 1 ? 11 : 16, height: palette.swatch.length > 1 ? 11 : 16,
+              child: Container(width: palette.swatch.length > 1 ? 9 : 14, height: palette.swatch.length > 1 ? 9 : 14,
                 decoration: BoxDecoration(color: palette.swatch[i], shape: BoxShape.circle))),
-          const SizedBox(width: 6),
-          Text(palette.name, style: TextStyle(fontSize: 13,
-              color: selected ? palette.accent : Colors.white70,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w400)),
-          if (selected) ...[
-            const SizedBox(width: 4),
-            Icon(Icons.check_rounded, size: 16, color: palette.accent),
-          ],
+          const SizedBox(width: 4),
+          // 勾號位置永遠保留，只切換顯示
+          Visibility(visible: selected, maintainSize: true, maintainAnimation: true, maintainState: true,
+            child: Icon(Icons.check_rounded, size: 16, color: palette.accent)),
         ]))),
     ),
   );

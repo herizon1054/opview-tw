@@ -37,4 +37,24 @@ void main() {
     expect(() => setCommaExperimentalMode('h', true, client: client),
         throwsA(isA<CommaApiException>().having((e) => e.message, 'message', '此車不支援 openpilot 縱向控制')));
   });
+
+  // 串流沒連上時，按鈕改用 GET 讀 comma 目前狀態（2026-11-17）
+  test('GET reads the current experimental mode from :5088', () async {
+    late http.Request sent;
+    final client = MockClient((r) async {
+      sent = r;
+      return http.Response('{"experimental_mode": true, "available": true, "confirmed": true}', 200);
+    });
+    expect(await getCommaExperimentalMode('192.168.43.10', client: client), isTrue);
+    expect(sent.method, 'GET');
+    expect(sent.url.toString(), 'http://192.168.43.10:5088/api/experimental_mode');
+  });
+
+  test('GET without a usable value throws', () async {
+    final notFound = MockClient((_) async => http.Response('not found', 404));
+    expect(() => getCommaExperimentalMode('h', client: notFound),
+        throwsA(isA<CommaApiException>().having((e) => e.message, 'message', contains('請更新 comma 分支'))));
+    final bad = MockClient((_) async => http.Response('{}', 200));
+    expect(() => getCommaExperimentalMode('h', client: bad), throwsA(isA<CommaApiException>()));
+  });
 }

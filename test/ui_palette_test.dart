@@ -102,11 +102,17 @@ void main() {
     for (final p in opPalettes) {
       expect(find.text(p.name), findsOneWidget, reason: p.name);
     }
+    // 選取前後每個色塊的位置與大小都不變（排版不跳動）
+    Map<String, Rect> rects() => {for (final p in opPalettes) p.name: tester.getRect(find.text(p.name).last)};
+    final before = rects();
+    final chipBefore = tester.getRect(find.ancestor(of: find.text('星空紫'), matching: find.byType(PaletteChip)));
     await tester.tap(find.text('星空紫'));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(settings.palette, 'purple');
     expect(UiPalette.current.id, 'purple');
-    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    expect(find.byWidgetPredicate((w) => w is Visibility && w.visible && w.child is Icon), findsOneWidget);
+    expect(rects(), before);
+    expect(tester.getRect(find.ancestor(of: find.text('星空紫'), matching: find.byType(PaletteChip))), chipBefore);
     await tester.tap(find.text('完成'));
     await tester.pumpAndSettle();
     expect(find.text('星空紫'), findsNothing);
