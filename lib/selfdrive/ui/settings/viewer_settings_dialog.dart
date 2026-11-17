@@ -264,7 +264,7 @@ class ViewerSettingsDialog extends StatelessWidget {
                     onChanged: settings.setBrightness)),
                 ])),
             ],
-            _switch(icon: const Icon(Icons.battery_saver_outlined), title: '降低儀表更新頻率', help: _helpHudEvery,
+            _switch(icon: const Icon(Icons.battery_saver_outlined), title: '降低儀表板\n更新頻率', help: _helpHudEvery,
               value: settings.hudEvery == 4, onChanged: (v) => settings.setHudEvery(v ? 4 : 1)),
 
             // ── 行車提醒（行駛中）──
@@ -303,7 +303,7 @@ class ViewerSettingsDialog extends StatelessWidget {
                   ? const SizedBox.shrink()
                   : Padding(padding: const EdgeInsets.only(left: 36, bottom: 4),
                       child: Text('試聽結果：$s', style: _muted))),
-            _switch(icon: const Icon(Icons.play_circle_outline), title: '背景執行（保留起步提醒）', help: _helpBackground,
+            _switch(icon: const Icon(Icons.play_circle_outline), title: '背景執行\n（保留起步提醒）', help: _helpBackground,
               value: settings.backgroundRun, onChanged: settings.setBackgroundRun),
 
             // ── 交通部 TDX ──
@@ -326,7 +326,7 @@ class ViewerSettingsDialog extends StatelessWidget {
             // ── 通知 ──
             const _Section('通知'),
             _switch(icon: const Icon(Icons.chat_bubble_outline, color: Color(0xFF06C755)),
-              title: 'LINE 通知（直向）', help: _helpLine,
+              title: 'LINE 通知\n（直向）', help: _helpLine,
               value: settings.lineNotify, onChanged: (v) async {
                 settings.setLineNotify(v);
                 if (v && !await hasNotificationAccess() && context.mounted) {
