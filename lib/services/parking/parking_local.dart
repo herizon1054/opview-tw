@@ -95,6 +95,21 @@ String? tcgLightSample(String body) {
   return null;
 }
 
+/// 測試用：AvailableCarRGB 各種原始值的筆數（最多 8 種，多的在前），例如「G×531、空白×812、Y×60」。
+/// 用來判斷無法辨識的燈號是什麼值；只取短值，不把整段回應寫進結果。
+String tcgLightStats(String body) {
+  final counts = <String, int>{};
+  for (final row in _tcgRows(body, true)) {
+    var s = row['AVAILABLECARRGB']?.toString().trim() ?? '';
+    if (s.isEmpty) s = '空白';
+    if (s.length > 12) s = '${s.substring(0, 12)}…';
+    counts[s] = (counts[s] ?? 0) + 1;
+  }
+  final list = counts.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+  final shown = list.take(8).map((e) => '${e.key}×${e.value}').join('、');
+  return list.length > 8 ? '$shown…（共 ${list.length} 種）' : shown;
+}
+
 List<Map<String, dynamic>> _rows(String city, String body, bool live) {
   if (city == 'Taichung') return _tcgRows(body, live);
   if (city == 'Hsinchu') {

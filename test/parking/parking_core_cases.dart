@@ -853,6 +853,11 @@ final parkingCoreCases = <String, Future<void> Function()>{
       'retrieval expiry',
     );
     check(localRawId('local:tcg:7') == '7', 'raw id');
+    final stats = tcgLightStats(body);
+    check(
+      stats.contains('red×1') && stats.contains('空白×1') && stats.contains('green×1'),
+      'light stats: $stats',
+    );
   },
   'Taichung TDX count overrides city light when CarParkID matches': () async {
     final f = Fixture();

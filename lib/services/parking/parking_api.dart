@@ -483,7 +483,7 @@ class ParkingApi {
               final known = values.values.where((v) => v.light != null).length;
               results[job.key] =
                   '成功／解析 ${values.length} 筆，燈號可辨識 $known 筆；'
-                  'AvailableCarRGB 樣本=${tcgLightSample(body) ?? '（空）'}';
+                  'AvailableCarRGB 分布=${tcgLightStats(body)}';
             } else {
               final count = job.live
                   ? localParkingAvailability(job.city, body, clock()).length
