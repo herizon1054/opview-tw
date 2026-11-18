@@ -72,7 +72,7 @@ const _helpDisengage = '行駛中 openpilot 解除時提醒（踩煞車、按取
 const _helpAutoHold = '直向時在儀表卡片正下方顯示按鈕，暫停或恢復 comma 端的自動煞車維持。\n\n'
     '【適用車款】\n'
     '・僅限豐田 TSS2 舊款油電車（沒有原廠 Auto Hold）\n'
-    '・汽油車、非 TSS2 車款不會出現\n\n'
+    '・汽油車、非 TSS2 車款不會出現；設定裡的這兩個選項也要等 comma 回報支援後才顯示\n\n'
     '【按鈕】\n'
     '・綠色「正在運作」：作用中，點一下暫停\n'
     '・綠色白框「煞車保持中」：正在煞住車\n'
@@ -96,6 +96,25 @@ const _helpLeadDepart = '停在前車後方（8 公尺內）時，前車開走�
 const _helpGreenLight = '停車且前方 8 公尺內沒有車時，模型判斷前方可通行（綠燈）即提醒。\n\n$_helpStopGo';
 const _helpStandstill = '車輛靜止時在畫面上顯示停等時間（分:秒）。\n\n'
     '直向、橫向都有。';
+const _helpTestMode = '開發測試用。開啟後設定畫面顯示全部選項，包括：\n\n'
+    '・自動煞車維持按鈕／提示音（平常只有 comma 回報支援的車款才顯示）\n'
+    '・亮度跟隨系統（平常只有支援的手機才顯示）\n'
+    '・國道車速驟降嗶聲（平常要先開 TDX 路況）\n'
+    '・OP 設定網頁\n\n'
+    '只影響設定畫面的顯示，不會讓不支援的功能在車上生效。測試完請關閉。';
+const _helpAutoHoldSound = 'comma 的自動煞車維持開始煞住車（進入「煞車保持中」）時，手機播一次提示音。按喇叭圖示可試聽。\n\n'
+    '【選項】\n'
+    '・靜音（預設）\n'
+    '・Google 語音：「自動煞車維持中」\n'
+    '・貓叫聲 1、貓叫聲 2：兩段不同的貓叫聲，長度、音量相同\n'
+    '・水滴聲：短促的「滴」一聲\n'
+    '・吉伊卡哇（蛤）：「蛤？」一聲\n\n'
+    '【注意】\n'
+    '・僅限豐田 TSS2 舊款油電；comma 回報支援後才會出現這個選項\n'
+    '・不需要開啟「自動煞車維持按鈕」也會播\n'
+    '・暫停中不會保持，所以不會播\n'
+    '・每次進入煞車保持中都會播；剛連上 comma 時不播\n'
+    '・不受「起步提醒聲音」設定影響';
 const _helpAlertSound = '前車起步、綠燈起步提醒要播的聲音。按喇叭圖示可試聽。\n\n'
     '【選項】\n'
     '・靜音\n'
@@ -229,6 +248,9 @@ class ViewerSettingsDialog extends StatelessWidget {
       TdxTrafficService.instance.status, ParkingConfig.instance]),
     builder: (context, _) {
       final classic = settings.layout == ViewerLayout.classic;
+      final test = settings.testMode; // 測試模式：顯示全部選項
+      // Auto Hold 選項：comma 曾回報此車支援才顯示（不支援的車款隱藏）
+      final showAutoHold = settings.autoHoldSupported || test;
       final hasKey = ParkingConfig.instance.hasCredentials;
       return AlertDialog(
         title: const Text('手機顯示設定'),
@@ -254,7 +276,7 @@ class ViewerSettingsDialog extends StatelessWidget {
             // 側欄 / 操作列的 km/h 按鈕已移除，單位只在這裡切換
             _switch(icon: const Icon(Icons.straighten), title: '公制 km/h',
               value: settings.metric, onChanged: settings.setMetric),
-            if (system.brightnessSupported.value) ...[
+            if (system.brightnessSupported.value || test) ...[
               _switch(icon: const Icon(Icons.brightness_6_outlined), title: '亮度跟隨系統',
                 value: settings.brightness == null, onChanged: (v) => settings.setBrightness(v ? null : .6)),
               if (settings.brightness != null)
@@ -275,9 +297,27 @@ class ViewerSettingsDialog extends StatelessWidget {
             _switch(icon: const Icon(Icons.pause_circle_filled_rounded, color: Color(0xFF4A90D9)),
               title: '巡航解除提示', help: _helpDisengage,
               value: settings.disengageAlert, onChanged: settings.setDisengageAlert),
+            if (showAutoHold) ...[
             _switch(icon: const Icon(Icons.front_hand_rounded, color: Color(0xFF2EAD4B)), // 與按鈕「正在運作」同圖示同色
               title: '自動煞車\n維持按鈕', status: '僅限 TSS2 舊款油電', help: _helpAutoHold,
               value: settings.autoHoldButton, onChanged: settings.setAutoHoldButton),
+            _Opt(icon: const Icon(Icons.record_voice_over_outlined, color: Color(0xFF2EAD4B)),
+              title: '自動煞車\n維持提示音', help: _helpAutoHoldSound,
+              below: Row(mainAxisSize: MainAxisSize.min, children: [
+                DropdownButton<AutoHoldSoundMode>(value: settings.autoHoldSound, underline: const SizedBox.shrink(),
+                  items: [for (final m in AutoHoldSoundMode.values)
+                    DropdownMenuItem(value: m, child: Text(autoHoldSoundLabel(m)))],
+                  onChanged: (v) { if (v != null) settings.setAutoHoldSound(v); }),
+                IconButton(tooltip: '試聽', icon: const Icon(Icons.volume_up_outlined),
+                  onPressed: settings.autoHoldSound == AutoHoldSoundMode.mute ? null
+                      : () => playAutoHoldSound(settings.autoHoldSound)),
+              ])),
+            ValueListenableBuilder<String?>(valueListenable: lastAutoHoldSoundStatus,
+              builder: (context, s, _) => s == null || settings.autoHoldSound == AutoHoldSoundMode.mute
+                  ? const SizedBox.shrink()
+                  : Padding(padding: const EdgeInsets.only(left: 36, bottom: 4),
+                      child: Text('試聽結果：$s', style: _muted))),
+            ],
 
             // ── 停等與起步 ──
             const _Section('停等與起步'),
@@ -315,7 +355,7 @@ class ViewerSettingsDialog extends StatelessWidget {
             _switch(icon: const Icon(Icons.traffic_outlined), title: 'TDX 路況顯示', help: _helpTdx,
               status: settings.tdx ? TdxTrafficService.instance.status.value : null,
               value: settings.tdx, onChanged: settings.setTdx),
-            if (settings.tdx)
+            if (settings.tdx || test)
               _switch(icon: const Icon(Icons.trending_down_rounded, color: Color(0xFFF2B731)), indent: true,
                 title: '國道車速驟降嗶聲', help: _helpTdxDrop,
                 value: settings.tdxDropBeep, onChanged: settings.setTdxDropBeep),
@@ -343,17 +383,20 @@ class ViewerSettingsDialog extends StatelessWidget {
 
             // ── 工具 ──
             const _Section('工具'),
-            if (opHost != null)
+            if (opHost != null || test)
               _Opt(icon: const Icon(Icons.open_in_browser), title: 'OP 設定網頁',
-                help: 'dragonpilot：以瀏覽器開啟 comma 的設定頁（http://${opHost!() ?? '<comma IP>'}:$opSettingsPort）。\n'
+                help: 'dragonpilot：以瀏覽器開啟 comma 的設定頁（http://${opHost?.call() ?? '<comma IP>'}:$opSettingsPort）。\n'
                   'sunnypilot：開啟 sunnylink（$sunnylinkUrl）。\n\n限 offroad 或 P 檔。'
                   '自動找不到 comma 時，按「輸入 IP」手動輸入。',
                 below: Wrap(spacing: 4, children: [
                   OutlinedButton.icon(icon: const Icon(Icons.open_in_browser, size: 18), label: const Text('開啟 OP 設定'),
-                    onPressed: () => openOpSettings(context, opHost!())),
+                    onPressed: () => openOpSettings(context, opHost?.call())),
                   TextButton(child: const Text('輸入 IP'),
-                    onPressed: () => openOpSettings(context, opHost!(), forceAsk: true)),
+                    onPressed: () => openOpSettings(context, opHost?.call(), forceAsk: true)),
                 ])),
+            _switch(icon: Icon(Icons.science_outlined, color: test ? const Color(0xFFFF9500) : null),
+              title: '測試模式', status: test ? '顯示全部選項' : null, help: _helpTestMode,
+              value: test, onChanged: settings.setTestMode),
             _Opt(icon: const Icon(Icons.receipt_long_outlined), title: '連線紀錄（log）', help: _helpLog,
               status: _logResult.value,
               below: Wrap(spacing: 4, children: [

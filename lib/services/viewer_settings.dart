@@ -26,6 +26,9 @@ class ViewerSettings extends ChangeNotifier {
   bool disengageAlert = false; // 巡航解除提示（預設關閉，2026-11-14）：行駛中 openpilot 從啟用變成未啟用 → 滴滴兩聲 + 警示列「巡航解除」2 秒
   String palette = 'teal'; // 介面配色（lib/selfdrive/ui/ui_palette.dart 的 id；預設青綠 = 改版前配色）
   bool autoHoldButton = false; // 直向道路畫面下方顯示 Auto Hold 暫停 / 恢復按鈕（預設關閉）
+  AutoHoldSoundMode autoHoldSound = AutoHoldSoundMode.mute; // 進入「煞車保持中」時的提示音（預設靜音）
+  bool autoHoldSupported = false; // comma 曾回報此車支援 Auto Hold（記住；不支援的車款不顯示 Auto Hold 設定）
+  bool testMode = false;          // 測試模式：設定裡顯示全部選項（含不支援車款、未偵測到的功能）
   bool proximityAlert = false; // 近距離警示：20–60 km/h、低信心目標（0.2 ≤ 機率 < 0.5）在路徑 ±0.9 m、車頭 2 m（20 km/h）～3 m（60 km/h）內、連續 5 幀、30 秒內只嗶一次 → 箭頭 + 嗶一聲
   double? brightness;
   int hudEvery = 4; // HUD ~5 Hz when modelV2 is 20 Hz; path and alerts unchanged.
@@ -55,6 +58,10 @@ class ViewerSettings extends ChangeNotifier {
     hideHudCard = prefs.getBool('viewer_hide_hud_card') ?? false;
     proximityAlert = prefs.getBool('viewer_proximity_alert') ?? false;
     autoHoldButton = prefs.getBool('viewer_auto_hold_button') ?? false;
+    final ahs = prefs.getString('viewer_auto_hold_sound');
+    autoHoldSound = autoHoldSoundFromName(ahs);
+    autoHoldSupported = prefs.getBool('viewer_auto_hold_supported') ?? false;
+    testMode = prefs.getBool('viewer_test_mode') ?? false;
     palette = opPaletteById(prefs.getString('viewer_palette')).id;
     UiPalette.apply(palette);
     tdxDropBeep = prefs.getBool('viewer_tdx_drop_beep') ?? true;
@@ -98,6 +105,16 @@ class ViewerSettings extends ChangeNotifier {
   }
   void setAutoHoldButton(bool value) {
     autoHoldButton = value; _prefs?.setBool('viewer_auto_hold_button', value); notifyListeners();
+  }
+  void setAutoHoldSupported(bool value) {
+    if (value == autoHoldSupported) return;
+    autoHoldSupported = value; _prefs?.setBool('viewer_auto_hold_supported', value); notifyListeners();
+  }
+  void setTestMode(bool value) {
+    testMode = value; _prefs?.setBool('viewer_test_mode', value); notifyListeners();
+  }
+  void setAutoHoldSound(AutoHoldSoundMode value) {
+    autoHoldSound = value; _prefs?.setString('viewer_auto_hold_sound', value.name); notifyListeners();
   }
   void setRainbowPath(bool value) {
     rainbowPath = value; _prefs?.setBool('viewer_rainbow_path', value); notifyListeners();

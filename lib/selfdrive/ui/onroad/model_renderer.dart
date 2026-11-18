@@ -20,14 +20,17 @@ const minDrawDistance = 10.0;
 const maxDrawDistance = 100.0;
 
 // path gradient colors (model_renderer.py:18-28)
+// 一般模式預測線顏色：色相與 openpilot / dp 原版相同（model_renderer.py THROTTLE_COLORS / NO_THROTTLE_COLORS），
+// 【刻意偏離原版】透明度加深：原版 40% / 35% / 0%（畫面底 / 中 / 頂）在手機小畫面＋白天路面幾乎看不見（2026-11-18 實車錄影），
+// 改為 70% / 60% / 0%；漸層範圍仍是整個道路畫面（同原版）。
 const throttleColors = [
-  Color.fromARGB(102, 13, 248, 122),
-  Color.fromARGB(89, 114, 255, 92),
+  Color.fromARGB(179, 13, 248, 122),
+  Color.fromARGB(153, 114, 255, 92),
   Color.fromARGB(0, 114, 255, 92),
 ];
 const noThrottleColors = [
-  Color.fromARGB(102, 242, 242, 242),
-  Color.fromARGB(89, 242, 242, 242),
+  Color.fromARGB(179, 242, 242, 242),
+  Color.fromARGB(153, 242, 242, 242),
   Color.fromARGB(0, 242, 242, 242),
 ];
 
@@ -52,8 +55,20 @@ const _rainbowDegPerMeter = 3.4;
 const _rainbowDegPerSec = 50.0;
 // 路徑邊線（一般、彩虹相同）：近 67% → 尾端 10%
 const _pathEdgeNearAlpha = 0xAA, _pathEdgeFarAlpha = 0x1A;
-// 彩虹路徑透明度：照 dp（selfdrive/ui/onroad/model_renderer.py DP_RAINBOW_ALPHA = 128），遠近一致約 50%，不淡出
-const _rainbowAlpha = 128 / 255;
+// 彩虹路徑透明度：與一般模式相同（2026-11-18）—— 依「道路畫面」高度位置：畫面底 70%、畫面中間 60%、畫面頂 0%
+// （數值同 throttleColors / noThrottleColors 的 179 / 153 / 0；改一般模式時這裡要一起改）
+// 【偏離 dp】dp 原版彩虹為遠近一致 DP_RAINBOW_ALPHA = 128（約 50%）
+const _pathAlphaBottom = 179 / 255;
+const _pathAlphaMid = 153 / 255;
+
+/// 一般模式／彩虹模式共用：畫面 y 座標 → 透明度（漸層範圍 = 道路畫面，同 _drawPath）
+double _pathAlphaAtScreenY(double y, Rect rect) {
+  if (rect.height <= 0) return _pathAlphaBottom;
+  final g = ((rect.bottom - y) / rect.height).clamp(0.0, 1.0).toDouble();
+  return g <= .5
+      ? _pathAlphaBottom + (_pathAlphaMid - _pathAlphaBottom) * (g / .5)
+      : _pathAlphaMid * (1 - (g - .5) / .5);
+}
 const _rainbowMaxStops = 24;
 
 // 前車鎖定框：以車身尺寸投影到畫面（距離越近框越大），超過原本上限（85 × 縮放）時改為「近距離樣式」
@@ -227,7 +242,7 @@ class ModelRendererPainter extends CustomPainter {
         Color.lerp(noThrottleColors[i], throttleColors[i], blend)!,
     ];
     // 漸層範圍 = 整個道路畫面（與 dp / openpilot 相同：Gradient start=(0,1) end=(0,0) 以 self._rect 為基準），
-    // 不是路徑多邊形本身 → 畫面底 40%、畫面中間 35%、畫面頂 0%，路徑尾端（約地平線）仍有約 3 成透明度
+    // 不是路徑多邊形本身 → 畫面底 70%、畫面中間 60%、畫面頂 0%，路徑尾端（約地平線）約 5 成
     _drawGradientPolygon(canvas, pathPoly, colors, [0.0, 0.5, 1.0], span: contentRect);
   }
 
@@ -262,10 +277,6 @@ class ModelRendererPainter extends CustomPainter {
     if (pathPoly.length < 3) return;
     final t = DateTime.now().millisecondsSinceEpoch / 1000.0;
     final phase = (t * _rainbowDegPerSec) % 360.0;
-    // 透明度照 dp：遠近一致 128/255（f 保留參數，色相只依距離）
-    Color colorAt(double d, double f) =>
-        HSLColor.fromAHSL(_rainbowAlpha, (d * _rainbowDegPerMeter - phase) % 360.0, 1.0, .5).toColor();
-
     // 漸層範圍 = 多邊形上下界（同 _drawGradientPolygon）
     var minY = double.infinity, maxY = double.negativeInfinity;
     for (final p in pathPoly) {
@@ -274,6 +285,11 @@ class ModelRendererPainter extends CustomPainter {
     }
     final h = maxY - minY;
     if (h < 1) return;
+
+    // 色相依距離；透明度與一般模式相同：把漸層位置 f（多邊形內）換回畫面 y，再依道路畫面高度取透明度
+    Color colorAt(double d, double f) => HSLColor.fromAHSL(
+        _pathAlphaAtScreenY(maxY - f * h, contentRect),
+        (d * _rainbowDegPerMeter - phase) % 360.0, 1.0, .5).toColor();
 
     // 路徑中心線各點投影到畫面，以畫面 y 當漸層位置、距離決定色相（只取由下往上單調的點）
     final pathX = state.pathX, pathY = state.pathY, pathZ = state.pathZ;

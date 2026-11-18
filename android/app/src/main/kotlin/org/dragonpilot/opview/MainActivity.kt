@@ -297,6 +297,9 @@ class MainActivity: FlutterActivity() {
     private val voiceClips = mutableMapOf<String, Clip>()       // 文字 → 預先合成的語音
     private val voiceCacheTexts = mutableMapOf<String, String>() // cache:N → 文字
     private var wantedVoices = listOf<String>()
+    private var autoHoldVoices = listOf<String>()   // 自動煞車維持提示音的語音（與起步提醒分開，互不覆蓋）
+    private val meowClips = mutableMapOf<String, Clip>()       // 貓叫聲（meow1 / meow2），key = Flutter asset 路徑
+    private val meowClipErrors = mutableMapOf<String, String>()
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     /** 16-bit PCM WAV → (聲道, 取樣率, PCM)；格式不符回傳 null */
@@ -345,6 +348,29 @@ class MainActivity: FlutterActivity() {
             nativeLog("提醒聲音：$label 預先載入失敗 ${e.javaClass.simpleName}: ${e.message}")
             null
         }
+    }
+
+    /** 自動煞車維持提示音：預先載入 Flutter asset 的音效檔（meow1.wav / meow2.wav / water_drop.wav / chiikawa_ha.wav） */
+    private fun ensureMeowClip(asset: String): Clip? {
+        meowClips[asset]?.let { return it }
+        if (meowClipErrors.containsKey(asset)) return null
+        val name = asset.substringAfterLast('/')
+        return try {
+            val key = io.flutter.FlutterInjector.instance().flutterLoader().getLookupKeyForAsset(asset)
+            val bytes = assets.open(key).use { it.readBytes() }
+            makeClip(bytes, name).also { if (it != null) meowClips[asset] = it else meowClipErrors[asset] = "載入失敗" }
+        } catch (e: Exception) {
+            meowClipErrors[asset] = "${e.javaClass.simpleName}: ${e.message}"
+            nativeLog("提醒聲音：$name 預先載入失敗 ${meowClipErrors[asset]}")
+            null
+        }
+    }
+
+    /** Dart 傳來的貓叫聲（asset: 設定選的那一段；也接受 assets: List） */
+    private fun meowAssets(call: io.flutter.plugin.common.MethodCall): List<String> {
+        val list = call.argument<List<String>>("assets")
+        if (!list.isNullOrEmpty()) return list
+        return listOf(call.argument<String>("asset") ?: "assets/sounds/meow1.wav")
     }
 
     /** App 啟動 / 設定變更時預先載入嗶嗶聲 */
@@ -470,7 +496,7 @@ class MainActivity: FlutterActivity() {
     private fun cacheVoices() {
         val t = tts ?: return
         if (!ttsReady || ttsNoChinese) return
-        for ((i, text) in wantedVoices.withIndex()) {
+        for ((i, text) in (wantedVoices + autoHoldVoices).distinct().withIndex()) {
             if (voiceClips.containsKey(text) || voiceCacheTexts.containsValue(text)) continue
             val f = File(cacheDir, "opview_voice_${text.hashCode().toUInt()}.wav")
             val uid = "cache:$i:${text.hashCode()}"
@@ -1025,6 +1051,42 @@ class MainActivity: FlutterActivity() {
                         val err = beepAlert()
                         if (err == null) result.success("$wavErr → 程式產生的嗶嗶聲已播放；$vol")
                         else result.error("beep", "$wavErr；$err；$vol", null)
+                    }
+                }
+                // 自動煞車維持提示音（2026-11-18）：{mode: voice|meow, text, asset}；不受起步提醒聲音設定影響
+                "autoHoldSoundPrepare" -> {
+                    val mode = call.argument<String>("mode") ?: "mute"
+                    val text = call.argument<String>("text") ?: ""
+                    if (mode == "voice" && text.isNotEmpty()) {
+                        autoHoldVoices = listOf(text)
+                        if (tts == null) speakAlert("")   // 只初始化引擎
+                        cacheVoices()
+                    } else if (mode == "meow") {
+                        meowAssets(call).forEach { ensureMeowClip(it) }
+                    }
+                    result.success(true)
+                }
+                "autoHoldSound" -> {
+                    val mode = call.argument<String>("mode") ?: "voice"
+                    val text = call.argument<String>("text") ?: ""
+                    val asset = meowAssets(call).first()   // 設定選的那一段（meow1 / meow2）
+                    val meowName = asset.substringAfterLast('/')
+                    val vol = mediaVolumeNote()
+                    if (mode == "meow") {
+                        val clip = ensureMeowClip(asset)
+                        if (clip != null && playClip(clip, "音效 $meowName") { playAssetWav(asset)?.let { e -> nativeLog("提醒聲音：$meowName 備用 MediaPlayer 失敗 $e"); beepAlert() } }) {
+                            result.success("$meowName（預先載入）播放中；$vol"); return@setMethodCallHandler
+                        }
+                        val wavErr = playAssetWav(asset)
+                        if (wavErr == null) result.success("$meowName 播放中；$vol")
+                        else result.error("meow", "$wavErr；$vol", null)
+                    } else {
+                        val clip = voiceClips[text]
+                        if (clip != null && playClip(clip, "語音「$text」") { tts?.let { speakNow(it, text) } ?: beepFallback() }) {
+                            result.success("Google 語音（預先合成）播放中；$vol")
+                        } else {
+                            result.success("Google 語音：${speakAlert(text)}（即時合成）；$vol")
+                        }
                     }
                 }
                 // 近距離警示：單聲嗶（不受起步提醒的聲音設定影響）

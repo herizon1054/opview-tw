@@ -238,6 +238,52 @@ class UIState extends ChangeNotifier {
   DateTime? _lastSelfdriveAt;
   DateTime? _disengageUntil;
 
+  // ── 自動煞車維持提示音 ──
+  // comma 回報 Auto Hold 從「未保持」變成「煞車保持中」時發出一次（app.dart 依設定播語音 / 貓叫聲）。
+  // 斷線重連後的第一筆不算（避免一連上就播）。不設冷卻時間：comma 端每次進入保持都要先靜止計時
+  // 100 次（50 Hz ≈ 2 秒，dp AutoBrakeHold / sp create_auto_brake_hold_messages 相同），不會在短時間內連續觸發。
+  final _autoHoldHoldEvents = StreamController<void>.broadcast();
+  Stream<void> get autoHoldHoldEvents => _autoHoldHoldEvents.stream;
+  DateTime? _lastAutoHoldAt;
+
+  // ── 車款是否支援 Auto Hold（決定顯示設定裡的 Auto Hold 選項）──
+  // comma 回報可用 → 立即視為支援；連續 10 秒都回報不可用 → 視為不支援（避開剛 onroad 時 card 還沒寫入的 0）。
+  // 舊版 comma 不送 opviewAutoHold → 不判斷，維持上次記住的結果。只在結果改變時發出。
+  static const autoHoldUnsupportedAfter = Duration(seconds: 10);
+  final _autoHoldSupportEvents = StreamController<bool>.broadcast();
+  Stream<bool> get autoHoldSupportEvents => _autoHoldSupportEvents.stream;
+  bool? _autoHoldSupport;
+  DateTime? _autoHoldUnavailableSince;
+
+  void _checkAutoHoldSupport(bool available) {
+    final t = clock();
+    bool? decided;
+    if (available) {
+      _autoHoldUnavailableSince = null;
+      decided = true;
+    } else {
+      final since = _autoHoldUnavailableSince;
+      // 資料中斷超過 2 秒（重連）就重新計時
+      if (since == null || (_lastAutoHoldAt != null && t.difference(_lastAutoHoldAt!) > disengageMaxGap)) {
+        _autoHoldUnavailableSince = t;
+      } else if (t.difference(since) >= autoHoldUnsupportedAfter) {
+        decided = false;
+      }
+    }
+    if (decided != null && decided != _autoHoldSupport) {
+      _autoHoldSupport = decided;
+      _autoHoldSupportEvents.add(decided);
+    }
+  }
+
+  void _checkAutoHoldHold(bool was, bool now) {
+    final t = clock();
+    final fresh = _lastAutoHoldAt == null || t.difference(_lastAutoHoldAt!) > disengageMaxGap;
+    _lastAutoHoldAt = t;
+    if (fresh || was || !now) return;
+    _autoHoldHoldEvents.add(null);
+  }
+
   void _checkDisengage(bool wasEnabled, bool nowEnabled) {
     final now = clock();
     final fresh = _lastSelfdriveAt == null || now.difference(_lastSelfdriveAt!) > disengageMaxGap;
@@ -424,8 +470,11 @@ class UIState extends ChangeNotifier {
     cruiseEnabled = cruise is Map && cruise['enabled'] == true;
     final hold = data['opviewAutoHold'];
     autoHoldAvailable = hold is Map && hold['available'] == true;
+    if (hold is Map) _checkAutoHoldSupport(autoHoldAvailable);
     autoHoldPaused = autoHoldAvailable && hold['paused'] == true;
+    final wasHolding = autoHoldHolding && !autoHoldPaused;
     autoHoldHolding = autoHoldAvailable && hold['holding'] == true;
+    _checkAutoHoldHold(wasHolding, autoHoldHolding && !autoHoldPaused);
     vEgoCluster = (data['vEgoCluster'] as num?)?.toDouble() ?? 0.0;
     vCruiseCluster = (data['vCruiseCluster'] as num?)?.toDouble() ?? 0.0;
     if (!vEgoClusterSeen && vEgoCluster != 0.0) vEgoClusterSeen = true;

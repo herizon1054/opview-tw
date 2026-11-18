@@ -146,3 +146,56 @@ Content-Type: application/json
 - 2026-11-16 g：狀態字「恢復」改為「正在運作」；煞住車時改為白底「煞車保持中」，取消原本的「保持中」標籤。
 - 2026-11-16 h：設定項目改名「自動煞車維持按鈕」＋副標「僅限 TSS2 舊款油電」（原標題中英混排、換三行）；圖示改綠色手掌；說明改為分段條列。
 - 2026-11-17：設定標題固定換行為「自動煞車／維持按鈕」兩行（說明視窗標題仍為一行）。
+
+---
+
+## 自動煞車維持提示音（2026-11-18）
+
+comma 回報 Auto Hold **進入「煞車保持中」的瞬間**，手機喇叭播一次提示音。
+
+| 設定 | 位置 | 選項 | 預設 |
+|---|---|---|---|
+| 自動煞車維持提示音 | 顯示設定 → 行車提醒（「自動煞車維持按鈕」下方） | 靜音／Google 語音「自動煞車維持中」／貓叫聲 1／貓叫聲 2／水滴聲／吉伊卡哇（蛤） | 靜音 |
+
+- 觸發：`carState.opviewAutoHold` 的 `holding` 由 false → true（且未暫停）
+- 不播的情況：剛連上 comma 的第一筆（距上一筆超過 2 秒）、暫停中、comma 回報不可用
+- 不設冷卻時間：comma 端每次進入保持前都要靜止計時 100 次（50 Hz ≈ 2 秒），不會短時間連續觸發
+- 不需要開啟「自動煞車維持按鈕」也會播；不受「起步提醒聲音」設定影響
+- 聲音一律走手機喇叭（同其他提醒聲，播放時短暫壓低音樂）
+- 貓叫聲：`assets/sounds/meow1.wav`、`meow2.wav`（使用者提供的兩段錄音），在設定選「貓叫聲 1」或「貓叫聲 2」；
+  兩段已統一為單聲道 44.1 kHz、長度 1.0 秒（開頭 15 ms 淡入、結尾 0.2 秒淡出）、響度 -14 LUFS、峰值 ≤ -4 dBFS
+- 水滴聲：`assets/sounds/water_drop.wav`（使用者提供），去掉開頭 0.12 秒靜音、長 0.28 秒；原檔峰值只有 -27 dBFS，
+  放大到有聲段 RMS 約 -10 dBFS（比貓叫聲大 6 dB，短促聲音聽起來才不會偏小），峰值 -2.8 dBFS
+- 吉伊卡哇（蛤）：`assets/sounds/chiikawa_ha.wav`（使用者提供），長 0.73 秒；原檔 -23.7 LUFS → -14 LUFS，峰值 -3.5 dBFS
+  ※角色名稱與聲音可能涉及著作權／商標，公開散布（例如放進公開 repo 或上架）前請自行確認授權
+- Google 語音：設定變更／App 啟動時先合成成 WAV，觸發時直接播放；還沒合成好就即時合成
+
+### 修改檔案（opview）
+- `lib/services/alert_sound.dart`：`AutoHoldSoundMode`、`prepareAutoHoldSound()`、`playAutoHoldSound()`
+- `lib/services/viewer_settings.dart`：`autoHoldSound`（`viewer_auto_hold_sound`）
+- `lib/selfdrive/ui/ui_state.dart`：`autoHoldHoldEvents`、`_checkAutoHoldHold()`
+- `lib/app.dart`：準備與播放
+- `lib/selfdrive/ui/settings/viewer_settings_dialog.dart`：設定列＋試聽
+- `android/.../MainActivity.kt`：`autoHoldSoundPrepare` / `autoHoldSound`
+- `assets/sounds/meow1.wav`、`assets/sounds/meow2.wav`（新增；取代先前合成的 meow.wav）
+- `assets/sounds/water_drop.wav`（新增；水滴聲）
+- `assets/sounds/chiikawa_ha.wav`（新增；吉伊卡哇（蛤））
+- `test/comma_auto_hold_api_test.dart`：觸發條件測試
+
+comma 三個分支**不需要更新**（沿用既有的 `opviewAutoHold.holding`）。
+
+---
+
+## 設定顯示條件與測試模式（2026-11-19）
+
+- 「自動煞車維持按鈕」「自動煞車維持提示音」兩個設定，**只有 comma 曾回報此車支援 Auto Hold 才顯示**：
+  - `opviewAutoHold.available` 為 true → 立即記住「支援」（`viewer_auto_hold_supported`）
+  - 連續 10 秒回報不可用 → 記住「不支援」（避開剛 onroad 時 card 尚未寫入的 0）
+  - 舊版 comma 沒有 `opviewAutoHold` 欄位 → 不判斷，維持上次記住的結果
+  - 結果會記住，熄火、離線後打開設定一樣依上次判斷顯示
+  - 第一次使用：先接上 comma 並 onroad 一次，選項才會出現
+  - 注意：comma 端關閉 Auto Hold 功能時 available 也是 false，10 秒後選項會隱藏
+- 顯示設定 → 工具 →「測試模式」（預設關）：設定畫面顯示全部選項
+  - Auto Hold 兩個選項、亮度跟隨系統（不支援的手機）、國道車速驟降嗶聲（TDX 關閉時）、OP 設定網頁
+  - 只影響設定畫面，不會讓不支援的功能在車上生效
+- 試聽：「自動煞車維持提示音」右邊的喇叭圖示，播放目前選的聲音（與實際進入「煞車保持中」時相同）

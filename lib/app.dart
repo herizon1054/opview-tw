@@ -44,6 +44,8 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   StreamSubscription<ProximityTarget>? _proximitySub;
   StreamSubscription<String>? _tdxDropSub;
   StreamSubscription<void>? _disengageSub;
+  StreamSubscription<void>? _autoHoldSoundSub;
+  StreamSubscription<bool>? _autoHoldSupportSub;
   int _lifecycleEpoch = 0;
   AppLifecycleState _lifecycle = AppLifecycleState.resumed;
   bool _inBackground = false; // 背景執行中（保持連線、播放起步語音）
@@ -80,6 +82,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
         leadDepart: _settings.leadDepartAlert, standstillTimer: _settings.standstillTimer);
     _syncBackgroundWish();
     prepareStopGoSounds(_settings.alertSound);
+    prepareAutoHoldSound(_settings.autoHoldSound);
     _uiState.notifyNow();
     _updatePipOffer();
   }
@@ -199,6 +202,10 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _disengageSub = _uiState.disengageEvents.listen((_) {
       if (_settings.disengageAlert) playDisengageBeep();
     });
+    // 自動煞車維持：進入「煞車保持中」播一次（顯示設定選語音 / 貓叫聲；不需開啟按鈕也會播）
+    _autoHoldSoundSub = _uiState.autoHoldHoldEvents.listen((_) => playAutoHoldSound(_settings.autoHoldSound));
+    // 車款是否支援 Auto Hold：記住 comma 的判斷，設定畫面據此顯示 / 隱藏 Auto Hold 選項
+    _autoHoldSupportSub = _uiState.autoHoldSupportEvents.listen(_settings.setAutoHoldSupported);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) ParkingStartup.instance.start();
     });
@@ -210,6 +217,8 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _proximitySub?.cancel();
     _tdxDropSub?.cancel();
     _disengageSub?.cancel();
+    _autoHoldSoundSub?.cancel();
+    _autoHoldSupportSub?.cancel();
     system.setBackgroundKeepAlive(false);
     WidgetsBinding.instance.removeObserver(this);
     ParkingStartup.instance.stop();
