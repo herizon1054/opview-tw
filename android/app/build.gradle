@@ -67,3 +67,8 @@ android {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // App 更新：FileProvider（把下載的 APK 交給系統安裝程式）
+    implementation "androidx.core:core:1.13.1"
+}

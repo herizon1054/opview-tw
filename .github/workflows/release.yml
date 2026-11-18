@@ -1,4 +1,7 @@
 # Release：推送 v 開頭的標籤（scripts/release.sh 會自動建立）時，建置 APK 並建立 GitHub Release
+#   App 自動更新（2026-11-19）：main 的標籤（vX.Y.Z，不含 -分支名）且設定了固定簽章與 RELEASES_TOKEN 時，
+#   另外把 APK 與 opview-update.json 發佈到公開的 herizon1054/opview-releases（原始碼 repo 是私人的，App 下載不到）
+#   RELEASES_TOKEN：fine-grained personal access token，只授權 opview-releases、Contents: Read and write
 #   main 分支的標籤：v0.1.2；其他分支：v0.1.2-<分支名>（例如 v0.1.2-stopcar），兩個分支同一個 repo 不會撞標籤
 name: Release
 
@@ -19,6 +22,8 @@ jobs:
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+      RELEASES_REPO: herizon1054/opview-releases
     steps:
       - uses: actions/checkout@v6
         with:
@@ -87,3 +92,48 @@ jobs:
 
             - **opview-${{ github.ref_name }}.apk** — Universal Android APK (sideload)
           files: opview-*.apk
+
+      # ── App 自動更新：發佈到公開的 opview-releases ──
+      # 只發佈 main 的正式版（標籤不含「-分支名」），而且必須是固定金鑰簽章（否則手機無法覆蓋安裝）
+      - name: 產生 opview-update.json
+        id: update_manifest
+        if: env.RELEASES_TOKEN != '' && env.ANDROID_KEYSTORE_BASE64 != '' && !contains(github.ref_name, '-')
+        env:
+          NOTES: ${{ steps.changelog.outputs.body }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          apk="opview-${version}.apk"
+          code=$(grep '^version:' pubspec.yaml | sed -E 's/^version:[[:space:]]*[^+]*\+([0-9]+).*/\1/')
+          [[ "$code" =~ ^[0-9]+$ ]] || { echo "::error::pubspec.yaml 讀不到 versionCode"; exit 1; }
+          sha=$(sha256sum "$apk" | cut -d' ' -f1)
+          size=$(stat -c%s "$apk")
+          url="https://github.com/${RELEASES_REPO}/releases/download/${GITHUB_REF_NAME}/${apk}"
+          VERSION="$version" CODE="$code" SHA="$sha" SIZE="$size" URL="$url" python3 - <<'PY'
+          import json, os
+          json.dump({
+            "versionName": os.environ["VERSION"],
+            "versionCode": int(os.environ["CODE"]),
+            "url": os.environ["URL"],
+            "sha256": os.environ["SHA"],
+            "size": int(os.environ["SIZE"]),
+            "notes": os.environ.get("NOTES", "").strip(),
+          }, open("opview-update.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+          PY
+          cat opview-update.json
+
+      - name: 發佈到 opview-releases（App 更新來源）
+        if: steps.update_manifest.outcome == 'success'
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: ${{ env.RELEASES_REPO }}
+          token: ${{ secrets.RELEASES_TOKEN }}
+          tag_name: ${{ github.ref_name }}
+          name: opview ${{ github.ref_name }}
+          make_latest: true
+          body: |
+            ${{ steps.changelog.outputs.body }}
+
+            App 內「手機顯示設定 → 工具 → App 更新」可直接更新。
+          files: |
+            opview-*.apk
+            opview-update.json

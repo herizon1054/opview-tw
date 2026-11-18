@@ -169,8 +169,8 @@ void main() {
     });
 
     test('labels', () {
-      expect(AutoHoldSoundMode.values.map(autoHoldSoundLabel), ['靜音', 'Google 語音', '貓叫聲 1', '貓叫聲 2', '水滴聲', '吉伊卡哇（蛤）']);
-      expect(autoHoldSoundAsset(AutoHoldSoundMode.chiikawaHa), 'assets/sounds/chiikawa_ha.wav');
+      expect(AutoHoldSoundMode.values.map(autoHoldSoundLabel), ['靜音', 'Google 語音', '貓叫聲 1', '貓叫聲 2', '水滴聲']);
+      expect(autoHoldSoundFromName('chiikawaHa'), AutoHoldSoundMode.mute); // 已移除的選項
       expect(autoHoldSoundAsset(AutoHoldSoundMode.waterDrop), 'assets/sounds/water_drop.wav');
       expect(autoHoldSoundAsset(AutoHoldSoundMode.meow1), 'assets/sounds/meow1.wav');
       expect(autoHoldSoundAsset(AutoHoldSoundMode.meow2), 'assets/sounds/meow2.wav');

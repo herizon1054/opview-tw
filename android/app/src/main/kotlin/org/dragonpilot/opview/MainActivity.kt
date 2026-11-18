@@ -350,7 +350,7 @@ class MainActivity: FlutterActivity() {
         }
     }
 
-    /** 自動煞車維持提示音：預先載入 Flutter asset 的音效檔（meow1.wav / meow2.wav / water_drop.wav / chiikawa_ha.wav） */
+    /** 自動煞車維持提示音：預先載入 Flutter asset 的音效檔（meow1.wav / meow2.wav / water_drop.wav） */
     private fun ensureMeowClip(asset: String): Clip? {
         meowClips[asset]?.let { return it }
         if (meowClipErrors.containsKey(asset)) return null
@@ -934,6 +934,30 @@ class MainActivity: FlutterActivity() {
         systemChannel = system
         system.setMethodCallHandler { call, result ->
             when (call.method) {
+                // App 更新（2026-11-19）：開啟系統安裝畫面安裝下載好的 APK（cache/updates/，經 FileProvider 分享）
+                //   回傳 "started"；Android 8+ 尚未允許「安裝未知應用程式」→ 開啟該設定頁並回傳 "needPermission"
+                "installApk" -> {
+                    val path = call.argument<String>("path")
+                    if (path == null) { result.error("installApk", "missing path", null); return@setMethodCallHandler }
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                            startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                android.net.Uri.parse("package:$packageName")))
+                            result.success("needPermission"); return@setMethodCallHandler
+                        }
+                        val uri = androidx.core.content.FileProvider.getUriForFile(
+                            this, "$packageName.updates", java.io.File(path))
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        nativeLog("App 更新：開啟安裝畫面 ${java.io.File(path).name}")
+                        result.success("started")
+                    } catch (e: Exception) {
+                        result.error("installApk", "${e.javaClass.simpleName}: ${e.message}", null)
+                    }
+                }
                 // whether going Home shrinks the app to a floating window
                 "setPipEnabled" -> {
                     pipEnabled = call.arguments as? Boolean ?: false

@@ -13,6 +13,7 @@ import 'op_settings_link.dart';
 import 'parking_settings_dialog.dart';
 import 'package:opview/services/stop_go_alerts.dart';
 import 'package:opview/services/alert_sound.dart';
+import 'package:opview/services/app_update.dart';
 import '../onroad/stop_go_overlay.dart' show stopGoSettingIcon;
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
 import 'package:opview/services/parking/parking_config.dart';
@@ -96,6 +97,15 @@ const _helpLeadDepart = '停在前車後方（8 公尺內）時，前車開走�
 const _helpGreenLight = '停車且前方 8 公尺內沒有車時，模型判斷前方可通行（綠燈）即提醒。\n\n$_helpStopGo';
 const _helpStandstill = '車輛靜止時在畫面上顯示停等時間（分:秒）。\n\n'
     '直向、橫向都有。';
+const _helpUpdate = '從 GitHub 下載新版 opview 並安裝。\n\n'
+    '【流程】\n'
+    '・按「檢查更新」比對版本\n'
+    '・有新版時按「下載並安裝」，下載完會核對檔案檢查碼\n'
+    '・系統跳出安裝畫面後按「安裝」；設定與資料會保留\n\n'
+    '【注意】\n'
+    '・第一次更新時 Android 會要求允許 opview「安裝未知應用程式」，允許後返回再按一次\n'
+    '・Android 不允許 App 自己靜默安裝，一定要手動按「安裝」\n'
+    '・更新來源：github.com/$updateReleasesRepo（公開，只放安裝檔）';
 const _helpTestMode = '開發測試用。開啟後設定畫面顯示全部選項，包括：\n\n'
     '・自動煞車維持按鈕／提示音（平常只有 comma 回報支援的車款才顯示）\n'
     '・亮度跟隨系統（平常只有支援的手機才顯示）\n'
@@ -107,8 +117,7 @@ const _helpAutoHoldSound = 'comma 的自動煞車維持開始煞住車（進入�
     '・靜音（預設）\n'
     '・Google 語音：「自動煞車維持中」\n'
     '・貓叫聲 1、貓叫聲 2：兩段不同的貓叫聲，長度、音量相同\n'
-    '・水滴聲：短促的「滴」一聲\n'
-    '・吉伊卡哇（蛤）：「蛤？」一聲\n\n'
+    '・水滴聲：短促的「滴」一聲\n\n'
     '【注意】\n'
     '・僅限豐田 TSS2 舊款油電；comma 回報支援後才會出現這個選項\n'
     '・不需要開啟「自動煞車維持按鈕」也會播\n'
@@ -242,10 +251,60 @@ class ViewerSettingsDialog extends StatelessWidget {
   final String? Function()? opHost;
   const ViewerSettingsDialog({super.key, required this.settings, this.opHost});
 
+  /// App 更新（工具群組）：檢查 → 下載並安裝（進度）→ 系統安裝畫面
+  Widget _updateOpt() {
+    final up = AppUpdater.instance;
+    final st = up.state.value;
+    final info = st.info;
+    final cur = up.currentVersion.isEmpty ? '' : '目前 v${up.currentVersion}';
+    String? status;
+    Color? statusColor;
+    switch (st.phase) {
+      case UpdatePhase.idle: status = cur.isEmpty ? null : cur;
+      case UpdatePhase.checking: status = '檢查中…';
+      case UpdatePhase.upToDate: status = '已是最新版（$cur）';
+      case UpdatePhase.available:
+        status = st.message ?? '有新版 v${info!.versionName}（$cur）';
+        statusColor = const Color(0xFF2EAD4B);
+      case UpdatePhase.downloading:
+        final p = st.progress;
+        status = p == null ? '下載中…' : '下載中 ${(p * 100).round()}%';
+      case UpdatePhase.installing: status = '開啟安裝畫面…';
+      case UpdatePhase.error:
+        status = st.message;
+        statusColor = _warnColor;
+    }
+    final busy = st.phase == UpdatePhase.checking || st.phase == UpdatePhase.installing;
+    return _Opt(icon: Icon(Icons.system_update_outlined,
+        color: st.phase == UpdatePhase.available ? const Color(0xFF2EAD4B) : null),
+      title: 'App 更新', status: status, statusColor: statusColor, help: _helpUpdate,
+      below: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (st.phase == UpdatePhase.downloading)
+          Padding(padding: const EdgeInsets.symmetric(vertical: 4),
+            child: LinearProgressIndicator(value: st.progress)),
+        Wrap(spacing: 4, children: [
+          if (st.phase == UpdatePhase.downloading)
+            TextButton(onPressed: up.cancel, child: const Text('取消'))
+          else ...[
+            OutlinedButton.icon(icon: const Icon(Icons.refresh, size: 18), label: const Text('檢查更新'),
+              onPressed: busy ? null : () => up.check()),
+            if (info != null && (st.phase == UpdatePhase.available ||
+                (st.phase == UpdatePhase.error && info.versionCode > 0)))
+              FilledButton.icon(icon: const Icon(Icons.download, size: 18),
+                label: Text('下載並安裝 v${info.versionName}'),
+                onPressed: () => up.downloadAndInstall(info)),
+          ],
+        ]),
+        if (info != null && info.notes.isNotEmpty && st.phase != UpdatePhase.upToDate)
+          Padding(padding: const EdgeInsets.only(top: 4),
+            child: Text(info.notes.length > 400 ? '${info.notes.substring(0, 400)}…' : info.notes, style: _muted)),
+      ]));
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([settings, system.pipSupported, system.brightnessSupported, _logResult,
-      TdxTrafficService.instance.status, ParkingConfig.instance]),
+      TdxTrafficService.instance.status, ParkingConfig.instance, AppUpdater.instance.state]),
     builder: (context, _) {
       final classic = settings.layout == ViewerLayout.classic;
       final test = settings.testMode; // 測試模式：顯示全部選項
@@ -394,6 +453,7 @@ class ViewerSettingsDialog extends StatelessWidget {
                   TextButton(child: const Text('輸入 IP'),
                     onPressed: () => openOpSettings(context, opHost?.call(), forceAsk: true)),
                 ])),
+            _updateOpt(),
             _switch(icon: Icon(Icons.science_outlined, color: test ? const Color(0xFFFF9500) : null),
               title: '測試模式', status: test ? '顯示全部選項' : null, help: _helpTestMode,
               value: test, onChanged: settings.setTestMode),

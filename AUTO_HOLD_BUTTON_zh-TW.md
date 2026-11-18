@@ -155,7 +155,7 @@ comma 回報 Auto Hold **進入「煞車保持中」的瞬間**，手機喇叭�
 
 | 設定 | 位置 | 選項 | 預設 |
 |---|---|---|---|
-| 自動煞車維持提示音 | 顯示設定 → 行車提醒（「自動煞車維持按鈕」下方） | 靜音／Google 語音「自動煞車維持中」／貓叫聲 1／貓叫聲 2／水滴聲／吉伊卡哇（蛤） | 靜音 |
+| 自動煞車維持提示音 | 顯示設定 → 行車提醒（「自動煞車維持按鈕」下方） | 靜音／Google 語音「自動煞車維持中」／貓叫聲 1／貓叫聲 2／水滴聲 | 靜音 |
 
 - 觸發：`carState.opviewAutoHold` 的 `holding` 由 false → true（且未暫停）
 - 不播的情況：剛連上 comma 的第一筆（距上一筆超過 2 秒）、暫停中、comma 回報不可用
@@ -166,8 +166,6 @@ comma 回報 Auto Hold **進入「煞車保持中」的瞬間**，手機喇叭�
   兩段已統一為單聲道 44.1 kHz、長度 1.0 秒（開頭 15 ms 淡入、結尾 0.2 秒淡出）、響度 -14 LUFS、峰值 ≤ -4 dBFS
 - 水滴聲：`assets/sounds/water_drop.wav`（使用者提供），去掉開頭 0.12 秒靜音、長 0.28 秒；原檔峰值只有 -27 dBFS，
   放大到有聲段 RMS 約 -10 dBFS（比貓叫聲大 6 dB，短促聲音聽起來才不會偏小），峰值 -2.8 dBFS
-- 吉伊卡哇（蛤）：`assets/sounds/chiikawa_ha.wav`（使用者提供），長 0.73 秒；原檔 -23.7 LUFS → -14 LUFS，峰值 -3.5 dBFS
-  ※角色名稱與聲音可能涉及著作權／商標，公開散布（例如放進公開 repo 或上架）前請自行確認授權
 - Google 語音：設定變更／App 啟動時先合成成 WAV，觸發時直接播放；還沒合成好就即時合成
 
 ### 修改檔案（opview）
@@ -179,7 +177,6 @@ comma 回報 Auto Hold **進入「煞車保持中」的瞬間**，手機喇叭�
 - `android/.../MainActivity.kt`：`autoHoldSoundPrepare` / `autoHoldSound`
 - `assets/sounds/meow1.wav`、`assets/sounds/meow2.wav`（新增；取代先前合成的 meow.wav）
 - `assets/sounds/water_drop.wav`（新增；水滴聲）
-- `assets/sounds/chiikawa_ha.wav`（新增；吉伊卡哇（蛤））
 - `test/comma_auto_hold_api_test.dart`：觸發條件測試
 
 comma 三個分支**不需要更新**（沿用既有的 `opviewAutoHold.holding`）。
@@ -199,3 +196,5 @@ comma 三個分支**不需要更新**（沿用既有的 `opviewAutoHold.holding`
   - Auto Hold 兩個選項、亮度跟隨系統（不支援的手機）、國道車速驟降嗶聲（TDX 關閉時）、OP 設定網頁
   - 只影響設定畫面，不會讓不支援的功能在車上生效
 - 試聽：「自動煞車維持提示音」右邊的喇叭圖示，播放目前選的聲音（與實際進入「煞車保持中」時相同）
+
+- 2026-11-19：移除「吉伊卡哇（蛤）」選項與 `chiikawa_ha.wav`；之前選了這個選項的手機會回到「靜音」
