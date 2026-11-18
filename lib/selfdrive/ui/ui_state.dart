@@ -36,7 +36,7 @@ bool leadTwoSeparate(Map<String, dynamic>? one, Map<String, dynamic>? two) {
   return (d2 - d1).abs() >= 3 || (y2 - y1).abs() >= 1.5;
 }
 
-/// modelV2.leadsV3 的一個目標（t=0 的位置；x 為相機前方距離 m、y 為模型座標左正 m）。
+/// modelV2.leadsV3 的一個目標（t=0 的位置；x 為相機前方距離 m、y 為模型座標右正 m）。
 /// leadsV3 有三筆（0 / 2 / 4 秒後會成為前車的目標），多數時間是同一台車，切入時才會不同。
 class VisionLead {
   final double x, y, prob;

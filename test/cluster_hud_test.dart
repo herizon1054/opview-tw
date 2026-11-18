@@ -30,14 +30,14 @@ void main() {
     t = clusterTargets(s);
     expect(t.map((e) => e.kind), [ClusterTargetKind.lead2, ClusterTargetKind.lead1]); // 遠的先畫
     expect(t.last.y, 0.0);
-    expect(t.first.y, -3.5); // yRel 取負號 → 模型座標（左正）
+    expect(t.first.y, -3.5); // yRel（左正）取負號 → 模型座標（右正）：左側車道
   });
 
   test('vision leads >= 0.4 are marked unless they overlap a radar lead', () {
     final s = fresh()..leadOne = _lead(30, 0, 0.9);
     s.visionLeads
       ..add(const VisionLead(31.52, 0.2, 0.95))  // 與 leadOne 同一台（dRel 30）→ 不重複
-      ..add(const VisionLead(21.52, -3.4, 0.55)) // 右側切入車 → 標記
+      ..add(const VisionLead(21.52, -3.4, 0.55)) // 左側車道切入車 → 標記
       ..add(const VisionLead(60, 3.5, 0.39));    // 信心不足 → 不標記
     final t = clusterTargets(s);
     expect(t.length, 2);
@@ -92,6 +92,16 @@ void main() {
     expect(s.visionLeads.length, 2);
     expect(s.visionLeads[1].x, 20.0);
     expect(s.visionLeadX, 30.0); // 近距離警示仍讀 leadsV3[0]
+  });
+
+  test('lateral accel from model path curvature (v² · 2y / x²), right positive', () {
+    // v = 10 m/s → 取 x ≥ 10 m 的點：y = 0.5 → κ = 2·0.5/100 = 0.01 → a = 100 · 0.01 = 1.0 m/s²
+    expect(clusterLatAccel(10, [0, 5, 10, 20], [0, .1, .5, 2]), closeTo(1.0, 1e-9));
+    expect(clusterLatAccel(10, [0, 5, 10, 20], [0, -.1, -.5, -2]), closeTo(-1.0, 1e-9));
+    expect(clusterLatAccel(2, [0, 10], [0, 1]), 0.0); // 低速視為 0
+    expect(clusterLatAccel(10, [], []), 0.0);
+    final s = UIState()..aEgo = 0.981;
+    expect(ClusterSnapshot.from(s, metric: true).lonG, closeTo(.1, 1e-9));
   });
 
   test('gear letters', () {
