@@ -36,6 +36,16 @@ bool leadTwoSeparate(Map<String, dynamic>? one, Map<String, dynamic>? two) {
   return (d2 - d1).abs() >= 3 || (y2 - y1).abs() >= 1.5;
 }
 
+/// modelV2.leadsV3 的一個目標（t=0 的位置；x 為相機前方距離 m、y 為模型座標左正 m）。
+/// leadsV3 有三筆（0 / 2 / 4 秒後會成為前車的目標），多數時間是同一台車，切入時才會不同。
+class VisionLead {
+  final double x, y, prob;
+  const VisionLead(this.x, this.y, this.prob);
+}
+
+/// selfdriveState.personality（LongitudinalPersonality：aggressive @0、standard @1、relaxed @2）
+const _personalityNames = ['aggressive', 'standard', 'relaxed'];
+
 // -- engagement status (matches ui_state.py UIStatus) --
 
 enum UIStatus { disengaged, engaged, override_ }
@@ -146,6 +156,22 @@ class UIState extends ChangeNotifier {
   bool _leadsV3Warned = false;
   Map<String, dynamic>? leadOne;
   Map<String, dynamic>? leadTwo;
+  /// modelV2.leadsV3 全部（橫向 HUD 投影標記用；機率篩選在 cluster_hud.dart）
+  final List<VisionLead> visionLeads = [];
+
+  // ── 橫向 HUD（吉米 / BMW 經典 / 賓士經典）用：comma 端 webrtcd 更新後才有，舊版為預設值 ──
+  /// selfdriveState.personality（aggressive / standard / relaxed），沒收到為空字串
+  String personality = '';
+  /// deviceState.memoryUsagePercent / cpuUsagePercent（各核心平均）/ maxTempC，沒收到為 null
+  int? memoryUsagePercent;
+  int? cpuUsagePercent;
+  double? maxTempC;
+  /// deviceState.opviewEgpu：comma 端回報的 eGPU 狀態（egpuSeen = 曾收到這個欄位）
+  bool egpuSeen = false;
+  bool egpuPresent = false;  // 偵測到 eGPU
+  bool egpuActive = false;   // 模型正在 eGPU 上跑（大模型）
+  bool egpuLoading = false;  // 大模型載入中（sunnypilot 系）
+  bool egpuCompiled = false; // 大模型已編譯（dragonpilot 系）
 
   // longitudinalPlan
   bool allowThrottle = true;
@@ -491,6 +517,9 @@ class UIState extends ChangeNotifier {
     alertSize = _alertSizeFromString(data['alertSize']);
     alertStatus = _alertStatusFromString(data['alertStatus']);
     openpilotState = data['state'] as String? ?? '';
+    final p = data['personality'];
+    personality = p is String ? p
+        : p is int && p >= 0 && p < _personalityNames.length ? _personalityNames[p] : personality;
 
     // update engagement status
     started = true;
@@ -542,6 +571,16 @@ class UIState extends ChangeNotifier {
     visionLeadX = l0 == null ? null : first(l0['x']);
     visionLeadY = l0 == null ? null : first(l0['y']);
     visionLeadProb = l0 == null ? null : (l0['prob'] as num?)?.toDouble();
+    visionLeads.clear();
+    if (leads is List) {
+      for (final l in leads) {
+        if (l is! Map) continue;
+        final x = first(l['x']), y = first(l['y']);
+        final prob = l['prob'];
+        if (x == null || y == null || prob is! num || !x.isFinite || !y.isFinite) continue;
+        visionLeads.add(VisionLead(x, y, prob.toDouble()));
+      }
+    }
     if (l0 != null) visionLeadSeen = true;
     if (l0 == null && !visionLeadSeen && !_leadsV3Warned && ProximityAlert.instance.enabled) {
       _leadsV3Warned = true;
@@ -600,6 +639,23 @@ class UIState extends ChangeNotifier {
   void applyDeviceState(Map<String, dynamic> data) {
     deviceType = data['deviceType'] as String? ?? '';
     started = data['started'] as bool? ?? started;
+    final mem = data['memoryUsagePercent'];
+    memoryUsagePercent = mem is num ? mem.toInt() : null;
+    final cpu = data['cpuUsagePercent'];
+    if (cpu is List && cpu.isNotEmpty) {
+      final cores = [for (final c in cpu) if (c is num) c.toDouble()];
+      cpuUsagePercent = cores.isEmpty ? null : (cores.reduce((a, b) => a + b) / cores.length).round();
+    } else {
+      cpuUsagePercent = cpu is num ? cpu.toInt() : null;
+    }
+    final temp = data['maxTempC'];
+    maxTempC = temp is num && temp.isFinite && temp > 0 ? temp.toDouble() : null;
+    final egpu = data['opviewEgpu'];
+    egpuSeen = egpu is Map;
+    egpuPresent = egpu is Map && egpu['present'] == true;
+    egpuActive = egpu is Map && egpu['active'] == true;
+    egpuLoading = egpu is Map && egpu['loading'] == true;
+    egpuCompiled = egpu is Map && egpu['compiled'] == true;
     // no notify — picked up on next modelV2
   }
 

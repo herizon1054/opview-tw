@@ -36,6 +36,13 @@ const _helpLayout = '選擇行車畫面的版面。\n\n'
     '・儀表介面：opview 的版面，路況卡、儀表卡片、提示都整理在畫面上\n'
     '・原版介面：與 comma 螢幕相同的 openpilot 畫面\n'
     '・儀表＋車輛資訊：儀表介面再加上右上角的車輛資訊框';
+const _helpLandscapeHud = '橫向時改用車用儀表風格的畫面，中央顯示相機影像（不畫 3D 視圖）。\n\n'
+    '・吉米：左車速、右擋位兩塊斜切面板，上方顯示巡航、前車距離、方向盤角度、跟車個性、GPU（eGPU / stock）\n'
+    '・BMW 經典：六角錶框，左車速刻度、右加速 / 回收力道，下方時間、方向燈、HOLD、eGPU、溫度\n'
+    '・賓士經典：雙圓錶（左車速、右力道錶與擋位），上方巡航 / 車速 / 前車資訊框，下方狀態列\n\n'
+    '相機畫面上的車輛用投影方式標記：前車（L1）一律標記，第二前車（L2）與純視覺目標在視覺信心度 40% 以上才標記。\n'
+    '橫向側欄的「HUD」按鈕或雙擊 HUD 畫面可直接切換樣式。直向畫面不受影響。\n\n'
+    'MEM / CPU / 溫度、跟車個性與 eGPU 狀態需要 comma 端 webrtcd 更新，舊版顯示「--」。';
 const _helpHudCard = '顯示車速卡片（MAX｜車速｜前車）。\n\n'
     '關閉後，直向下方的空間讓給路況卡、LINE 與停車。';
 const _helpRainbow = 'openpilot 啟用時，行駛預測線改為流動彩虹色。\n\n'
@@ -326,6 +333,12 @@ class ViewerSettingsDialog extends StatelessWidget {
                   DropdownMenuItem(value: ViewerLayout.classic, child: Text('原版介面')),
                   DropdownMenuItem(value: ViewerLayout.detailed, child: Text('儀表＋車輛資訊')),
                 ], onChanged: (v) { if (v != null) settings.setLayout(v); })),
+            _Opt(icon: const Icon(Icons.screen_rotation), title: '橫向 HUD', help: _helpLandscapeHud,
+              below: DropdownButton<LandscapeHud>(value: settings.landscapeHud, underline: const SizedBox.shrink(),
+                items: [
+                  for (final h in LandscapeHud.values)
+                    DropdownMenuItem(value: h, child: Text(landscapeHudLabel(h))),
+                ], onChanged: (v) { if (v != null) settings.setLandscapeHud(v); })),
             // 介面配色：2026-11-16 移到主畫面「介面配色」按鈕（palette_picker.dart）
             _switch(icon: const Icon(Icons.speed), title: '顯示儀表卡片', help: _helpHudCard,
               value: !settings.hideHudCard, onChanged: (v) => settings.setHideHudCard(!v)),

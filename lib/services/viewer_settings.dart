@@ -6,8 +6,30 @@ import 'package:opview/selfdrive/ui/ui_palette.dart';
 
 enum ViewerLayout { dashboard, classic, detailed }
 
+/// 橫向 HUD 樣式（2026-11-19）：只在橫向、非子母畫面時套用，直向不受影響。
+///   off：照「介面樣式」（儀表 / 原版）；jimmy：吉米（GIF 參考的 9.2 吋 cluster）；
+///   bmw：BMW 經典（Live Cockpit 六角錶框）；benz：賓士經典（雙圓錶）。
+/// 三種樣式中央都是相機畫面（不畫 3D 視圖），前車 / 視覺目標以投影方式標記。
+enum LandscapeHud { off, jimmy, bmw, benz }
+
+String landscapeHudLabel(LandscapeHud h) => switch (h) {
+  LandscapeHud.off => '關閉',
+  LandscapeHud.jimmy => '吉米',
+  LandscapeHud.bmw => 'BMW 經典',
+  LandscapeHud.benz => '賓士經典',
+};
+
+/// 側欄按鈕用的短名稱
+String landscapeHudShort(LandscapeHud h) => switch (h) {
+  LandscapeHud.off => '關',
+  LandscapeHud.jimmy => '吉米',
+  LandscapeHud.bmw => 'BMW',
+  LandscapeHud.benz => '賓士',
+};
+
 class ViewerSettings extends ChangeNotifier {
   ViewerLayout layout = ViewerLayout.dashboard;
+  LandscapeHud landscapeHud = LandscapeHud.off; // 橫向 HUD 樣式（預設關閉 = 改版前畫面）
   bool metric = true;
   bool pictureInPicture = false;
   bool tdx = true; // TDX 路況顯示（opview 手機內建抓取：前方車速 + 事件跑馬燈）
@@ -41,6 +63,8 @@ class ViewerSettings extends ChangeNotifier {
     _prefs = prefs;
     final name = prefs.getString('viewer_layout');
     layout = ViewerLayout.values.firstWhere((e) => e.name == name, orElse: () => ViewerLayout.dashboard);
+    final hud = prefs.getString('viewer_landscape_hud');
+    landscapeHud = LandscapeHud.values.firstWhere((e) => e.name == hud, orElse: () => LandscapeHud.off);
     metric = prefs.getBool('viewer_metric') ?? true;
     // v23：取消子母畫面（PiP）功能，一律關閉（舊設定忽略）
     pictureInPicture = false;
@@ -74,6 +98,15 @@ class ViewerSettings extends ChangeNotifier {
   }
   void setLayout(ViewerLayout value) {
     layout = value; _prefs?.setString('viewer_layout', value.name); notifyListeners();
+  }
+  void setLandscapeHud(LandscapeHud value) {
+    landscapeHud = value; _prefs?.setString('viewer_landscape_hud', value.name); notifyListeners();
+  }
+  /// 側欄「HUD」按鈕 / 雙擊 HUD：關閉 → 吉米 → BMW 經典 → 賓士經典 → 關閉
+  LandscapeHud cycleLandscapeHud() {
+    final next = LandscapeHud.values[(landscapeHud.index + 1) % LandscapeHud.values.length];
+    setLandscapeHud(next);
+    return next;
   }
   void setMetric(bool value) {
     metric = value; _prefs?.setBool('viewer_metric', value); notifyListeners();

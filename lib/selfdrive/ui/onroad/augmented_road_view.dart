@@ -20,6 +20,7 @@ import 'experimental_badge.dart';
 import 'package:opview/services/stop_go_alerts.dart';
 import 'blindspot_glow.dart';
 import 'vehicle_details.dart';
+import 'cluster_hud.dart';
 import '../settings/viewer_settings_dialog.dart';
 import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/services/comma_experimental_api.dart';
@@ -316,6 +317,121 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     }
   }
 
+  /// 橫向 HUD 切換（側欄按鈕、雙擊 HUD 畫面）
+  void _cycleLandscapeHud() {
+    final s = widget.settings;
+    if (s == null) return;
+    final next = s.cycleLandscapeHud();
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text('橫向 HUD：${landscapeHudLabel(next)}'),
+          duration: const Duration(milliseconds: 1200)));
+    setState(() {});
+  }
+
+  /// 目前要用的橫向 HUD 樣式：直向、子母畫面一律不套用
+  LandscapeHud _clusterStyle(bool portrait) {
+    final s = widget.settings;
+    if (portrait || widget.pip || s == null) return LandscapeHud.off;
+    return s.landscapeHud;
+  }
+
+  /// 橫向 HUD 畫面（吉米 / BMW 經典 / 賓士經典）：取代原本的道路畫面堆疊。
+  /// 中央相機區內疊：碰撞注意 / 巡航解除警示列、comma 警示（AlertRenderer）、起步提醒；
+  /// 外層疊：盲點光暈、Connecting 遮罩、重新連線、退出全螢幕。雙擊 HUD 切換下一個樣式。
+  Widget _clusterStack(LandscapeHud style, double screenW, double screenH, double scale) {
+    final st = widget.uiState;
+    final stopGo = !_stale && (StopGoAlerts.instance.greenLightEnabled ||
+        StopGoAlerts.instance.leadDepartEnabled || StopGoAlerts.instance.standstillTimerEnabled);
+    return MediaQuery(
+      data: MediaQuery.of(context).copyWith(textScaler: TextScaler.noScaling),
+      child: Stack(fit: StackFit.expand, children: [
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onDoubleTap: _cycleLandscapeHud,
+          child: ClusterHudView(
+            state: st,
+            style: style,
+            video: _videoLayer(),
+            stale: _stale,
+            metric: st.isMetric,
+            hudEvery: widget.settings?.hudEvery ?? 4,
+            transformFor: _getTransform,
+            overlays: (cam) => [
+              _clusterBanner(cam.width),
+              AlertRenderer(uiState: st, scale: scale, compact: true),
+              if (stopGo) Positioned.fill(child: StopGoOverlay(state: st, screenH: cam.height)),
+            ],
+          ),
+        ),
+        if (!_stale && st.leftBlindspot)
+          Positioned(left: 0, top: 0, bottom: 0, child: IgnorePointer(child: BlindspotGlow(left: true,
+            fastBlink: st.leftBlinker, width: screenW * .06))),
+        if (!_stale && st.rightBlindspot)
+          Positioned(right: 0, top: 0, bottom: 0, child: IgnorePointer(child: BlindspotGlow(left: false,
+            fastBlink: st.rightBlinker, width: screenW * .06))),
+        ..._connectingLayers(scale),
+        if (!_showRail && widget.showControls) _exitFullscreenButton(),
+      ]),
+    );
+  }
+
+  /// 橫向 HUD 相機區上方的警示列（碰撞注意 > 巡航解除 > 原版介面才有的 TDX 事件）
+  Widget _clusterBanner(double camW) {
+    final banner = widget.uiState.eventBannerFor(portrait: false);
+    if (banner.text.isEmpty) return const SizedBox.shrink();
+    return Positioned(top: 8, left: 8, right: 8, child: IgnorePointer(child: RepaintBoundary(
+      child: TdxMarquee(text: banner.text, collision: banner.collision, warn: banner.warn,
+        disengage: banner.disengage, fontSize: 17, maxWidth: max(80.0, camW - 16)))));
+  }
+
+  /// Connecting 遮罩（滾動連線紀錄）＋重新連線按鈕（一般畫面與橫向 HUD 共用）
+  List<Widget> _connectingLayers(double scale) => [
+    // Container(color:) 是 opaque hit test，同樣需讓點擊穿透
+    if (!widget.pip && !widget.uiState.isConnected)
+      IgnorePointer(child: Container(
+        color: const Color(0xCC000000),
+        alignment: Alignment.center,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Connecting…',
+              style: TextStyle(
+                color: const Color(0x99FFFFFF),
+                fontSize: 40 * scale,
+                fontWeight: FontWeight.w300,
+              ),
+            ),
+            SizedBox(height: 20 * scale),
+            ...widget.uiState.connectionLog.map((line) => Text(
+              line,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: const Color(0x66FFFFFF),
+                fontSize: 16 * scale,
+                fontFamily: 'monospace',
+                fontWeight: FontWeight.w300,
+              ),
+            )),
+          ],
+        ),
+      )),
+
+    // 重新連線：放右下角。原本在左下角，橫向會蓋住卡片左側的狀態徽章（資料中斷 / EXPERIMENTAL）
+    if (!widget.pip && !widget.uiState.isConnected && widget.onReconnect != null)
+      Positioned(
+        bottom: 24,
+        right: 24,
+        child: ElevatedButton.icon(
+          onPressed: widget.onReconnect,
+          icon: const Icon(Icons.refresh),
+          label: const Text('重新連線'),
+        ),
+      ),
+  ];
+
   List<_RailItem> _railItems() => [
     // 第一顆：實驗模式開關（寫入 comma 的 ExperimentalMode，見 comma_experimental_api.dart）。
     // 顯示的狀態：串流連線中以 selfdriveState.experimentalMode 為準，否則用最後一次從 comma :5088 讀到的值（_expShown）。
@@ -336,6 +452,9 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
             const SnackBar(content: Text('Android 未允許進入子母畫面')));
         }
       }),
+    // 橫向 HUD 切換（2026-11-19）：關 → 吉米 → BMW → 賓士；只在橫向側欄顯示（直向不套用橫向 HUD）
+    if (widget.settings != null && !_isPortrait(context))
+      _RailItem(Icons.speed, 'HUD ${landscapeHudShort(widget.settings!.landscapeHud)}', _cycleLandscapeHud),
     _RailItem(Icons.fullscreen, '全螢幕', () => _enterFullscreen(landscape: true)),
     if (widget.onExit != null)
       _RailItem(Icons.logout, '退出', widget.onExit!),
@@ -459,6 +578,9 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
         final screenH = constraints.maxHeight;
         // HUD / 警示 / 邊框依「短邊」縮放：橫向 = 高（與原本相同），直向 = 寬（避免直向時被放大到超出寬度）
         final scale = min(screenW, screenH) / 1080.0;
+        // 橫向 HUD（顯示設定 / 側欄「HUD」按鈕）：取代整個道路畫面堆疊
+        final hudStyle = _clusterStyle(portrait);
+        if (hudStyle != LandscapeHud.off) return _clusterStack(hudStyle, screenW, screenH, scale);
         // 啟用狀態外框（綠＝啟用、藍＝未啟用、灰＝介入）。儀表介面原本 3 × scale，手機上只有約 1 dp 看不出來，
         // 2026-11-14 改為固定 6 dp（不隨畫面縮放）；畫中畫維持 3 × scale，原版介面維持 uiBorderSize × scale。
         // HUD 層內縮同樣寬度（Padding），盲點光暈、路徑裁切區也跟著內縮，版面相對位置不變。
@@ -586,50 +708,8 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                 ),
               )),
 
-              // layer 3: connecting overlay with rolling status log
-              // Container(color:) 是 opaque hit test，同樣需讓點擊穿透
-              if (!widget.pip && !widget.uiState.isConnected)
-                IgnorePointer(child: Container(
-                  color: const Color(0xCC000000),
-                  alignment: Alignment.center,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        'Connecting…',
-                        style: TextStyle(
-                          color: const Color(0x99FFFFFF),
-                          fontSize: 40 * scale,
-                          fontWeight: FontWeight.w300,
-                        ),
-                      ),
-                      SizedBox(height: 20 * scale),
-                      ...widget.uiState.connectionLog.map((line) => Text(
-                        line,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: const Color(0x66FFFFFF),
-                          fontSize: 16 * scale,
-                          fontFamily: 'monospace',
-                          fontWeight: FontWeight.w300,
-                        ),
-                      )),
-                    ],
-                  ),
-                )),
-
-              // 重新連線：放右下角。原本在左下角，橫向會蓋住卡片左側的狀態徽章（資料中斷 / EXPERIMENTAL）
-              if (!widget.pip && !widget.uiState.isConnected && widget.onReconnect != null)
-                Positioned(
-                  bottom: 24,
-                  right: 24,
-                  child: ElevatedButton.icon(
-                    onPressed: widget.onReconnect,
-                    icon: const Icon(Icons.refresh),
-                    label: const Text('重新連線'),
-                  ),
-                ),
+              // layer 3: connecting overlay with rolling status log + 重新連線
+              ..._connectingLayers(scale),
 
               // layer 4: 退出全螢幕（永遠在最上層）
               if (!widget.pip && !_showRail && widget.showControls)

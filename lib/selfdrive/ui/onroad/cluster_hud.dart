@@ -1,0 +1,895 @@
+// 橫向 HUD（2026-11-19）：吉米 / BMW 經典 / 賓士經典
+//
+// 只在橫向、非子母畫面、顯示設定「橫向 HUD」不是「關閉」時取代原本的道路畫面（augmented_road_view.dart）。
+// 三種樣式共通：
+//   ・中央是相機畫面（RTCVideoView，BoxFit.cover，不畫 3D 視圖、不畫路徑）
+//   ・前車與視覺目標用「投影」方式標記：comma 的校正（liveCalibration）+ 相機內參把車輛位置投影到畫面，
+//     畫地面足跡（1.8 m × 4 m）+ 車身四角框（高 1.5 m）+ 距離標籤。不是影像辨識框。
+//   ・標記條件：radarState.leadOne 一律標記（openpilot 實際跟車目標）；
+//     leadTwo、modelV2.leadsV3（三個時間點的目標）視覺信心度 ≥ 0.4 才標記，與已標記目標重疊（3 m / 1.5 m 內）不重複畫。
+//   ・eGPU 狀態：comma 端 webrtcd 附在 deviceState 的 opviewEgpu（eGPU / 載入中 / stock / --）
+//
+// 參考：
+//   吉米：carrot cluster（openpilot-carrot-wip selfdrive/carrot/cluster）9.2 吋 cluster 的 GIF。
+//         carrot 周圍車輛來源是 modelV2.leadsV3 + radarState + liveTracks + 現代角雷達 CAN，並沒有 YOLO；
+//         opview 只收得到 radarState.leadOne / leadTwo 與 leadsV3，所以標記這兩種來源。
+//   BMW 經典：BMW Live Cockpit 六角錶框（左車速刻度沿外框、右錶改為加速 / 回收力道）。
+//   賓士經典：雙圓錶（左車速、右力道錶 CHARGE / 0–100%），上方資訊框、下方狀態列。
+//   opview 沒有引擎轉速，原本轉速錶的位置改顯示加速度（aEgo）換算的力道。
+
+import 'dart:math' as math;
+import 'package:flutter/material.dart';
+import 'package:opview/common/transformations.dart' show heightInit, matvec3;
+import 'package:opview/services/proximity_alert.dart' show radarToCamera;
+import 'package:opview/services/viewer_settings.dart' show LandscapeHud;
+import 'package:opview/selfdrive/ui/ui_state.dart';
+import 'package:opview/selfdrive/ui/ui_palette.dart';
+import 'model_renderer.dart' show clipMargin, leadBoxRed, leadBoxRedDistance;
+import 'throttled_hud.dart';
+
+// ─────────────────────────── 投影目標 ───────────────────────────
+
+/// 標記的最低視覺信心度（leadTwo、leadsV3）
+const clusterMinVisionProb = 0.4;
+
+enum ClusterTargetKind { lead1, lead2, vision }
+
+class ClusterTarget {
+  final ClusterTargetKind kind;
+  /// 前方距離（m，同 radarState.dRel：從雷達 / 車頭算）
+  final double d;
+  /// 橫向位置（m，模型座標：左正；radarState 的 yRel 取負號）
+  final double y;
+  /// 視覺信心度（leadOne / leadTwo 用 modelProb，leadsV3 用 prob）
+  final double prob;
+  /// 雷達確認（radarState LeadData.radar）
+  final bool radar;
+  /// 前車絕對速度（m/s）；純視覺目標沒有（opview 收到的精簡 leadsV3 不含速度）
+  final double? vLead;
+  const ClusterTarget({required this.kind, required this.d, required this.y, required this.prob,
+    this.radar = false, this.vLead});
+}
+
+double? _num(Object? v) => v is num && v.isFinite ? v.toDouble() : null;
+
+/// 要標記的目標（由遠到近排序，近的後畫、疊在上面）。資料超過 2 秒沒更新的來源不標記。
+List<ClusterTarget> clusterTargets(UIState s, {DateTime? now}) {
+  final t = now ?? DateTime.now();
+  final out = <ClusterTarget>[];
+  bool fresh(DateTime? at) => at != null && t.difference(at).inMilliseconds <= 2000;
+
+  if (fresh(s.lastRadarAt)) {
+    final leads = [s.leadOne, s.leadTwo];
+    for (var i = 0; i < leads.length; i++) {
+      final lead = leads[i];
+      if (lead == null || !leadPresent(lead)) continue;
+      if (i == 1 && !leadTwoSeparate(s.leadOne, s.leadTwo)) continue;
+      final d = _num(lead['dRel']), yRel = _num(lead['yRel']);
+      if (d == null || yRel == null || d <= 0) continue;
+      final prob = _num(lead['modelProb']) ?? 0.0;
+      // leadOne 是 openpilot 實際跟車的目標：一律標記；leadTwo 要視覺信心度 ≥ 0.4
+      if (i == 1 && prob < clusterMinVisionProb) continue;
+      final vRel = _num(lead['vRel']) ?? 0.0;
+      out.add(ClusterTarget(
+        kind: i == 0 ? ClusterTargetKind.lead1 : ClusterTargetKind.lead2,
+        d: d, y: -yRel, prob: prob, radar: lead['radar'] == true,
+        vLead: _num(lead['vLead']) ?? s.vEgo + vRel));
+    }
+  }
+
+  if (fresh(s.lastModelAt)) {
+    for (final v in s.visionLeads) {
+      if (v.prob < clusterMinVisionProb) continue;
+      final d = v.x - radarToCamera; // 同 radard 的 dRel
+      if (d <= 0.5) continue;
+      if (out.any((o) => (o.d - d).abs() < 3 && (o.y - v.y).abs() < 1.5)) continue;
+      out.add(ClusterTarget(kind: ClusterTargetKind.vision, d: d, y: v.y, prob: v.prob));
+    }
+  }
+  out.sort((a, b) => b.d.compareTo(a.d));
+  return out;
+}
+
+/// 目標顏色：leadOne 主色（20 m 內亮紅，同儀表介面鎖定框）、leadTwo 琥珀、純視覺淡藍
+Color clusterTargetColor(ClusterTarget t) => switch (t.kind) {
+  ClusterTargetKind.lead1 => t.d < leadBoxRedDistance ? leadBoxRed : UiPalette.current.accent,
+  ClusterTargetKind.lead2 => const Color(0xFFFFB547),
+  ClusterTargetKind.vision => const Color(0xFF9FD8FF),
+};
+
+/// 中央相機畫面上的投影標記
+class ClusterObjectsPainter extends CustomPainter {
+  final UIState state;
+  final List<List<double>> transform;
+  final bool metric;
+  final int _version;
+
+  ClusterObjectsPainter({required this.state, required this.transform, required this.metric})
+      : _version = state.version;
+
+  static const _halfWidthM = 0.9;  // 一般小客車寬約 1.8 m
+  static const _heightM = 1.5;
+  static const _lengthM = 4.0;     // 地面足跡長度
+
+  bool get _zero => transform.every((row) => row.every((v) => v == 0));
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (state.rpyCalib.isEmpty || _zero) return;
+    final targets = clusterTargets(state);
+    if (targets.isEmpty) return;
+    final clip = (Offset.zero & size).inflate(clipMargin);
+    final camH = state.calibHeight.isNotEmpty ? state.calibHeight[0] : heightInit;
+    final scale = (math.min(size.width, size.height) / 360).clamp(0.6, 1.6).toDouble();
+
+    Offset? map(double x, double y, double z) {
+      final p = matvec3(transform, [x, y, z]);
+      if (p[2] < 1e-6) return null; // 相機後方
+      final o = Offset(p[0] / p[2], p[1] / p[2]);
+      return clip.contains(o) ? o : null;
+    }
+
+    double pathZ(double d) {
+      final xs = state.pathX, zs = state.pathZ;
+      for (var i = 0; i < xs.length && i < zs.length; i++) {
+        if (xs[i] >= d) return zs[i];
+      }
+      return zs.isNotEmpty ? zs.last : 0.0;
+    }
+
+    for (final t in targets) {
+      final color = clusterTargetColor(t);
+      final gz = pathZ(t.d) + camH; // 地面（相機座標 z 向下為正，同 model_renderer）
+      // 地面足跡：車尾 d → 車頭 d + 4 m、左右各 0.9 m
+      final fp = [
+        map(t.d, t.y - _halfWidthM, gz), map(t.d, t.y + _halfWidthM, gz),
+        map(t.d + _lengthM, t.y + _halfWidthM, gz), map(t.d + _lengthM, t.y - _halfWidthM, gz),
+      ];
+      if (fp.every((p) => p != null)) {
+        final path = Path()..addPolygon([for (final p in fp) p!], true);
+        canvas.drawPath(path, Paint()..color = color.withAlpha(0x38));
+        canvas.drawPath(path, Paint()..color = color.withAlpha(0xA0)..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4 * scale);
+      }
+      // 車身（車尾面）：左右 ±0.9 m、地面 → 1.5 m 高
+      final l = map(t.d, t.y - _halfWidthM, gz), r = map(t.d, t.y + _halfWidthM, gz);
+      final top = map(t.d, t.y, gz - _heightM), bottom = map(t.d, t.y, gz);
+      if (l == null || r == null || top == null || bottom == null || top.dy >= bottom.dy) continue;
+      var rect = Rect.fromLTRB(math.min(l.dx, r.dx), top.dy, math.max(l.dx, r.dx), bottom.dy);
+      // 太遠時框太小：最小 16 × 12
+      if (rect.width < 16 * scale || rect.height < 12 * scale) {
+        rect = Rect.fromCenter(center: rect.center, width: math.max(rect.width, 16 * scale),
+            height: math.max(rect.height, 12 * scale));
+      }
+      _drawBrackets(canvas, rect, color, scale, solid: t.kind != ClusterTargetKind.vision);
+      _drawLabel(canvas, t, rect, color, scale, size);
+    }
+  }
+
+  void _drawBrackets(Canvas canvas, Rect rect, Color color, double scale, {required bool solid}) {
+    final arm = math.max(5 * scale, math.min(rect.width, rect.height) * .28);
+    final stroke = Paint()..color = color..style = PaintingStyle.stroke
+      ..strokeWidth = (solid ? 2.4 : 1.8) * scale..strokeCap = StrokeCap.round;
+    final glow = Paint()..color = color.withAlpha(0x55)..style = PaintingStyle.stroke
+      ..strokeWidth = 5 * scale..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3);
+    final p = Path()
+      ..moveTo(rect.left, rect.top + arm)..lineTo(rect.left, rect.top)..lineTo(rect.left + arm, rect.top)
+      ..moveTo(rect.right - arm, rect.top)..lineTo(rect.right, rect.top)..lineTo(rect.right, rect.top + arm)
+      ..moveTo(rect.right, rect.bottom - arm)..lineTo(rect.right, rect.bottom)..lineTo(rect.right - arm, rect.bottom)
+      ..moveTo(rect.left + arm, rect.bottom)..lineTo(rect.left, rect.bottom)..lineTo(rect.left, rect.bottom - arm);
+    canvas.drawPath(p, glow);
+    canvas.drawPath(p, stroke);
+    if (solid) {
+      canvas.drawRect(rect, Paint()..color = color.withAlpha(0x1C));
+    }
+  }
+
+  void _drawLabel(Canvas canvas, ClusterTarget t, Rect rect, Color color, double scale, Size size) {
+    final dist = '${t.d.toStringAsFixed(t.d < 10 ? 1 : 0)} m';
+    final String text;
+    if (t.kind == ClusterTargetKind.vision) {
+      text = '$dist  ${(t.prob * 100).round()}%';
+    } else {
+      final v = t.vLead;
+      final spd = v == null ? '' : '  ${(math.max(0.0, v) * (metric ? msToKph : msToMph)).round()}';
+      text = '${t.kind == ClusterTargetKind.lead1 ? 'L1' : 'L2'}${t.radar ? '' : ' V'}  $dist$spd';
+    }
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: TextStyle(color: Colors.white, fontSize: 12.5 * scale,
+          fontWeight: FontWeight.w700, height: 1.0)),
+      textDirection: TextDirection.ltr)..layout();
+    final w = tp.width + 10 * scale, h = tp.height + 6 * scale;
+    var x = rect.center.dx - w / 2;
+    var y = rect.top - h - 4 * scale;
+    x = x.clamp(2.0, math.max(2.0, size.width - w - 2)).toDouble();
+    y = y.clamp(2.0, math.max(2.0, size.height - h - 2)).toDouble();
+    final box = RRect.fromRectAndRadius(Rect.fromLTWH(x, y, w, h), Radius.circular(5 * scale));
+    canvas.drawRRect(box, Paint()..color = const Color(0xCC0A0F16));
+    canvas.drawRRect(box, Paint()..color = color.withAlpha(0xCC)..style = PaintingStyle.stroke..strokeWidth = 1.2);
+    tp.paint(canvas, Offset(x + 5 * scale, y + 3 * scale));
+  }
+
+  @override
+  bool shouldRepaint(ClusterObjectsPainter old) =>
+      old._version != _version || old.transform != transform || old.metric != metric;
+}
+
+// ─────────────────────────── HUD 資料快照 ───────────────────────────
+
+/// 畫錶時用的資料（建構時從 UIState 取一次，painter 不再讀即時狀態）
+class ClusterSnapshot {
+  final double speed;          // 目前單位
+  final bool metric;
+  final int? setSpeed;         // 巡航設定速度（目前單位），沒設定為 null
+  final String gear;           // P / R / N / D / S / L / B / -
+  final UIStatus status;
+  final bool experimental;
+  final bool leftBlinker, rightBlinker, leftBlindspot, rightBlindspot;
+  final bool blinkOn;          // 方向燈閃爍相位
+  final bool autoHold;         // Auto Hold 保持中
+  final double? leadDist;      // m
+  final double steer;          // 方向盤角度（左正）
+  final double accel;          // aEgo（m/s²）
+  final String personality;    // aggressive / standard / relaxed / ''
+  final bool egpuSeen, egpuActive, egpuLoading, egpuPresent;
+  final int? mem, cpu;
+  final double? temp;
+  final DateTime now;
+
+  ClusterSnapshot.from(UIState s, {required this.metric})
+      : speed = s.displaySpeed,
+        setSpeed = s.isCruiseSet ? s.setSpeed.round() : null,
+        gear = clusterGear(s.gearShifter),
+        status = s.status,
+        experimental = s.experimentalMode,
+        leftBlinker = s.leftBlinker,
+        rightBlinker = s.rightBlinker,
+        leftBlindspot = s.leftBlindspot,
+        rightBlindspot = s.rightBlindspot,
+        blinkOn = (DateTime.now().millisecondsSinceEpoch ~/ 400).isEven,
+        autoHold = s.autoHoldHolding && !s.autoHoldPaused,
+        leadDist = s.leadDistance,
+        steer = s.steeringAngleDeg ?? 0.0,
+        accel = s.aEgo ?? 0.0,
+        personality = s.personality,
+        egpuSeen = s.egpuSeen,
+        egpuActive = s.egpuActive,
+        egpuLoading = s.egpuLoading,
+        egpuPresent = s.egpuPresent,
+        mem = s.memoryUsagePercent,
+        cpu = s.cpuUsagePercent,
+        temp = s.maxTempC,
+        now = DateTime.now();
+
+  bool get engaged => status == UIStatus.engaged;
+  String get unit => metric ? 'km/h' : 'mph';
+  String get speedText => speed.round().toString();
+
+  /// eGPU 標籤：eGPU（大模型在 eGPU 上跑）/ 載入中 / stock（comma 本機 GPU）/ --（comma 端未更新）
+  String get egpuText => !egpuSeen ? '--' : egpuActive ? 'eGPU' : egpuLoading ? '載入中' : 'stock';
+  Color get egpuColor => egpuActive ? const Color(0xFF2ED47A)
+      : egpuLoading ? const Color(0xFFF5A623)
+      : egpuPresent ? const Color(0xFFFF8A65) // 偵測到 eGPU 但沒在用（例如大模型未編譯）
+      : Colors.white;
+
+  String get personalityText => switch (personality) {
+    'aggressive' => 'aggr.',
+    'standard' => 'std.',
+    'relaxed' => 'relax.',
+    _ => '--',
+  };
+  String get clock => '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+  String get steerText => '${steer >= 0 ? '+' : ''}${steer.toStringAsFixed(1)}';
+  String get tempText => temp == null ? '--°C' : '${temp!.round()}°C';
+
+  /// 力道（-1 = 最大回收 / 煞車 -3 m/s²，+1 = 最大加速 2 m/s²）
+  double get power => accel >= 0 ? (accel / 2.0).clamp(0.0, 1.0).toDouble()
+      : (accel / 3.0).clamp(-1.0, 0.0).toDouble();
+}
+
+String clusterGear(String gearShifter) => switch (gearShifter) {
+  'park' => 'P',
+  'reverse' => 'R',
+  'neutral' => 'N',
+  'drive' || 'eco' || 'manumatic' => 'D',
+  'sport' => 'S',
+  'low' => 'L',
+  'brake' => 'B',
+  _ => '-',
+};
+
+// ─────────────────────────── 版面 ───────────────────────────
+
+/// 各樣式中央相機畫面的位置
+Rect clusterCameraRect(LandscapeHud style, Size size) {
+  final w = size.width, h = size.height;
+  final g = BenzGeometry(size);
+  return switch (style) {
+    LandscapeHud.jimmy => Rect.fromLTRB(w * .255, h * .255, w * .745, h - 2),
+    LandscapeHud.bmw => Rect.fromLTRB(w * .30, h * .075, w * .70, h * .86),
+    LandscapeHud.benz => Rect.fromLTRB(g.left.dx + g.r * .62, h * .215, g.right.dx - g.r * .62, h * .845),
+    LandscapeHud.off => Offset.zero & size,
+  };
+}
+
+/// 橫向 HUD 主元件：背景 → 相機畫面（含投影標記）→ 錶框 / 文字 → 相機區上方的提示（[overlays]）
+class ClusterHudView extends StatelessWidget {
+  final UIState state;
+  final LandscapeHud style;
+  /// 影像（augmented_road_view 的 _videoLayer()）
+  final Widget video;
+  final bool stale;
+  final bool metric;
+  final int hudEvery;
+  /// 依相機區大小取得 3D → 2D 投影矩陣（augmented_road_view 的 _getTransform）
+  final List<List<double>> Function(double w, double h) transformFor;
+  /// 疊在相機區上的元件（警示、碰撞注意、起步提醒），參數為相機區大小；回傳的元件放在 Stack 裡
+  final List<Widget> Function(Size camera) overlays;
+
+  const ClusterHudView({super.key, required this.state, required this.style, required this.video,
+    required this.stale, required this.metric, required this.hudEvery, required this.transformFor,
+    required this.overlays});
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
+    final size = Size(box.maxWidth, box.maxHeight);
+    final cam = clusterCameraRect(style, size);
+    final transform = transformFor(cam.width, cam.height);
+    final radius = style == LandscapeHud.bmw ? 10.0 : 14.0;
+    final borderColor = switch (state.status) {
+      UIStatus.engaged => const Color(0xFF167F40),
+      UIStatus.override_ => const Color(0xFF89928D),
+      UIStatus.disengaged => const Color(0xFF1E3A52),
+    };
+    return Stack(fit: StackFit.expand, children: [
+      DecoratedBox(decoration: BoxDecoration(gradient: _background(style))),
+      Positioned.fromRect(rect: cam, child: ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: Stack(fit: StackFit.expand, children: [
+          video,
+          if (!stale) CustomPaint(size: cam.size,
+            painter: ClusterObjectsPainter(state: state, transform: transform, metric: metric)),
+        ]))),
+      // 相機外框（openpilot 啟用狀態色）
+      Positioned.fromRect(rect: cam, child: IgnorePointer(child: DecoratedBox(decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: borderColor.withAlpha(0xE0), width: 2))))),
+      IgnorePointer(child: ThrottledHud(
+        version: state.version,
+        every: hudEvery,
+        invalidateKey: (style, size, stale, state.status, state.experimentalMode, state.gearShifter,
+          state.leftBlinker, state.rightBlinker, state.autoHoldHolding, state.autoHoldPaused,
+          state.egpuActive, state.egpuLoading, state.egpuSeen, metric),
+        builder: () => CustomPaint(size: size, painter: switch (style) {
+          LandscapeHud.bmw => BmwHudPainter(ClusterSnapshot.from(state, metric: metric), stale: stale),
+          LandscapeHud.benz => BenzHudPainter(ClusterSnapshot.from(state, metric: metric), stale: stale),
+          _ => JimmyHudPainter(ClusterSnapshot.from(state, metric: metric), stale: stale),
+        }))),
+      Positioned.fromRect(rect: cam, child: Stack(fit: StackFit.expand, children: overlays(cam.size))),
+    ]);
+  });
+
+  static Gradient _background(LandscapeHud style) => switch (style) {
+    LandscapeHud.bmw => const LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter,
+        colors: [Color(0xFF000000), Color(0xFF05070B)]),
+    LandscapeHud.benz => const LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter,
+        colors: [Color(0xFF060A12), Color(0xFF0B1424), Color(0xFF05080E)], stops: [0, .55, 1]),
+    _ => const RadialGradient(center: Alignment(0, -.2), radius: 1.1,
+        colors: [Color(0xFF111B2B), Color(0xFF070B12)]),
+  };
+}
+
+// ─────────────────────────── 共用繪圖 ───────────────────────────
+
+const _grayIcon = Color(0xFF8A93A0);
+const _engagedGreen = Color(0xFF2ED47A);
+const _holdOrange = Color(0xFFF5A623);
+const _expAmber = Color(0xFFFFC542);
+const _blinkGreen = Color(0xFF3DDC84);
+
+void _text(Canvas c, String text, Offset anchor, double size, Color color, {
+  FontWeight weight = FontWeight.w700, Alignment align = Alignment.center, double letterSpacing = 0,
+  bool italic = false, List<Shadow>? shadows}) {
+  final tp = TextPainter(
+    text: TextSpan(text: text, style: TextStyle(fontSize: size, color: color, fontWeight: weight,
+      letterSpacing: letterSpacing, height: 1.0, shadows: shadows,
+      fontStyle: italic ? FontStyle.italic : FontStyle.normal)),
+    textDirection: TextDirection.ltr)..layout();
+  tp.paint(c, Offset(anchor.dx - tp.width * (align.x + 1) / 2, anchor.dy - tp.height * (align.y + 1) / 2));
+}
+
+void _icon(Canvas c, IconData icon, Offset center, double size, Color color) {
+  final tp = TextPainter(
+    text: TextSpan(text: String.fromCharCode(icon.codePoint), style: TextStyle(fontSize: size, color: color,
+      fontFamily: icon.fontFamily, package: icon.fontPackage, height: 1.0)),
+    textDirection: TextDirection.ltr)..layout();
+  tp.paint(c, center - Offset(tp.width / 2, tp.height / 2));
+}
+
+/// 方向盤圖示（依角度旋轉；openpilot 角度左正 → 畫面逆時針）
+void _wheel(Canvas c, Offset center, double r, double angleDeg, Color color) {
+  c.save();
+  c.translate(center.dx, center.dy);
+  c.rotate(-angleDeg * math.pi / 180);
+  final ring = Paint()..color = color..style = PaintingStyle.stroke..strokeWidth = r * .24;
+  c.drawCircle(Offset.zero, r * .86, ring);
+  c.drawCircle(Offset.zero, r * .26, Paint()..color = color);
+  final spoke = Paint()..color = color..strokeWidth = r * .22..strokeCap = StrokeCap.round;
+  c.drawLine(Offset(-r * .2, 0), Offset(-r * .78, -r * .08), spoke);
+  c.drawLine(Offset(r * .2, 0), Offset(r * .78, -r * .08), spoke);
+  c.drawLine(Offset(0, r * .2), Offset(0, r * .76), spoke);
+  c.restore();
+}
+
+/// 方向燈箭頭（實心三角＋短桿）
+void _blinker(Canvas c, Offset center, double size, bool left, bool on) {
+  final color = on ? _blinkGreen : const Color(0x33FFFFFF);
+  final s = left ? -1.0 : 1.0;
+  final p = Path()
+    ..moveTo(center.dx + s * size * .5, center.dy)
+    ..lineTo(center.dx, center.dy - size * .45)
+    ..lineTo(center.dx, center.dy - size * .18)
+    ..lineTo(center.dx - s * size * .45, center.dy - size * .18)
+    ..lineTo(center.dx - s * size * .45, center.dy + size * .18)
+    ..lineTo(center.dx, center.dy + size * .18)
+    ..lineTo(center.dx, center.dy + size * .45)
+    ..close();
+  if (on) c.drawPath(p, Paint()..color = color.withAlpha(0x66)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4));
+  c.drawPath(p, Paint()..color = color);
+}
+
+/// 小標籤（圓角框＋文字）
+void _badge(Canvas c, String text, Offset center, double h, Color color, {bool filled = false}) {
+  final tp = TextPainter(
+    text: TextSpan(text: text, style: TextStyle(fontSize: h * .58, height: 1.0, fontWeight: FontWeight.w800,
+      color: filled ? Colors.black : color)),
+    textDirection: TextDirection.ltr)..layout();
+  final rect = Rect.fromCenter(center: center, width: tp.width + h * .6, height: h);
+  final rr = RRect.fromRectAndRadius(rect, Radius.circular(h * .22));
+  if (filled) {
+    c.drawRRect(rr, Paint()..color = color);
+  } else {
+    c.drawRRect(rr, Paint()..color = color..style = PaintingStyle.stroke..strokeWidth = math.max(1.2, h * .07));
+  }
+  tp.paint(c, center - Offset(tp.width / 2, tp.height / 2));
+}
+
+/// 資料中斷 / 未連線時的錶面文字
+const _staleText = '--';
+
+// ─────────────────────────── 吉米 ───────────────────────────
+
+/// 吉米：左 SPEED、右 GEAR 兩塊斜切面板（銀色倒角邊），上方一排狀態圖示（巡航 / 前車 / 方向盤 / 個性 / GPU）
+class JimmyHudPainter extends CustomPainter {
+  final ClusterSnapshot s;
+  final bool stale;
+  JimmyHudPainter(this.s, {required this.stale});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = size.height;
+    final hh = h * .11; // 標題列高
+    _panel(canvas, size, left: true, top: hh);
+    _panel(canvas, size, left: false, top: hh);
+
+    final label = h * .055;
+    _text(canvas, 'SPEED', Offset(w * .012, hh * .55), label, const Color(0xFF7D8796),
+        align: Alignment.centerLeft, weight: FontWeight.w600, letterSpacing: 1);
+    _text(canvas, 'GEAR', Offset(w * .988, hh * .55), label, const Color(0xFF7D8796),
+        align: Alignment.centerRight, weight: FontWeight.w600, letterSpacing: 1);
+
+    // MEM / CPU（左面板上方）、TEMP（右面板上方）
+    final small = h * .045;
+    const statColor = Color(0xFFC9D2DE);
+    _text(canvas, 'MEM ${s.mem == null ? '--' : '${s.mem}%'}', Offset(w * .19, hh + h * .05), small, statColor,
+        align: Alignment.centerRight, weight: FontWeight.w800);
+    _text(canvas, 'CPU ${s.cpu == null ? '--' : '${s.cpu}%'}', Offset(w * .19, hh + h * .105), small, statColor,
+        align: Alignment.centerRight, weight: FontWeight.w800);
+    _text(canvas, 'TEMP ${s.temp == null ? '--' : '${s.temp!.round()}C'}', Offset(w * .81, hh + h * .05), small,
+        statColor, align: Alignment.centerLeft, weight: FontWeight.w800);
+
+    // 車速 / 擋位
+    final big = h * .30;
+    final glow = [const Shadow(color: Color(0x66FFFFFF), blurRadius: 10)];
+    _text(canvas, stale ? _staleText : s.speedText, Offset(w * .115, h * .54), big, Colors.white,
+        weight: FontWeight.w900, shadows: glow);
+    _text(canvas, s.unit, Offset(w * .115, h * .78), h * .05, const Color(0xFF9AA4B2), weight: FontWeight.w600);
+    _text(canvas, stale ? _staleText : s.gear, Offset(w * .885, h * .54), big,
+        s.gear == 'P' ? const Color(0xFFFF6B5E) : Colors.white, weight: FontWeight.w900, shadows: glow);
+
+    // 上方狀態列
+    final rowY = h * .075, valY = h * .17;
+    final iconSize = h * .085, valSize = h * .05;
+    final active = !stale && s.engaged;
+    final color = stale ? _grayIcon : s.autoHold ? _holdOrange : active ? _engagedGreen : _grayIcon;
+    final xs = [w * .37, w * .435, w * .5, w * .565, w * .63];
+    _icon(canvas, Icons.speed, Offset(xs[0], rowY), iconSize, color);
+    _text(canvas, s.setSpeed?.toString() ?? '--', Offset(xs[0], valY), valSize, color);
+    _icon(canvas, Icons.add_road, Offset(xs[1], rowY), iconSize, color);
+    _text(canvas, s.leadDist != null ? s.leadDist!.round().toString() : active ? 'na.' : '--',
+        Offset(xs[1], valY), valSize, color);
+    _wheel(canvas, Offset(xs[2], rowY), iconSize * .48, stale ? 0.0 : s.steer, color);
+    _text(canvas, stale ? '--' : s.steerText, Offset(xs[2], valY), valSize, color);
+    _icon(canvas, Icons.blur_circular, Offset(xs[3], rowY), iconSize, color);
+    _text(canvas, s.personalityText, Offset(xs[3], valY), valSize, color);
+    _gpuChip(canvas, Offset(xs[4], rowY), iconSize, s.egpuActive ? s.egpuColor : const Color(0xFFDDE3EA));
+    _text(canvas, s.egpuText, Offset(xs[4], valY), valSize, s.egpuColor);
+
+    // 方向燈（狀態列兩側）
+    _blinker(canvas, Offset(w * .30, rowY + h * .04), h * .075, true, s.leftBlinker && s.blinkOn);
+    _blinker(canvas, Offset(w * .70, rowY + h * .04), h * .075, false, s.rightBlinker && s.blinkOn);
+
+    // AUTO HOLD / 實驗模式
+    if (s.autoHold) {
+      _text(canvas, 'AUTO HOLD', Offset(w * .5, h * .225), h * .045, _holdOrange, letterSpacing: 1.5);
+    } else if (s.experimental && !stale) {
+      _text(canvas, 'EXPERIMENTAL', Offset(w * .5, h * .225), h * .04, _expAmber, letterSpacing: 1.5);
+    }
+  }
+
+  /// GIF 的 GPU 晶片圖示：圓角框內 "GPU" 加底線
+  void _gpuChip(Canvas c, Offset center, double size, Color color) {
+    final rect = Rect.fromCenter(center: center, width: size * 1.05, height: size * .78);
+    c.drawRRect(RRect.fromRectAndRadius(rect, Radius.circular(size * .12)), Paint()..color = color.withAlpha(0x2A));
+    c.drawRRect(RRect.fromRectAndRadius(rect, Radius.circular(size * .12)),
+        Paint()..color = color..style = PaintingStyle.stroke..strokeWidth = size * .07);
+    _text(c, 'GPU', center - Offset(0, size * .04), size * .38, color, weight: FontWeight.w900);
+    c.drawLine(Offset(rect.left + size * .22, rect.bottom - size * .12), Offset(rect.right - size * .22, rect.bottom - size * .12),
+        Paint()..color = color..strokeWidth = size * .06);
+  }
+
+  /// 斜切面板：外側貼齊畫面邊緣，內側為 V 形尖角（銀色倒角邊＋淡光暈）
+  void _panel(Canvas c, Size size, {required bool left, required double top}) {
+    final w = size.width, h = size.height;
+    double x(double f) => left ? w * f : w * (1 - f);
+    final edge = [Offset(x(.215), top), Offset(x(.275), h * .56), Offset(x(.215), h - 2)];
+    final body = Path()
+      ..moveTo(x(0), top)
+      ..lineTo(edge[0].dx, edge[0].dy)
+      ..lineTo(edge[1].dx, edge[1].dy)
+      ..lineTo(edge[2].dx, edge[2].dy)
+      ..lineTo(x(0), h - 2)
+      ..close();
+    c.drawPath(body, Paint()..shader = const LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter,
+        colors: [Color(0xFF1B2433), Color(0xFF0D131C), Color(0xFF151D29)], stops: [0, .6, 1])
+        .createShader(Rect.fromLTWH(0, top, w, h - top)));
+    // 上緣斜線（標題分隔）
+    c.drawLine(Offset(x(0), top), edge[0], Paint()..color = const Color(0x553A4658)..strokeWidth = 1.2);
+    final rim = Path()..moveTo(edge[0].dx, edge[0].dy)..lineTo(edge[1].dx, edge[1].dy)..lineTo(edge[2].dx, edge[2].dy);
+    c.drawPath(rim, Paint()..color = const Color(0x5590A8C8)..style = PaintingStyle.stroke..strokeWidth = 9
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7));
+    c.drawPath(rim, Paint()..style = PaintingStyle.stroke..strokeWidth = 3.2..strokeJoin = StrokeJoin.round
+      ..shader = const LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter,
+          colors: [Color(0x22FFFFFF), Color(0xFFEFF4FA), Color(0x22FFFFFF)])
+          .createShader(Rect.fromLTRB(0, top, w, h)));
+    // 內側暗邊（倒角立體感）
+    final inner = Path()
+      ..moveTo(edge[0].dx + (left ? -6 : 6), edge[0].dy + 4)
+      ..lineTo(edge[1].dx + (left ? -7 : 7), edge[1].dy)
+      ..lineTo(edge[2].dx + (left ? -6 : 6), edge[2].dy - 4);
+    c.drawPath(inner, Paint()..color = const Color(0x66000000)..style = PaintingStyle.stroke..strokeWidth = 4);
+  }
+
+  @override
+  bool shouldRepaint(JimmyHudPainter old) => true;
+}
+
+// ─────────────────────────── BMW 經典 ───────────────────────────
+
+/// BMW 經典（Live Cockpit）：左右六角錶框，左車速刻度沿外框（0–330），右力道（加速 / 回收）。
+/// 主題色：openpilot 啟用 = BMW 藍；實驗模式啟用 = 運動紅；未啟用 = 白；介入 = 灰。
+class BmwHudPainter extends CustomPainter {
+  final ClusterSnapshot s;
+  final bool stale;
+  BmwHudPainter(this.s, {required this.stale});
+
+  static const _marks = [0, 20, 60, 100, 140, 180, 220, 330];
+  static const _fracs = [0.0, .17, .31, .45, .59, .72, .85, 1.0];
+  static const _powerMarks = ['0', '25', '50', '75', '100'];
+
+  Color get _theme => stale ? const Color(0xFF6A7380)
+      : s.status == UIStatus.override_ ? const Color(0xFFB0B8C0)
+      : s.engaged ? (s.experimental ? const Color(0xFFFF2D55) : const Color(0xFF3D8BFF))
+      : const Color(0xFFD8DEE6);
+
+  static double speedFrac(double v) {
+    if (v <= 0) return 0;
+    for (var i = 1; i < _marks.length; i++) {
+      if (v <= _marks[i]) {
+        final t = (v - _marks[i - 1]) / (_marks[i] - _marks[i - 1]);
+        return _fracs[i - 1] + (_fracs[i] - _fracs[i - 1]) * t;
+      }
+    }
+    return 1.0;
+  }
+
+  /// 外框（0 端在下方內側，往外、往上繞到頂端內側）；右錶為鏡像
+  Path _outline(Size size, bool left) {
+    final w = size.width, h = size.height;
+    double x(double f) => left ? w * f : w * (1 - f);
+    return Path()
+      ..moveTo(x(.255), h * .84)
+      ..lineTo(x(.085), h * .84)
+      ..quadraticBezierTo(x(.06), h * .84, x(.052), h * .80)
+      ..lineTo(x(.018), h * .56)
+      ..lineTo(x(.055), h * .23)
+      ..quadraticBezierTo(x(.062), h * .18, x(.10), h * .165)
+      ..lineTo(x(.29), h * .07);
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = size.height;
+    final theme = _theme;
+    final speed = stale ? 0.0 : s.speed;
+    final power = stale ? 0.0 : s.power;
+
+    for (final left in [true, false]) {
+      final path = _outline(size, left);
+      final metric = path.computeMetrics().first;
+      final len = metric.length;
+      // 錶面（框內淡色漸層）
+      final face = Path.from(path)..close();
+      canvas.drawPath(face, Paint()..shader = LinearGradient(begin: Alignment.bottomCenter, end: Alignment.topCenter,
+          colors: [theme.withAlpha(0x40), const Color(0x10FFFFFF), const Color(0x00000000)], stops: const [0, .5, 1])
+          .createShader(Rect.fromLTWH(0, 0, w, h)));
+      // 外框光暈 + 白線
+      canvas.drawPath(path, Paint()..color = theme.withAlpha(0x99)..style = PaintingStyle.stroke..strokeWidth = 8
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7));
+      canvas.drawPath(path, Paint()..color = const Color(0xE6FFFFFF)..style = PaintingStyle.stroke..strokeWidth = 2.2
+        ..strokeJoin = StrokeJoin.round);
+      // 進度（左：車速；右：力道，回收時改藍色）
+      final frac = left ? speedFrac(speed) : power.abs();
+      final fillColor = left ? theme : power < 0 ? const Color(0xFF3DB2FF) : theme;
+      if (frac > 0.002) {
+        final seg = metric.extractPath(0, len * frac);
+        canvas.drawPath(seg, Paint()..color = fillColor.withAlpha(0xAA)..style = PaintingStyle.stroke..strokeWidth = 12
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6));
+        canvas.drawPath(seg, Paint()..color = fillColor..style = PaintingStyle.stroke..strokeWidth = 5
+          ..strokeCap = StrokeCap.round);
+      }
+      // 刻度與數字（往框內）
+      final labels = left ? [for (final m in _marks) '$m'] : _powerMarks;
+      final fracs = left ? _fracs : const [0.0, .25, .5, .75, 1.0];
+      for (var i = 0; i < labels.length; i++) {
+        final tan = metric.getTangentForOffset(len * fracs[i]);
+        if (tan == null) continue;
+        final v = tan.vector;
+        final n = left ? Offset(-v.dy, v.dx) : Offset(v.dy, -v.dx); // 指向框內
+        final p = tan.position;
+        canvas.drawLine(p, p + n * 9, Paint()..color = Colors.white..strokeWidth = 2);
+        _text(canvas, labels[i], p + n * (h * .075), h * .05, Colors.white, weight: FontWeight.w700);
+      }
+      // 小刻度
+      for (var f = 0.0; f <= 1.0001; f += .05) {
+        final tan = metric.getTangentForOffset(len * f);
+        if (tan == null) continue;
+        final v = tan.vector;
+        final n = left ? Offset(-v.dy, v.dx) : Offset(v.dy, -v.dx);
+        canvas.drawLine(tan.position, tan.position + n * 4, Paint()..color = const Color(0x99FFFFFF)..strokeWidth = 1);
+      }
+    }
+
+    // 左：數位車速 + 底線 + 巡航
+    final digit = h * .17;
+    _text(canvas, stale ? _staleText : s.speedText, Offset(w * .225, h * .50), digit, Colors.white,
+        align: Alignment.centerRight, weight: FontWeight.w800);
+    _text(canvas, s.unit, Offset(w * .232, h * .535), h * .045, Colors.white, align: Alignment.centerLeft,
+        weight: FontWeight.w500);
+    canvas.drawLine(Offset(w * .09, h * .595), Offset(w * .285, h * .595), Paint()..color = const Color(0xCCFFFFFF)..strokeWidth = 1.5);
+    final accColor = !stale && s.engaged ? _engagedGreen : _grayIcon;
+    _wheel(canvas, Offset(w * .12, h * .675), h * .032, 0.0, accColor);
+    _text(canvas, s.setSpeed == null ? 'SET --' : 'SET ${s.setSpeed} ${s.unit}', Offset(w * .145, h * .675),
+        h * .045, accColor, align: Alignment.centerLeft);
+
+    // 右：擋位 + 底線 + 前車 / 個性
+    _text(canvas, stale ? _staleText : s.gear, Offset(w * .80, h * .50), digit,
+        s.gear == 'P' ? const Color(0xFFFF6B5E) : Colors.white, weight: FontWeight.w800);
+    canvas.drawLine(Offset(w * .715, h * .595), Offset(w * .91, h * .595), Paint()..color = const Color(0xCCFFFFFF)..strokeWidth = 1.5);
+    final leadColor = s.leadDist != null && !stale ? _engagedGreen : _grayIcon;
+    _icon(canvas, Icons.directions_car, Offset(w * .75, h * .675), h * .06, leadColor);
+    _text(canvas, s.leadDist == null || stale ? '-- m' : '${s.leadDist!.round()} m', Offset(w * .775, h * .675),
+        h * .045, leadColor, align: Alignment.centerLeft);
+    _text(canvas, power < -0.02 ? 'CHARGE' : 'POWER', Offset(w * .80, h * .75), h * .035,
+        power < -0.02 ? const Color(0xFF3DB2FF) : const Color(0xAAFFFFFF), letterSpacing: 2);
+    _text(canvas, s.personalityText, Offset(w * .91, h * .675), h * .04, const Color(0xCCFFFFFF),
+        align: Alignment.centerRight);
+
+    // 下方狀態列
+    final by = h * .93;
+    canvas.drawLine(Offset(w * .26, h * .875), Offset(w * .74, h * .875), Paint()..color = const Color(0x55FFFFFF)..strokeWidth = 1);
+    _text(canvas, s.clock, Offset(w * .30, by), h * .05, Colors.white, align: Alignment.centerLeft, weight: FontWeight.w600);
+    _blinker(canvas, Offset(w * .42, by), h * .06, true, s.leftBlinker && s.blinkOn);
+    if (s.autoHold) {
+      _badge(canvas, 'HOLD', Offset(w * .47, by), h * .058, _holdOrange, filled: true);
+    } else if (s.experimental && !stale) {
+      _badge(canvas, 'EXP', Offset(w * .47, by), h * .058, _expAmber);
+    }
+    _badge(canvas, s.egpuText, Offset(w * .535, by), h * .058, s.egpuColor, filled: s.egpuActive);
+    _blinker(canvas, Offset(w * .58, by), h * .06, false, s.rightBlinker && s.blinkOn);
+    _text(canvas, s.tempText, Offset(w * .70, by), h * .05, Colors.white, align: Alignment.centerRight,
+        weight: FontWeight.w600);
+    // 盲點：外框底部小燈
+    if (s.leftBlindspot) _icon(canvas, Icons.warning_amber_rounded, Offset(w * .03, h * .93), h * .07, _holdOrange);
+    if (s.rightBlindspot) _icon(canvas, Icons.warning_amber_rounded, Offset(w * .97, h * .93), h * .07, _holdOrange);
+  }
+
+  @override
+  bool shouldRepaint(BmwHudPainter old) => true;
+}
+
+// ─────────────────────────── 賓士經典 ───────────────────────────
+
+/// 賓士雙圓錶的幾何（相機區位置也依此計算）
+class BenzGeometry {
+  final double r;
+  final Offset left, right;
+  factory BenzGeometry(Size size) {
+    final r = math.min(size.height * .44, size.width * .165);
+    final margin = size.width * .012;
+    return BenzGeometry._(r, Offset(margin + r, size.height * .5), Offset(size.width - margin - r, size.height * .5));
+  }
+  const BenzGeometry._(this.r, this.left, this.right);
+}
+
+/// 賓士經典：左車速錶（0–260 km/h、紅色指針與尾光、綠色巡航設定標記），右力道錶（CHARGE / 0–100%）、
+/// 擋位直列；中央上方資訊框（巡航 / 車速 / 前車），下方狀態列（HOLD / eGPU / OP / 溫度）。
+class BenzHudPainter extends CustomPainter {
+  final ClusterSnapshot s;
+  final bool stale;
+  BenzHudPainter(this.s, {required this.stale});
+
+  static const _start = 135.0, _sweep = 270.0; // 度（0 = 右、順時針）
+  static const _needle = Color(0xFFFF2B3A);
+  static const _benzBlue = Color(0xFF2E8BFF);
+
+  static double _rad(double deg) => deg * math.pi / 180;
+  static Offset _polar(Offset c, double r, double deg) =>
+      c + Offset(math.cos(_rad(deg)), math.sin(_rad(deg))) * r;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = size.height;
+    final g = BenzGeometry(size);
+    final maxSpeed = s.metric ? 260.0 : 160.0;
+    final speed = stale ? 0.0 : s.speed.clamp(0.0, maxSpeed).toDouble();
+
+    // ── 左：車速錶 ──
+    _dialFace(canvas, g.left, g.r);
+    final step = s.metric ? 20 : 10;
+    final labelEvery = s.metric ? 40 : 20;
+    for (var v = 0; v <= maxSpeed; v += step) {
+      final deg = _start + _sweep * v / maxSpeed;
+      final major = v % labelEvery == 0 || v == maxSpeed;
+      canvas.drawLine(_polar(g.left, g.r * (major ? .80 : .85), deg), _polar(g.left, g.r * .93, deg),
+          Paint()..color = major ? Colors.white : const Color(0x99FFFFFF)..strokeWidth = major ? 2 : 1.2);
+      if (major) _text(canvas, '$v', _polar(g.left, g.r * .66, deg), g.r * .12, Colors.white, weight: FontWeight.w600);
+    }
+    // 巡航設定速度：外圈綠色標記
+    final cruise = s.setSpeed;
+    if (cruise != null && !stale) {
+      final deg = _start + _sweep * (math.min(cruise.toDouble(), maxSpeed) / maxSpeed);
+      canvas.drawArc(Rect.fromCircle(center: g.left, radius: g.r * .98), _rad(deg - 3), _rad(6), false,
+          Paint()..color = _engagedGreen..style = PaintingStyle.stroke..strokeWidth = 5);
+    }
+    _needleWithTrail(canvas, g.left, g.r, _start + _sweep * speed / maxSpeed, _needle);
+    _text(canvas, s.unit, g.left - Offset(0, g.r * .32), g.r * .1, const Color(0xCCFFFFFF), weight: FontWeight.w500);
+
+    // ── 右：力道錶（-50 CHARGE … 0 … 100%）──
+    _dialFace(canvas, g.right, g.r);
+    const pMin = -50.0, pMax = 100.0;
+    double pDeg(double v) => _start + _sweep * (v - pMin) / (pMax - pMin);
+    canvas.drawArc(Rect.fromCircle(center: g.right, radius: g.r * .89), _rad(pDeg(pMin)), _rad(pDeg(0) - pDeg(pMin)), false,
+        Paint()..color = _benzBlue.withAlpha(0xCC)..style = PaintingStyle.stroke..strokeWidth = g.r * .07);
+    for (var v = -50; v <= 100; v += 25) {
+      final deg = pDeg(v.toDouble());
+      canvas.drawLine(_polar(g.right, g.r * .80, deg), _polar(g.right, g.r * .93, deg),
+          Paint()..color = Colors.white..strokeWidth = 2);
+      if (v >= 0) _text(canvas, '$v', _polar(g.right, g.r * .66, deg), g.r * .12, Colors.white, weight: FontWeight.w600);
+    }
+    _text(canvas, 'CHARGE', _polar(g.right, g.r * .62, pDeg(-30)), g.r * .075, _benzBlue, letterSpacing: 1);
+    _text(canvas, '%', g.right - Offset(0, g.r * .32), g.r * .1, const Color(0xCCFFFFFF), weight: FontWeight.w500);
+    final pv = stale ? 0.0 : (s.power >= 0 ? s.power * 100 : s.power * 50);
+    _needleWithTrail(canvas, g.right, g.r, pDeg(pv), pv < 0 ? _benzBlue : _needle, fromDeg: pDeg(0));
+    // 擋位直列（右錶右下）
+    const gears = ['P', 'R', 'N', 'D'];
+    for (var i = 0; i < gears.length; i++) {
+      final cur = !stale && (s.gear == gears[i] || (gears[i] == 'D' && 'SLB'.contains(s.gear)));
+      _text(canvas, gears[i] == 'D' && cur ? s.gear : gears[i],
+          Offset(g.right.dx + g.r * .62, g.right.dy + g.r * (.12 + i * .17)), g.r * (cur ? .2 : .11),
+          cur ? Colors.white : const Color(0x66FFFFFF), weight: cur ? FontWeight.w900 : FontWeight.w600);
+    }
+    _text(canvas, s.personalityText, g.right + Offset(0, g.r * .5), g.r * .1, const Color(0xCCFFFFFF));
+
+    // 方向燈（左錶左下、右錶右下外側）
+    _blinker(canvas, g.left + Offset(-g.r * .55, g.r * .62), g.r * .16, true, s.leftBlinker && s.blinkOn);
+    _blinker(canvas, g.right + Offset(-g.r * .55, g.r * .62), g.r * .16, false, s.rightBlinker && s.blinkOn);
+    if (s.leftBlindspot) _icon(canvas, Icons.warning_amber_rounded, g.left + Offset(-g.r * .2, g.r * .62), g.r * .16, _holdOrange);
+    if (s.rightBlindspot) _icon(canvas, Icons.warning_amber_rounded, g.right + Offset(-g.r * .2, g.r * .62), g.r * .16, _holdOrange);
+
+    // ── 中央上方資訊框 ──
+    final cl = g.left.dx + g.r * .62, cr = g.right.dx - g.r * .62;
+    final top = Rect.fromLTRB(cl + w * .01, h * .03, cr - w * .01, h * .19);
+    _infoBox(canvas, top);
+    final cy = top.center.dy;
+    // 巡航設定（綠圈數字）
+    final sign = Offset(top.left + top.height * .55, cy);
+    canvas.drawCircle(sign, top.height * .36, Paint()..color = Colors.white);
+    canvas.drawCircle(sign, top.height * .36, Paint()..color = cruise != null && !stale ? _engagedGreen : const Color(0xFF8A93A0)
+      ..style = PaintingStyle.stroke..strokeWidth = top.height * .09);
+    _text(canvas, cruise?.toString() ?? '--', sign, top.height * .3, Colors.black, weight: FontWeight.w900);
+    // 前車
+    final leadColor = s.leadDist != null && !stale ? _engagedGreen : _grayIcon;
+    _icon(canvas, Icons.directions_car, Offset(top.left + top.height * 1.35, cy - top.height * .12), top.height * .38, leadColor);
+    _text(canvas, s.leadDist == null || stale ? '--' : '${s.leadDist!.round()}m',
+        Offset(top.left + top.height * 1.35, cy + top.height * .27), top.height * .22, leadColor);
+    // 車速
+    _text(canvas, stale ? _staleText : s.speedText, Offset(top.center.dx, cy - top.height * .06), top.height * .6,
+        Colors.white, weight: FontWeight.w300);
+    _text(canvas, s.unit, Offset(top.center.dx, cy + top.height * .36), top.height * .17, const Color(0xCCFFFFFF),
+        weight: FontWeight.w500);
+    // 車道維持（openpilot 啟用）＋方向盤角度
+    final lkColor = !stale && s.engaged ? (s.experimental ? _expAmber : _engagedGreen) : _grayIcon;
+    _wheel(canvas, Offset(top.right - top.height * 1.2, cy - top.height * .1), top.height * .2, stale ? 0.0 : s.steer, lkColor);
+    _text(canvas, stale ? '--' : s.steerText, Offset(top.right - top.height * 1.2, cy + top.height * .27),
+        top.height * .2, lkColor);
+    _text(canvas, s.clock, Offset(top.right - top.height * .2, cy), top.height * .22, const Color(0xCCFFFFFF),
+        align: Alignment.centerRight, weight: FontWeight.w600);
+
+    // ── 中央下方狀態列 ──
+    final bottom = Rect.fromLTRB(cl + w * .01, h * .86, cr - w * .01, h * .975);
+    _infoBox(canvas, bottom);
+    final bh = bottom.height * .58, by = bottom.center.dy;
+    final items = <({String text, Color color, bool filled})>[
+      (text: 'HOLD', color: s.autoHold ? _holdOrange : const Color(0xFF6A7380), filled: s.autoHold),
+      (text: s.egpuText == '--' ? 'GPU --' : s.egpuText, color: s.egpuColor, filled: s.egpuActive),
+      (text: s.experimental ? 'EXP' : 'OP', color: stale ? const Color(0xFF6A7380)
+          : s.engaged ? (s.experimental ? _expAmber : _engagedGreen) : const Color(0xFF6A7380), filled: !stale && s.engaged),
+    ];
+    final slot = bottom.width / (items.length + 1);
+    for (var i = 0; i < items.length; i++) {
+      _badge(canvas, items[i].text, Offset(bottom.left + slot * (i + .6), by), bh, items[i].color, filled: items[i].filled);
+    }
+    _icon(canvas, Icons.thermostat, Offset(bottom.right - slot * .75, by), bh * .9, const Color(0xCCFFFFFF));
+    _text(canvas, s.tempText, Offset(bottom.right - slot * .55, by), bh * .62, Colors.white,
+        align: Alignment.centerLeft, weight: FontWeight.w600);
+  }
+
+  void _infoBox(Canvas c, Rect rect) {
+    final rr = RRect.fromRectAndRadius(rect, Radius.circular(rect.height * .18));
+    c.drawRRect(rr, Paint()..color = const Color(0xD90A1220));
+    c.drawRRect(rr, Paint()..color = _benzBlue.withAlpha(0x99)..style = PaintingStyle.stroke..strokeWidth = 1.4);
+  }
+
+  void _dialFace(Canvas c, Offset center, double r) {
+    c.drawCircle(center, r, Paint()..shader = const RadialGradient(
+        colors: [Color(0xF0101A2A), Color(0xF0070B12)]).createShader(Rect.fromCircle(center: center, radius: r)));
+    c.drawCircle(center, r, Paint()..color = const Color(0x55B8C6D8)..style = PaintingStyle.stroke..strokeWidth = 6
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5));
+    c.drawCircle(center, r, Paint()..color = const Color(0xCCB8C6D8)..style = PaintingStyle.stroke..strokeWidth = 1.6);
+    c.drawArc(Rect.fromCircle(center: center, radius: r * .95), _rad(_start), _rad(_sweep), false,
+        Paint()..color = const Color(0x22FFFFFF)..style = PaintingStyle.stroke..strokeWidth = r * .06);
+  }
+
+  /// 指針＋尾光（從 [fromDeg]（預設刻度起點）到指針的漸層弧）
+  void _needleWithTrail(Canvas c, Offset center, double r, double deg, Color color, {double? fromDeg}) {
+    final from = fromDeg ?? _start;
+    final sweep = deg - from;
+    if (sweep.abs() > .5) {
+      final rect = Rect.fromCircle(center: center, radius: r * .86);
+      c.drawArc(rect, _rad(from), _rad(sweep), false, Paint()..color = color.withAlpha(0x55)
+        ..style = PaintingStyle.stroke..strokeWidth = r * .14..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6));
+      c.drawArc(rect, _rad(from), _rad(sweep), false, Paint()..color = color.withAlpha(0x99)
+        ..style = PaintingStyle.stroke..strokeWidth = r * .05);
+    }
+    final tip = _polar(center, r * .93, deg), tail = _polar(center, r * .18, deg);
+    c.drawLine(tail, tip, Paint()..color = color.withAlpha(0x88)..strokeWidth = 7..strokeCap = StrokeCap.round
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4));
+    c.drawLine(tail, tip, Paint()..color = color..strokeWidth = 3..strokeCap = StrokeCap.round);
+    c.drawCircle(center, r * .07, Paint()..color = const Color(0xFF1A2232));
+    c.drawCircle(center, r * .07, Paint()..color = color..style = PaintingStyle.stroke..strokeWidth = 1.5);
+  }
+
+  @override
+  bool shouldRepaint(BenzHudPainter old) => true;
+}
