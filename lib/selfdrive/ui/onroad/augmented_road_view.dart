@@ -371,7 +371,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
           Positioned(right: 0, top: 0, bottom: 0, child: IgnorePointer(child: BlindspotGlow(left: false,
             fastBlink: st.rightBlinker, width: screenW * .06))),
         ..._connectingLayers(scale),
-        if (!_showRail && widget.showControls) _exitFullscreenButton(),
+        if (!_showRail && widget.showControls) _exitFullscreenButton(bottom: style == LandscapeHud.jimmy),
       ]),
     );
   }
@@ -487,8 +487,10 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
 
   // 退出全螢幕按鈕：放在最外層 Stack 最上面，不會被邊框 / Connecting 遮罩吃掉點擊
   // 放右上角：左上角是儀表介面的 "opview" 標題，放那裡會蓋住
-  Widget _exitFullscreenButton() => Positioned(top: 0, right: 0,
-    child: SafeArea(left: false, bottom: false, child: Padding(
+  // [bottom]：放右下角（吉米 HUD 的右上角是「GEAR」標題）
+  Widget _exitFullscreenButton({bool bottom = false}) => Positioned(
+    top: bottom ? null : 0, bottom: bottom ? 0 : null, right: 0,
+    child: SafeArea(left: false, top: !bottom, bottom: bottom, child: Padding(
       padding: const EdgeInsets.all(10),
       child: Material(color: UiPalette.current.raised.withAlpha(0xB3), shape: const CircleBorder(),
         clipBehavior: Clip.antiAlias,

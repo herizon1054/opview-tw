@@ -557,16 +557,71 @@ void _miniBar(Canvas c, Offset left, double width, double frac, Color color,
   }
 }
 
-/// 俯視車身（BMW 胎壓圖的車身）
-void _carTop(Canvas c, Offset center, double len, Color color) {
-  final w = len * .48;
-  final body = RRect.fromRectAndRadius(Rect.fromCenter(center: center, width: w, height: len), Radius.circular(w * .35));
-  c.drawRRect(body, Paint()..color = const Color(0xFF2A3340));
-  c.drawRRect(body, Paint()..color = color..style = PaintingStyle.stroke..strokeWidth = 1.2);
-  c.drawRRect(RRect.fromRectAndRadius(Rect.fromCenter(center: center - Offset(0, len * .14), width: w * .78, height: len * .2),
-      Radius.circular(w * .1)), Paint()..color = const Color(0xFF6F8296));
-  c.drawRRect(RRect.fromRectAndRadius(Rect.fromCenter(center: center + Offset(0, len * .3), width: w * .7, height: len * .12),
-      Radius.circular(w * .1)), Paint()..color = const Color(0xFF55657A));
+/// 裝置狀態門檻色：未達 [warn] 用主題色，≥ warn 琥珀、≥ [crit] 紅
+Color _levelColor(double v, double warn, double crit, Color normal) =>
+    v >= crit ? const Color(0xFFFF4D5E) : v >= warn ? const Color(0xFFFFB547) : normal;
+
+/// 細長狀態條：圓角軌道 + 漸層填色 + 端點光點
+void _statBar(Canvas c, Rect track, double frac, Color color) {
+  final r = Radius.circular(track.height / 2);
+  c.drawRRect(RRect.fromRectAndRadius(track, r), Paint()..color = const Color(0x1FFFFFFF));
+  final f = frac.clamp(0.0, 1.0).toDouble();
+  if (f <= 0) return;
+  final fill = Rect.fromLTWH(track.left, track.top, math.max(track.height, track.width * f), track.height);
+  c.drawRRect(RRect.fromRectAndRadius(fill, r), Paint()..shader = LinearGradient(
+      colors: [color.withAlpha(0x55), color]).createShader(fill));
+  final tip = Offset(fill.right - track.height / 2, track.center.dy);
+  c.drawCircle(tip, track.height * 1.3, Paint()..color = color.withAlpha(0x66)
+    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3));
+  c.drawCircle(tip, track.height * .55, Paint()..color = Colors.white);
+}
+
+/// BMW 右錶上方的「OP 裝置狀態」卡：玻璃質感底、標題列（OP DEVICE ＋ eGPU / stock 膠囊）、
+/// MEM / CPU / TEMP 三條狀態條（MEM、CPU ≥ 75% 琥珀、≥ 90% 紅；TEMP 30–100 °C，≥ 70 琥珀、≥ 85 紅）
+void _deviceCard(Canvas c, Rect box, ClusterSnapshot s, Color theme, {required bool stale}) {
+  final rr = RRect.fromRectAndRadius(box, Radius.circular(box.height * .1));
+  c.drawRRect(rr, Paint()..shader = const LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter,
+      colors: [Color(0x26FFFFFF), Color(0x0AFFFFFF)]).createShader(box));
+  c.drawRRect(rr, Paint()..color = theme.withAlpha(0x55)..style = PaintingStyle.stroke..strokeWidth = 1);
+  // 上緣高光
+  c.drawLine(Offset(box.left + box.width * .12, box.top + .5), Offset(box.right - box.width * .12, box.top + .5),
+      Paint()..color = const Color(0x55FFFFFF)..strokeWidth = 1);
+
+  final pad = box.width * .07;
+  final rowH = box.height / 4.2;
+  final label = rowH * .42, value = rowH * .52;
+  // 標題列：狀態點 + OP DEVICE ＋ 右側 GPU 膠囊
+  final ty = box.top + rowH * .62;
+  final dot = !stale ? theme : const Color(0xFF6A7380);
+  c.drawCircle(Offset(box.left + pad + label * .3, ty), label * .26, Paint()..color = dot.withAlpha(0x66)
+    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3));
+  c.drawCircle(Offset(box.left + pad + label * .3, ty), label * .17, Paint()..color = dot);
+  _text(c, 'OP DEVICE', Offset(box.left + pad + label * .8, ty), label, const Color(0xDDFFFFFF),
+      align: Alignment.centerLeft, weight: FontWeight.w800, letterSpacing: 1.2);
+  _badge(c, s.egpuText, Offset(box.right - pad - label * 1.6, ty), label * 1.45, s.egpuColor, filled: s.egpuActive);
+  c.drawLine(Offset(box.left + pad, box.top + rowH * 1.15), Offset(box.right - pad, box.top + rowH * 1.15),
+      Paint()..shader = LinearGradient(colors: [theme.withAlpha(0), theme.withAlpha(0x88), theme.withAlpha(0)])
+          .createShader(Rect.fromLTWH(box.left, 0, box.width, 1))..strokeWidth = 1);
+
+  final rows = <(String, String, double, Color)>[
+    ('MEM', s.mem == null ? '--' : '${s.mem}%', (s.mem ?? 0) / 100,
+        _levelColor((s.mem ?? 0).toDouble(), 75, 90, theme)),
+    ('CPU', s.cpu == null ? '--' : '${s.cpu}%', (s.cpu ?? 0) / 100,
+        _levelColor((s.cpu ?? 0).toDouble(), 75, 90, theme)),
+    ('TEMP', s.temp == null ? '--' : '${s.temp!.round()}°', ((s.temp ?? 30) - 30) / 70,
+        _levelColor(s.temp ?? 0, 70, 85, theme)),
+  ];
+  final labelW = label * 3.5, valueW = value * 2.4;
+  for (var i = 0; i < rows.length; i++) {
+    final (name, text, frac, color) = rows[i];
+    final y = box.top + rowH * (1.75 + i * .9);
+    _text(c, name, Offset(box.left + pad, y), label, const Color(0x99FFFFFF),
+        align: Alignment.centerLeft, weight: FontWeight.w700, letterSpacing: .8);
+    _statBar(c, Rect.fromLTRB(box.left + pad + labelW, y - rowH * .07, box.right - pad - valueW, y + rowH * .07),
+        stale || text == '--' ? 0.0 : frac, color);
+    _text(c, stale ? '--' : text, Offset(box.right - pad, y), value, Colors.white,
+        align: Alignment.centerRight, weight: FontWeight.w800);
+  }
 }
 
 /// BMW 外框下角的小錶（原車為油量 / 機油溫度）：上半圓弧，[frac] 0..1
@@ -850,17 +905,8 @@ class BmwHudPainter extends CustomPainter {
     _segBar(canvas, Rect.fromLTWH(xl(.128), h * .235, u * .012, h * .165), stale ? 0.0 : s.lonG / .3);
     _gBall(canvas, Offset(xl(.215), h * .32), h * .07, stale ? 0.0 : s.latG, stale ? 0.0 : s.lonG, theme);
 
-    // 右錶內上方：系統狀態車身圖（原車為胎壓圖）
-    _carTop(canvas, Offset(xr(.80), h * .31), h * .17, theme);
-    final sv = h * .036, sl = h * .022;
-    void stat(String label, String value, Offset at, Alignment a) {
-      _text(canvas, value, at, sv, Colors.white, align: a, weight: FontWeight.w800);
-      _text(canvas, label, at + Offset(0, sv * 1.05), sl, const Color(0x99FFFFFF), align: a, weight: FontWeight.w600);
-    }
-    stat('MEM', s.mem == null ? '--' : '${s.mem}%', Offset(xr(.765), h * .245), Alignment.centerRight);
-    stat('CPU', s.cpu == null ? '--' : '${s.cpu}%', Offset(xr(.835), h * .245), Alignment.centerLeft);
-    stat('TEMP', s.temp == null ? '--' : '${s.temp!.round()}°', Offset(xr(.765), h * .345), Alignment.centerRight);
-    stat('GPU', s.egpuText, Offset(xr(.835), h * .345), Alignment.centerLeft);
+    // 右錶內上方：OP 裝置狀態卡（原車為胎壓圖）
+    _deviceCard(canvas, Rect.fromLTRB(xr(.715), h * .182, xr(.872), h * .392), s, theme, stale: stale);
 
     // 右：擋位 + 底線 + 前車 / 時距 / 個性
     _text(canvas, stale ? _staleText : s.gear, Offset(xr(.80), h * .50), digit,

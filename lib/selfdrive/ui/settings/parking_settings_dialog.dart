@@ -6,6 +6,30 @@ import '../../../services/parking/parking_startup.dart';
 import '../../../services/parking/parking_quota_store.dart';
 import '../../../services/tdx/tdx_traffic_service.dart';
 import 'parking_test_dialog.dart';
+import 'help_text.dart';
+
+// ---- 說明文字（ⓘ）：格式見 help_text.dart ----
+const _helpParkingQuery = '查詢附近停車場與剩餘空位，顯示在直向資訊區。\n\n'
+    '【需要】\n'
+    '・TDX 金鑰\n\n'
+    '【流程】\n'
+    '・場地位置：開啟 App 或回到前景時檢查，距上次成功更新滿 7 天才重新下載；首次儲存金鑰後也會檢查\n'
+    '・空位：按「查詢周遭車位」才查，30 秒防連點，不會自動輪詢\n\n'
+    '【資料來源】\n'
+    '・交通部 TDX\n'
+    '・路外另接新北市、新竹市、臺中市政府資料\n'
+    '・每筆場地都會標示來源\n\n'
+    '【注意】\n'
+    '・每次只更新選定的縣市；完整下載並儲存成功才計次，失敗或取消保留舊資料\n'
+    '・更換縣市或金鑰不會重設更新紀錄\n'
+    '・與 TDX 路況共用每分鐘 5 次額度；查詢或下載進行中，路況暫停讓出額度\n'
+    '・新北「回報 N 位*」、臺中「燈號*」未附來源時間，請以現場為準';
+const _helpParkingTest = '開發測試用：可選 10 km 搜尋半徑，並執行各縣市端點測試。\n\n'
+    '【注意】\n'
+    '・縣市測試只抽查端點，不下載完整 TDX 清單、不修改 7 天快取\n'
+    '・會消耗 API 額度，依序測完所有已支援端點，沒有總時間限制\n'
+    '・認證或存取限制可能提前停止\n'
+    '・預設關閉，測試完請關閉';
 
 Future<void> showParkingSettings(BuildContext context) => showDialog<void>(
   context: context,
@@ -86,6 +110,11 @@ class _ParkingSettingsDialogState extends State<ParkingSettingsDialog> {
     }
   }
 
+  void _setTestMode(bool v) => setState(() {
+    _testMode = v;
+    if (!v && _radius == 10000) _radius = 1000;
+  });
+
   @override
   void dispose() {
     _startup.removeListener(_updated);
@@ -106,12 +135,12 @@ class _ParkingSettingsDialogState extends State<ParkingSettingsDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // 金鑰：TDX 路況顯示與停車查詢共用
-            const ListTile(
+            ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.vpn_key_outlined),
-              title: Text('TDX 金鑰'),
-              subtitle: Text('路況顯示與停車查詢共用；必須使用自己的 Client ID 與 Client Secret，不提供匿名模式。'
-                  '只開路況、不開停車查詢也可以儲存金鑰。'),
+              leading: const Icon(Icons.vpn_key_outlined),
+              title: const Text('TDX 金鑰'),
+              subtitle: const Text('路況與停車查詢共用'),
+              trailing: helpButton(context, 'TDX 金鑰', helpTdxKey),
             ),
             TextField(
               controller: _id,
@@ -137,15 +166,17 @@ class _ParkingSettingsDialogState extends State<ParkingSettingsDialog> {
             ]),
             const Divider(height: 24),
             // 停車查詢
-            SwitchListTile(
+            ListTile(
               contentPadding: EdgeInsets.zero,
-              secondary: const Icon(Icons.local_parking),
+              leading: const Icon(Icons.local_parking),
               title: const Text('啟用停車查詢'),
-              subtitle: const Text('附近停車場與空位，顯示在直向資訊區'),
-              value: _enabled,
-              onChanged: !_ready || _saving
-                  ? null
-                  : (v) => setState(() => _enabled = v),
+              subtitle: const Text('顯示在直向資訊區'),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                helpButton(context, '啟用停車查詢', _helpParkingQuery),
+                Switch(value: _enabled,
+                  onChanged: !_ready || _saving ? null : (v) => setState(() => _enabled = v)),
+              ]),
+              onTap: !_ready || _saving ? null : () => setState(() => _enabled = !_enabled),
             ),
             DropdownButton<String>(
               isExpanded: true,
@@ -161,17 +192,17 @@ class _ParkingSettingsDialogState extends State<ParkingSettingsDialog> {
                       if (v != null) setState(() => _city = v);
                     },
             ),
-            SwitchListTile(
+            ListTile(
               contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.science_outlined),
               title: const Text('測試模式'),
-              subtitle: const Text('預設關閉；開啟後可選 10 km 與執行縣市端點測試'),
-              value: _testMode,
-              onChanged: !_ready || _saving
-                  ? null
-                  : (v) => setState(() {
-                      _testMode = v;
-                      if (!v && _radius == 10000) _radius = 1000;
-                    }),
+              subtitle: _testMode ? const Text('可選 10 km 與縣市端點測試') : null,
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                helpButton(context, '測試模式', _helpParkingTest),
+                Switch(value: _testMode,
+                  onChanged: !_ready || _saving ? null : _setTestMode),
+              ]),
+              onTap: !_ready || _saving ? null : () => _setTestMode(!_testMode),
             ),
             DropdownButtonFormField<int>(
               initialValue: _radius,
@@ -192,25 +223,7 @@ class _ParkingSettingsDialogState extends State<ParkingSettingsDialog> {
                       if (v != null) setState(() => _radius = v);
                     },
             ),
-            const Text(
-              '開啟 App／回到前景時自動檢查位置資料，距上次成功更新滿 7 天才重新下載。首次儲存金鑰後也會檢查，不必重開 App。',
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              '每次僅更新當次選定縣市。只有完整下載並儲存成功才計次；失敗或取消保留舊資料，下次開啟 App 可再試。更換縣市或金鑰不會重設更新紀錄。',
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              '空位仍須按「查詢周遭車位」，30 秒防連點。位置快取與 Token 會重用；靜態分頁、空位與 TDX 路況共用每分鐘 5 筆節流'
-              '（路況每分鐘最多 2 筆，停車查詢或下載進行中路況會暫停讓出額度）。',
-            ),
-            const SizedBox(height: 8),
-            const Text('路外另接新北市／新竹市／臺中市政府資料。新北「回報 N 位*」、臺中「燈號*」未附來源時間，請以現場為準。'),
             const SizedBox(height: 12),
-            if (_testMode)
-              const Text(
-                '縣市測試只抽查端點，不下載完整 TDX 清單、不修改七天快取。會消耗 API 額度；無總時間限制，依序測完所有已支援端點；認證或存取限制可能提前停止。',
-              ),
             if (_testMode)
               OutlinedButton(
                 onPressed: !_ready || _saving || _startup.busy
