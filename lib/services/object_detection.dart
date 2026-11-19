@@ -1,0 +1,418 @@
+// 吉米 HUD 車種辨識（2026-11-19，v2.0.9）
+//
+// 移植自 sunnypilot-carrot-wip 的網頁 viewer 相機物件辨識（selfdrive/carrot/web）：
+//   carrot：瀏覽器擷取 webrtc 影像 → MediaPipe EfficientDet-Lite0 → 框底中心投影到地面 → 追蹤 → 與雷達目標融合
+//   opview：MediaStreamTrack.captureFrame()（JPEG）→ Android 原生 LiteRT 跑同一個模型（ObjectDetector.kt）
+//           → 同樣用框底中心投影到地面 → 追蹤 → 與 radarState.leadOne / leadTwo 融合 → 吉米三線道模型畫面
+//
+// 和 carrot 不同的地方（刻意，已在文件 OBJECT_DETECTION_zh-TW.md 列出）：
+//   ・顯示門檻 0.35（carrot 0.5）：實測夜間路口的車輛分數只有 0.34–0.39，0.5 幾乎都看不到
+//   ・雷達點雲只送 40 m（+5 m 容錯）內、10 Hz、每點 [id, d, y, v]（carrot 拿完整 liveTracks）；
+//     comma 端 webrtcd 未更新時只和 leadOne / leadTwo 融合
+//   ・融合距離門檻放寬為 max(2.5, 0.25·距離) m、橫向 1.2 m：單一相機平地投影在 40 m 外誤差可達數公尺，
+//     carrot 的 min(2, 0.6+0.03x) 只配得到近距離；也沒有比對速度差（相機追蹤的速度太抖）
+//   ・追蹤用貪婪最近鄰（carrot 用匈牙利演算法）：目標數少（≤ 24），結果幾乎相同
+//   ・雷達點雲（opviewTracks，comma 端 10 Hz、45 m 內）：相機車輛目標配到雷達點就用雷達位置，
+//     門檻 |Δd| ≤ max(2, 0.12·d)、|Δy| ≤ 1.0（lane_model_view.dart buildLaneScene）
+
+import 'dart:async';
+import 'dart:io' show Platform;
+import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' show MediaStreamTrack;
+import 'package:opview/common/transformations.dart';
+import 'package:opview/selfdrive/ui/ui_state.dart';
+import 'package:opview/services/proximity_alert.dart' show radarToCamera;
+
+/// 車種（EfficientDet COCO 標籤裡車道上會遇到的六類；unknown = 雷達 / 模型目標，相機沒認出來）
+enum RoadClass { car, truck, bus, motorcycle, bicycle, person, unknown }
+
+RoadClass roadClassFromName(String? name) => switch (name) {
+  'car' => RoadClass.car,
+  'truck' => RoadClass.truck,
+  'bus' => RoadClass.bus,
+  'motorcycle' => RoadClass.motorcycle,
+  'bicycle' => RoadClass.bicycle,
+  'person' => RoadClass.person,
+  _ => RoadClass.unknown,
+};
+
+String roadClassLabel(RoadClass c) => switch (c) {
+  RoadClass.car => '小車',
+  RoadClass.truck => '貨車',
+  RoadClass.bus => '大客車',
+  RoadClass.motorcycle => '機車',
+  RoadClass.bicycle => '單車',
+  RoadClass.person => '行人',
+  RoadClass.unknown => '',
+};
+
+/// 會和雷達前車融合的類別（行人不融合：雷達前車一定是車）
+bool roadClassIsVehicle(RoadClass c) =>
+    c == RoadClass.car || c == RoadClass.truck || c == RoadClass.bus ||
+    c == RoadClass.motorcycle || c == RoadClass.bicycle;
+
+/// 一個辨識框（影像正規化座標 0–1）
+class Detection {
+  final RoadClass cls;
+  final double score, x0, y0, x1, y1;
+  const Detection(this.cls, this.score, this.x0, this.y0, this.x1, this.y1);
+}
+
+/// 追蹤中的相機目標。d = 前方距離（m，同 radarState.dRel：從雷達 / 車頭算）、y = 橫向（m，右正）
+class CameraObject {
+  final int id;
+  final RoadClass cls;
+  double d, y, score;
+  int hits;
+  DateTime lastSeen;
+  CameraObject(this.id, this.cls, this.d, this.y, this.score, this.lastSeen) : hits = 1;
+  /// 連續看到 2 次以上才顯示（carrot：confirmed）
+  bool get confirmed => hits >= 2;
+}
+
+// ───────────────────────── 地面投影 ─────────────────────────
+
+/// view_from_calib（道路相機）或 view_from_wide_calib（廣角）；同 augmented_road_view 的計算
+List<List<double>> detectionViewFromCalib(UIState s) {
+  if (s.rpyCalib.length != 3 || s.calStatus != 'calibrated') return viewFrameFromDeviceFrame;
+  final deviceFromCalib = rotFromEuler(s.rpyCalib);
+  if (s.streamType == 'wideRoad' && s.wideFromDeviceEuler.length == 3) {
+    return matmul3x3(viewFrameFromDeviceFrame, matmul3x3(rotFromEuler(s.wideFromDeviceEuler), deviceFromCalib));
+  }
+  return matmul3x3(viewFrameFromDeviceFrame, deviceFromCalib);
+}
+
+CameraConfig detectionCamera(UIState s) {
+  final dev = (s.deviceType.isNotEmpty && s.sensor.isNotEmpty)
+      ? deviceCameras[(s.deviceType, s.sensor)] ?? defaultDeviceCamera
+      : defaultDeviceCamera;
+  return s.streamType == 'wideRoad' ? dev.ecam : dev.fcam;
+}
+
+/// 影像正規化座標 (u, v) → 地面點（校正座標：x 前、y 右，m；以相機為原點）。
+/// 射線往上（地平線以上）回傳 null。廣角相機是魚眼，這裡和 openpilot UI 一樣當針孔近似。
+(double, double)? groundPoint(double u, double v,
+    {required CameraConfig cam, required List<List<double>> viewFromCalib, required double height}) {
+  final f = cam.focalLength;
+  final ray = [(u * cam.width - cam.width / 2) / f, (v * cam.height - cam.height / 2) / f, 1.0];
+  // calib = view_from_calib^T @ view（旋轉矩陣的反矩陣 = 轉置）
+  final m = viewFromCalib;
+  final cx = m[0][0] * ray[0] + m[1][0] * ray[1] + m[2][0] * ray[2];
+  final cy = m[0][1] * ray[0] + m[1][1] * ray[1] + m[2][1] * ray[2];
+  final cz = m[0][2] * ray[0] + m[1][2] * ray[1] + m[2][2] * ray[2]; // z 向下
+  if (cz <= 1e-4) return null;
+  final t = height / cz;
+  return (cx * t, cy * t);
+}
+
+/// carrot 的範圍：相機前方 1–75 m、橫向 ±20 m
+const detMinRange = 1.0, detMaxRange = 75.0, detMaxLateral = 20.0;
+
+// ───────────────────────── 追蹤 ─────────────────────────
+
+class ObjectTracker {
+  /// carrot：目標 1.2 秒沒再看到就移除
+  static const ttl = Duration(milliseconds: 1200);
+  final List<CameraObject> tracks = [];
+  int _nextId = 1;
+
+  /// [points]：(類別, 分數, 前方距離 d, 橫向 y)
+  void update(List<(RoadClass, double, double, double)> points, DateTime now) {
+    tracks.removeWhere((t) => now.difference(t.lastSeen) > ttl);
+    final used = <CameraObject>{};
+    // 分數高的先配
+    final sorted = [...points]..sort((a, b) => b.$2.compareTo(a.$2));
+    for (final (cls, score, d, y) in sorted) {
+      CameraObject? best;
+      var bestCost = double.infinity;
+      for (final t in tracks) {
+        if (used.contains(t) || t.cls != cls) continue; // carrot：類別要相同
+        final gx = math.max(3.0, 0.15 * d), gy = 1.5;
+        final dx = (t.d - d).abs(), dy = (t.y - y).abs();
+        if (dx > gx || dy > gy) continue;
+        final cost = dx / gx + dy / gy;
+        if (cost < bestCost) { bestCost = cost; best = t; }
+      }
+      if (best != null) {
+        used.add(best);
+        best.d = best.d * .5 + d * .5;
+        best.y = best.y * .5 + y * .5;
+        best.score = math.max(score, best.score * .8);
+        best.hits++;
+        best.lastSeen = now;
+      } else {
+        final t = CameraObject(_nextId++, cls, d, y, score, now);
+        tracks.add(t);
+        used.add(t);
+      }
+    }
+  }
+
+  List<CameraObject> alive(DateTime now) =>
+      tracks.where((t) => t.confirmed && now.difference(t.lastSeen) <= ttl).toList();
+
+  void clear() => tracks.clear();
+}
+
+// ───────────────────────── 服務 ─────────────────────────
+
+/// 擷取 → 辨識 → 投影 → 追蹤。只在「吉米 + 三線道模型 + 車種辨識」時執行（augmented_road_view 控制）。
+class ObjectDetectionService {
+  ObjectDetectionService._();
+  static final instance = ObjectDetectionService._();
+
+  static const _channel = MethodChannel('org.dragonpilot.opview/detector');
+  /// 顯示門檻（carrot 0.5；opview 0.35，見檔頭）
+  static const minScore = 0.35;
+
+  // ── 性能不足 → 切回道路畫面（v2.0.9）──
+  // 判定（任一成立）：
+  //   ・模型無法載入（原生端回傳 load 錯誤：記憶體不足、不支援的指令集等）
+  //   ・辨識逾時連續 2 次（每次 8 秒）
+  //   ・辨識太慢：第 2 張起最近 5 張的中位數 > 1200 ms（超過辨識間隔上限與追蹤 TTL 1.2 秒，框會落後實際位置）
+  //   ・3D 畫面太重：每 90 格的平均 build + raster > 50 ms（< 20 fps），連續 3 次（約 15 秒）
+  //   ・非 Android（無法執行模型）
+  // 成立時停止辨識、通知 augmented_road_view（關閉「車型 3D 辨識」、恢復相機畫面、提示原因）
+  static const slowInferMs = 1200;
+  static const slowFrameMs = 50.0;
+  /// 每次判定性能不足就 +1（augmented_road_view 監聽）
+  final fallback = ValueNotifier<int>(0);
+  /// 最近一次自動關閉的原因（設定頁顯示；重新開啟時清除）
+  String? fallbackReason;
+  bool _failed = false;
+  bool get failed => _failed;
+  final _recentTotals = <int>[];
+  int _detectTimeouts = 0;
+  bool _timingsOn = false;
+  int _frameCount = 0;
+  double _frameSum = 0;
+  int _slowWindows = 0;
+
+  final tracker = ObjectTracker();
+  UIState? _state;
+  MediaStreamTrack? Function()? _track;
+  bool _running = false;
+  /// 推論硬體：auto / gpu / cpu（顯示設定「車種辨識硬體」）
+  String accel = 'auto';
+  int _gen = 0;
+  Timer? _timer;
+  int _errors = 0;
+
+  /// 狀態（設定說明 / log 用）
+  /// 實際使用的硬體（GPU / CPU）、GPU 沒用上的原因、自動模式的比速結果
+  String backend = '';
+  String gpuNote = '';
+  String bench = '';
+  int lastInferMs = 0;
+  int lastTotalMs = 0;
+  int frames = 0;
+  String? lastError;
+  DateTime? lastResultAt;
+
+  bool get running => _running;
+  static bool get supported => !kIsWeb && Platform.isAndroid;
+
+  /// 目前要顯示的相機目標（已確認、未過期）
+  List<CameraObject> objects([DateTime? now]) => _running ? tracker.alive(now ?? DateTime.now()) : const [];
+
+  /// [want]：現在要不要辨識（設定開啟且有畫面）；[enabled]：設定「車型 3D 辨識」是否開啟
+  void ensure(bool want, {bool? enabled, UIState? state, MediaStreamTrack? Function()? track, String? accel}) {
+    if (accel != null) this.accel = accel; // 改了會在下一張由原生端重新載入
+    if (enabled == false) _failed = false; // 設定已關閉（含自動關閉之後）→ 下次開啟重新判定
+    if ((enabled ?? want) && !supported) {
+      _fail('此裝置不支援車型 3D 辨識（只支援 Android）');
+      return;
+    }
+    if (want && supported && !_failed) {
+      _state = state ?? _state;
+      _track = track ?? _track;
+      if (!_running) start();
+    } else if (_running) {
+      stop();
+    }
+  }
+
+  void start() {
+    if (_running) return;
+    _running = true;
+    _errors = 0;
+    fallbackReason = null;
+    _recentTotals.clear();
+    _detectTimeouts = 0;
+    final gen = ++_gen;
+    debugPrint('[opview] 車型 3D 辨識開始');
+    _schedule(gen, const Duration(milliseconds: 500));
+  }
+
+  void stop() {
+    if (!_running) return;
+    _running = false;
+    _gen++;
+    _timer?.cancel();
+    _timer = null;
+    tracker.clear();
+    debugPrint('[opview] 車型 3D 辨識停止（$frames 張，推論 ${lastInferMs}ms）');
+    _channel.invokeMethod('release').catchError((_) => null);
+  }
+
+  void _schedule(int gen, Duration delay) {
+    _timer?.cancel();
+    _timer = Timer(delay, () => _tick(gen));
+  }
+
+  /// carrot：間隔 = 3 × 推論時間，限制在 250–1200 ms
+  Duration get _interval => Duration(milliseconds: (lastTotalMs * 3).clamp(250, 1200).toInt());
+
+  Future<void> _tick(int gen) async {
+    if (gen != _gen || !_running) return;
+    final st = _state;
+    final track = _track?.call();
+    if (st == null || track == null || !st.isConnected) {
+      _schedule(gen, const Duration(seconds: 1));
+      return;
+    }
+    var detecting = false;
+    try {
+      final buf = await track.captureFrame().timeout(const Duration(seconds: 2));
+      if (gen != _gen) return;
+      detecting = true;
+      final res = await _channel.invokeMapMethod<String, dynamic>('detect', {
+        'jpeg': buf.asUint8List(),
+        'minScore': minScore,
+        'accel': accel,
+      }).timeout(const Duration(seconds: 8)); // 第一張含載入模型與 GPU / CPU 比速
+      if (gen != _gen || res == null) return;
+      lastInferMs = (res['inferMs'] as num?)?.toInt() ?? 0;
+      lastTotalMs = (res['totalMs'] as num?)?.toInt() ?? 0;
+      final newBackend = res['backend'] as String? ?? '';
+      if (newBackend != backend) {
+        debugPrint('[opview] 車型 3D 辨識硬體：$newBackend（設定 $accel）'
+            '${(res['bench'] as String?)?.isNotEmpty == true ? '，${res['bench']}' : ''}'
+            '${(res['gpuNote'] as String?)?.isNotEmpty == true ? '，${res['gpuNote']}' : ''}');
+      }
+      backend = newBackend;
+      gpuNote = res['gpuNote'] as String? ?? '';
+      bench = res['bench'] as String? ?? '';
+      final dets = <Detection>[
+        for (final o in (res['objects'] as List? ?? const []))
+          if (o is Map)
+            Detection(roadClassFromName(o['cls'] as String?), (o['score'] as num).toDouble(),
+                (o['x0'] as num).toDouble(), (o['y0'] as num).toDouble(),
+                (o['x1'] as num).toDouble(), (o['y1'] as num).toDouble()),
+      ];
+      final now = DateTime.now();
+      tracker.update(projectDetections(dets, st), now);
+      frames++;
+      lastResultAt = now;
+      _errors = 0;
+      _detectTimeouts = 0;
+      lastError = null;
+      // 太慢判定（第 1 張含載入模型與 GPU / CPU 比速，不算）
+      if (frames > 1) {
+        _recentTotals.add(lastTotalMs);
+        if (_recentTotals.length > 5) _recentTotals.removeAt(0);
+        if (_recentTotals.length >= 3) {
+          final sorted = [..._recentTotals]..sort();
+          final median = sorted[sorted.length ~/ 2];
+          if (median > slowInferMs) {
+            _fail('裝置性能不足（辨識每張約 $median 毫秒）');
+            return;
+          }
+        }
+      }
+      if (frames == 1 || frames % 300 == 0) {
+        debugPrint('[opview] 車型 3D 辨識：第 $frames 張，$backend 推論 ${lastInferMs}ms / 全部 ${lastTotalMs}ms，'
+            '${dets.length} 個框、追蹤 ${tracker.alive(now).length} 個，雷達點 '
+            '${st.radarPointsSeen ? '${st.freshRadarPoints.length} 個' : '無（comma 端 webrtcd 未更新）'}');
+      }
+      _schedule(gen, _interval);
+    } on PlatformException catch (e) {
+      if (gen != _gen) return;
+      if (e.code == 'load') {
+        _fail('裝置性能不足或不支援，模型無法載入');
+        return;
+      }
+      _onError(gen, e);
+    } on TimeoutException catch (e) {
+      if (gen != _gen) return;
+      if (detecting && ++_detectTimeouts >= 2) {
+        _fail('裝置性能不足（辨識逾時）');
+        return;
+      }
+      _onError(gen, e);
+    } catch (e) {
+      if (gen != _gen) return;
+      _onError(gen, e);
+    }
+  }
+
+  void _onError(int gen, Object e) {
+    _errors++;
+    lastError = e.toString();
+    if (_errors == 1 || _errors % 20 == 0) debugPrint('[opview] 車型 3D 辨識失敗（$_errors）：$e');
+    // 其他錯誤（擷取失敗等）一直重試沒有意義：連續 3 次以上改成每 10 秒試一次
+    _schedule(gen, _errors >= 3 ? const Duration(seconds: 10) : const Duration(seconds: 1));
+  }
+
+  /// 判定性能不足：停止辨識、記錄原因、通知畫面（microtask：避免在 build 中改設定）
+  void _fail(String reason) {
+    if (_failed) return;
+    _failed = true;
+    fallbackReason = reason;
+    debugPrint('[opview] 車型 3D 辨識自動關閉：$reason');
+    stop();
+    monitor3d(false);
+    Future.microtask(() => fallback.value++);
+  }
+
+  /// 3D 畫面是否顯示中：顯示時監看每格 build + raster 時間
+  void monitor3d(bool on) {
+    if (on == _timingsOn) return;
+    _timingsOn = on;
+    _frameCount = 0;
+    _frameSum = 0;
+    _slowWindows = 0;
+    if (on) {
+      SchedulerBinding.instance.addTimingsCallback(_onTimings);
+    } else {
+      SchedulerBinding.instance.removeTimingsCallback(_onTimings);
+    }
+  }
+
+  void _onTimings(List<FrameTiming> timings) {
+    for (final t in timings) {
+      _frameSum += (t.buildDuration + t.rasterDuration).inMicroseconds / 1000;
+      _frameCount++;
+    }
+    if (_frameCount < 90) return;
+    final avg = _frameSum / _frameCount;
+    _frameCount = 0;
+    _frameSum = 0;
+    if (avg > slowFrameMs) {
+      if (++_slowWindows >= 3) _fail('裝置性能不足（3D 畫面每格約 ${avg.round()} 毫秒）');
+    } else {
+      _slowWindows = 0;
+    }
+  }
+}
+
+/// 辨識框 → 地面點（框底中心；carrot groundPoint），轉成 (類別, 分數, d, y)
+List<(RoadClass, double, double, double)> projectDetections(List<Detection> dets, UIState s) {
+  final cam = detectionCamera(s);
+  final view = detectionViewFromCalib(s);
+  final h = s.calibHeight.isNotEmpty && s.calibHeight.first > 0.5 ? s.calibHeight.first : heightInit;
+  final out = <(RoadClass, double, double, double)>[];
+  for (final d in dets) {
+    if (d.cls == RoadClass.unknown) continue;
+    final g = groundPoint((d.x0 + d.x1) / 2, d.y1, cam: cam, viewFromCalib: view, height: h);
+    if (g == null) continue;
+    final (x, y) = g;
+    if (x < detMinRange || x > detMaxRange || y.abs() > detMaxLateral) continue;
+    // 框底是車尾的地面接觸點；d 換成 radarState.dRel 的基準（雷達在相機前 1.52 m）
+    out.add((d.cls, d.score, x - radarToCamera, y));
+  }
+  return out;
+}

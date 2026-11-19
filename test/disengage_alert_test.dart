@@ -34,7 +34,7 @@ void main() {
     s.applySelfdriveState(_sd(false));
     await Future<void>.delayed(Duration.zero);
     expect(events, hasLength(1));
-    expect(s.eventBanner, (text: '巡航解除', collision: false, warn: false, disengage: true));
+    expect(s.eventBanner, (text: '巡航解除', collision: false, warn: false, disengage: true, hold: false));
     // 之後持續 disabled 不再觸發
     advance(const Duration(milliseconds: 50));
     s.applySelfdriveState(_sd(false));

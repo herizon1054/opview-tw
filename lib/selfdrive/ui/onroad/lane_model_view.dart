@@ -1,0 +1,580 @@
+// 吉米 HUD 三線道模型畫面（2026-11-19，v2.0.9）
+//
+// 性能模式「車型 3D 辨識」開啟時取代所有道路畫面的相機影像：一般畫面（直向 / 橫向）與橫向 HUD 三種樣式的中央。
+//   ・虛擬追車視角：攝影機在本車後方 24 m、高 7 m、俯角 0.27 rad；18 m 以外的距離壓縮 0.6 倍，
+//     讓 60–80 m 的目標不會小到看不見（車道線與目標用同一個壓縮，位置關係不變）
+//   ・三條車道：本車道中心沿 modelV2 路徑（position）彎曲；車道寬取左右車道線（laneLines[1]、[2]）
+//     在 10 m 處的間距（兩條機率都 ≥ 0.4 才用，限制 2.8–4.2 m，否則 3.6 m），慢慢平滑
+//   ・車道線：外側實線、內側虛線（4 m 線 6 m 空白），依本車車速捲動
+//   ・目標：radarState.leadOne（一律）/ leadTwo、leadsV3（信心度 ≥ 0.4），加上相機車種辨識的目標；
+//     雷達 / 模型目標若和相機目標位置相符（融合），用相機辨識的車種畫；沒配到的雷達目標畫成「未分類」
+//     （carrot：雷達目標沒有相機配對就不分類）
+//   ・雷達點雲（v2.0.9，comma 端 webrtcd 附在 radarState 的 opviewTracks，40 m 內）：相機車輛目標配到雷達點時
+//     改用雷達的距離 / 橫向；只有雷達看到的「移動中」目標畫成未分類（靜止點多半是護欄，不畫）
+//   ・車種模型：小車、貨車、大客車、機車、單車、行人（低多邊形方塊，畫家演算法由遠到近）
+//   ・方向燈：目標車道畫箭頭；盲點：相鄰車道本車旁邊染紅
+
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+import 'package:flutter/material.dart';
+import 'package:opview/selfdrive/ui/ui_state.dart';
+import 'package:opview/selfdrive/ui/ui_palette.dart';
+import 'package:opview/services/object_detection.dart';
+import 'package:opview/services/proximity_alert.dart' show radarToCamera;
+import 'cluster_hud.dart' show clusterTargets, ClusterTargetKind;
+import 'model_renderer.dart' show leadBoxRed, leadBoxRedDistance;
+
+// ───────────────────────── 場景（融合） ─────────────────────────
+
+/// radar = 只有雷達點雲看到（opviewTracks），相機沒認出來
+enum SceneKind { lead1, lead2, vision, camera, radar }
+
+class SceneObject {
+  final RoadClass cls;
+  final SceneKind kind;
+  /// 前方距離（m，同 radarState.dRel）、橫向（m，右正）
+  final double d, y;
+  final bool radar;
+  /// 前車在煞車（radarState aLeadK < -1.5 m/s²）→ 尾燈亮
+  final bool braking;
+  /// 相機辨識有配到（車種來自相機）
+  final bool classified;
+  const SceneObject({required this.cls, required this.kind, required this.d, required this.y,
+    this.radar = false, this.braking = false, this.classified = false});
+}
+
+/// 雷達 / 模型目標與相機目標的配對門檻（opview 放寬，見 object_detection.dart 檔頭）
+bool sceneMatch(double d1, double y1, double d2, double y2) =>
+    (d1 - d2).abs() <= math.max(2.5, .25 * d1) && (y1 - y2).abs() <= 1.2;
+
+/// 相機目標對雷達點（opviewTracks）的配對門檻：|Δd| ≤ max(2, 0.12·d)、|Δy| ≤ 1.0。
+/// carrot 是 min(2, 0.6+0.03x) / 0.65 m，但 opview 單相機平地投影 30 m 誤差可達 2–4 m，用 carrot 的門檻幾乎配不到
+bool radarPointMatch(double camD, double camY, RadarPoint p) =>
+    (camD - p.d).abs() <= math.max(2.0, .12 * camD) && (camY - p.y).abs() <= 1.0;
+
+/// 雷達點雲只用 40 m 內（comma 端送 45 m，多 5 m 給配對容錯）
+const radarPointRange = 40.0;
+
+/// 單獨畫雷達點（沒有相機 / 模型目標）的條件：40 m 內、橫向 ±6 m（左右各一車道）、絕對速度 > 1.5 m/s。
+/// 靜止的雷達點多半是護欄、號誌桿，不畫（靜止的車由相機辨識補上）
+bool radarOnlyVisible(RadarPoint p, double vEgo) =>
+    p.d <= radarPointRange && p.y.abs() <= 6 && (p.v + vEgo).abs() > 1.5;
+
+class _CamView {
+  final CameraObject obj;
+  final double d, y;
+  final bool radar;
+  const _CamView(this.obj, this.d, this.y, this.radar);
+}
+
+List<SceneObject> buildLaneScene(UIState s, List<CameraObject> camera, {DateTime? now}) {
+  final out = <SceneObject>[];
+  double? aLead(Map<String, dynamic>? lead) {
+    final v = lead?['aLeadK'];
+    return v is num && v.isFinite ? v.toDouble() : null;
+  }
+
+  // 1) 相機車輛目標對雷達點：配到就改用雷達量到的位置（40 m 內準確）；分數高的先配，一對一
+  final points = s.freshRadarPoints;
+  final usedPoints = <RadarPoint>{};
+  final views = <_CamView>[];
+  for (final c in [...camera]..sort((a, b) => b.score.compareTo(a.score))) {
+    RadarPoint? best;
+    if (roadClassIsVehicle(c.cls) && c.d <= radarPointRange + 5) {
+      var bestCost = double.infinity;
+      for (final p in points) {
+        if (usedPoints.contains(p) || !radarPointMatch(c.d, c.y, p)) continue;
+        final cost = (c.d - p.d).abs() / math.max(2.0, .12 * c.d) + (c.y - p.y).abs();
+        if (cost < bestCost) { bestCost = cost; best = p; }
+      }
+    }
+    if (best != null) usedPoints.add(best);
+    views.add(best != null ? _CamView(c, best.d, best.y, true) : _CamView(c, c.d, c.y, false));
+  }
+
+  // 2) 雷達前車 / 模型目標套用相機車種
+  final used = <_CamView>{};
+  for (final t in clusterTargets(s, now: now)) {
+    _CamView? best;
+    var bestCost = double.infinity;
+    for (final c in views) {
+      if (used.contains(c) || !roadClassIsVehicle(c.obj.cls)) continue;
+      if (!sceneMatch(t.d, t.y, c.d, c.y)) continue;
+      final cost = (t.d - c.d).abs() / math.max(2.5, .25 * t.d) + (t.y - c.y).abs() / 1.2;
+      if (cost < bestCost) { bestCost = cost; best = c; }
+    }
+    if (best != null) used.add(best);
+    final a = switch (t.kind) {
+      ClusterTargetKind.lead1 => aLead(s.leadOne),
+      ClusterTargetKind.lead2 => aLead(s.leadTwo),
+      ClusterTargetKind.vision => null,
+    };
+    out.add(SceneObject(
+      cls: best?.obj.cls ?? RoadClass.unknown,
+      kind: switch (t.kind) {
+        ClusterTargetKind.lead1 => SceneKind.lead1,
+        ClusterTargetKind.lead2 => SceneKind.lead2,
+        ClusterTargetKind.vision => SceneKind.vision,
+      },
+      d: t.d, y: t.y, radar: t.radar, braking: a != null && a < -1.5, classified: best != null));
+  }
+
+  // 3) 其他相機目標（配到雷達點的用雷達位置）
+  for (final c in views) {
+    if (used.contains(c)) continue;
+    // 行人一律單獨畫；車輛若和已畫的雷達 / 模型目標同一位置（被別的相機目標配走了）就不重複畫
+    if (!roadClassIsVehicle(c.obj.cls) || !out.any((o) => sceneMatch(o.d, o.y, c.d, c.y))) {
+      out.add(SceneObject(cls: c.obj.cls, kind: SceneKind.camera, d: c.d, y: c.y, radar: c.radar, classified: true));
+    }
+  }
+
+  // 4) 只有雷達看到的移動目標：未分類（carrot：雷達目標沒有相機配對就不分類）
+  for (final p in points) {
+    if (usedPoints.contains(p) || !radarOnlyVisible(p, s.vEgo)) continue;
+    if (out.any((o) => (o.d - p.d).abs() < 4 && (o.y - p.y).abs() < 1.5)) continue; // 已是前車 / 已畫
+    out.add(SceneObject(cls: RoadClass.unknown, kind: SceneKind.radar, d: p.d, y: p.y, radar: true));
+  }
+  out.sort((a, b) => b.d.compareTo(a.d)); // 由遠到近
+  return out;
+}
+
+// ───────────────────────── 元件 ─────────────────────────
+
+/// 三線道模型畫面（每次 UIState 更新重建；車道虛線依車速捲動）
+class LaneModelView extends StatefulWidget {
+  final UIState state;
+  final bool stale;
+  final bool metric;
+  final List<CameraObject> Function() cameraObjects;
+  const LaneModelView({super.key, required this.state, required this.stale, required this.metric,
+    required this.cameraObjects});
+  @override
+  State<LaneModelView> createState() => _LaneModelViewState();
+}
+
+class _LaneModelViewState extends State<LaneModelView> {
+  double _odo = 0;
+  DateTime? _last;
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    if (_last != null && !widget.stale) {
+      final dt = now.difference(_last!).inMicroseconds / 1e6;
+      if (dt > 0 && dt < .5) _odo = (_odo + widget.state.vEgo * dt) % 1000;
+    }
+    _last = now;
+    final scene = widget.stale ? const <SceneObject>[] : buildLaneScene(widget.state, widget.cameraObjects(), now: now);
+    return RepaintBoundary(child: CustomPaint(painter: LaneModelPainter(
+      state: widget.state, scene: scene, odo: _odo, stale: widget.stale, metric: widget.metric,
+      blinkOn: now.millisecondsSinceEpoch % 800 < 450)));
+  }
+}
+
+// ───────────────────────── 投影 ─────────────────────────
+
+/// 18 m 以外距離壓縮 0.6 倍（只影響畫面位置）
+double laneCompress(double d) => d <= 18 ? d : 18 + (d - 18) * .6;
+
+class LaneCamera {
+  /// 橫向 / 一般比例：本車車頭後 24 m、高 7 m、俯角 0.27 rad；地平線 17%、本車車尾 90%
+  static const landscape = (back: 24.0, height: 7.0, pitch: .27, horizon: .17, ego: .90);
+  /// 直向（高 > 寬 × 1.2，v2.0.9）：畫面窄、焦距受寬度限制 → 攝影機拉近、拉高、俯角加大，
+  /// 讓本車落在約 88% 高（橫向參數在直向時本車只到約 60% 高，下半部都是近處路面）
+  static const portrait = (back: 18.0, height: 8.0, pitch: .36, horizon: .18, ego: .88);
+
+  final double camBack, camHeight, pitch;
+  final double f, cx, cy;
+  LaneCamera._(this.camBack, this.camHeight, this.pitch, this.f, this.cx, this.cy);
+
+  /// 畫面最近的路面（攝影機前 4 m）
+  double get near => -(camBack - 4);
+
+  factory LaneCamera(Size size) {
+    final p = size.height > size.width * 1.2 ? portrait : landscape;
+    final sp = math.sin(p.pitch), cp = math.cos(p.pitch);
+    // 本車車尾（d = -4.4 m，地面）在畫面上的相對位置
+    final rx = p.back - 4.4, rz = -p.height;
+    final depth = rx * cp - rz * sp, up = rx * sp + rz * cp;
+    final span = -up / depth + math.tan(p.pitch);
+    var f = (p.ego - p.horizon) * size.height / span;
+    f = math.min(f, size.width * 2.4); // 很窄的畫面避免車道太寬
+    final horizon = p.horizon * size.height;
+    return LaneCamera._(p.back, p.height, p.pitch, f, size.width / 2, horizon + f * math.tan(p.pitch));
+  }
+
+  /// (d 前方, y 右, z 上) → 畫面座標；在攝影機後面回傳 null
+  Offset? project(double d, double y, double z) {
+    final sp = math.sin(pitch), cp = math.cos(pitch);
+    final rx = laneCompress(d) + camBack, rz = z - camHeight;
+    final depth = rx * cp - rz * sp;
+    if (depth < .5) return null;
+    final up = rx * sp + rz * cp;
+    return Offset(cx + f * y / depth, cy - f * up / depth);
+  }
+
+  double get horizonY => cy - f * math.tan(pitch);
+}
+
+double _interp(double x, List<double> xs, List<double> ys) {
+  final n = math.min(xs.length, ys.length);
+  if (n == 0) return 0;
+  if (x <= xs[0]) return ys[0];
+  for (var i = 1; i < n; i++) {
+    if (x <= xs[i]) {
+      final t = (x - xs[i - 1]) / math.max(1e-6, xs[i] - xs[i - 1]);
+      return ys[i - 1] + (ys[i] - ys[i - 1]) * t;
+    }
+  }
+  return ys[n - 1];
+}
+
+double _smoothLaneWidth = 3.6;
+
+/// 車道寬（m）：左右車道線 10 m 處的間距，限制 2.8–4.2，平滑
+double laneWidthFrom(UIState s) {
+  var target = 3.6;
+  if (s.laneLineProbs.length >= 3 && s.laneLineProbs[1] >= .4 && s.laneLineProbs[2] >= .4 &&
+      s.laneLineX[1].isNotEmpty && s.laneLineX[2].isNotEmpty) {
+    final w = _interp(10, s.laneLineX[2], s.laneLineY[2]) - _interp(10, s.laneLineX[1], s.laneLineY[1]);
+    if (w.isFinite && w > 2 && w < 6) target = w.clamp(2.8, 4.2).toDouble();
+  }
+  _smoothLaneWidth += (target - _smoothLaneWidth) * .15;
+  return _smoothLaneWidth;
+}
+
+// ───────────────────────── 畫面 ─────────────────────────
+
+class _Label {
+  final String text;
+  final Offset at;
+  final Color color;
+  final bool lead;
+  final int priority;
+  const _Label(this.text, this.at, this.color, this.lead, this.priority);
+}
+
+class LaneModelPainter extends CustomPainter {
+  final UIState state;
+  final List<SceneObject> scene;
+  final double odo;
+  final bool stale, metric, blinkOn;
+  LaneModelPainter({required this.state, required this.scene, required this.odo, required this.stale,
+    required this.metric, required this.blinkOn});
+
+  static const _far = 90.0;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.clipRect(Offset.zero & size);
+    final cam = LaneCamera(size);
+    final accent = UiPalette.current.accent;
+    final engaged = state.status == UIStatus.engaged;
+    final laneW = laneWidthFrom(state);
+
+    // 本車道中心：模型路徑（相機座標 x = d + 1.52）；太遠沒有資料就沿用最後一點
+    final hasPath = state.pathX.length > 2 && state.pathY.length > 2 && !stale;
+    double center(double d) => hasPath ? _interp(math.max(0, d + radarToCamera), state.pathX, state.pathY) : 0;
+
+    _sky(canvas, size, cam, accent);
+
+    // 取樣點（近密遠疏）
+    final near = cam.near;
+    final ds = <double>[for (var i = 0; i <= 44; i++) near + math.pow(i / 44, 1.5).toDouble() * (_far - near)];
+    List<Offset> edge(double off) => [
+      for (final d in ds) cam.project(d, center(d) + off, 0) ?? Offset.zero];
+
+    // 路面
+    final half = laneW * 1.5;
+    final left = edge(-half - .8), right = edge(half + .8);
+    final road = Path()..addPolygon([...left, ...right.reversed], true);
+    canvas.drawPath(road, Paint()..shader = ui.Gradient.linear(
+      Offset(0, cam.horizonY), Offset(0, size.height),
+      [const Color(0xFF141B26), const Color(0xFF26303E)]));
+
+    // 本車道（啟用時主色，未啟用灰色）
+    final egoL = edge(-laneW / 2), egoR = edge(laneW / 2);
+    final egoColor = stale ? const Color(0xFF3A4350) : engaged ? accent : const Color(0xFF8A96A8);
+    final lanePath = Path()..addPolygon([...egoL, ...egoR.reversed], true);
+    canvas.drawPath(lanePath, Paint()..shader = ui.Gradient.linear(
+      Offset(0, size.height), Offset(0, cam.horizonY),
+      [egoColor.withAlpha(0x66), egoColor.withAlpha(0x18), egoColor.withAlpha(0)], [0, .55, 1]));
+
+    // 盲點（相鄰車道本車旁）
+    if (!stale && state.leftBlindspot) _laneTint(canvas, cam, center, -laneW, laneW, const Color(0x70FF3B30));
+    if (!stale && state.rightBlindspot) _laneTint(canvas, cam, center, laneW, laneW, const Color(0x70FF3B30));
+
+    // 車道線：外側實線、內側虛線（捲動）
+    _solidLine(canvas, cam, center, -half);
+    _solidLine(canvas, cam, center, half);
+    _dashedLine(canvas, cam, center, -laneW / 2);
+    _dashedLine(canvas, cam, center, laneW / 2);
+
+    // 方向燈：目標車道箭頭
+    if (!stale && blinkOn) {
+      if (state.leftBlinker) _chevrons(canvas, cam, center, -laneW);
+      if (state.rightBlinker) _chevrons(canvas, cam, center, laneW);
+    }
+
+    // 目標（由遠到近），再畫本車，最後畫標籤（前車 L1 優先，其他重疊時往上移一格，仍重疊就不畫）
+    final labels = <_Label>[];
+    for (final o in scene) {
+      if (o.d > _far || o.d < -2) continue;
+      final l = _object(canvas, cam, size, o, accent);
+      if (l != null) labels.add(l);
+    }
+    _model(canvas, cam, RoadClass.car, -4.4, 0, _egoColor(accent, engaged), ego: true);
+    _labels(canvas, size, labels);
+
+    if (stale) {
+      canvas.drawRect(Offset.zero & size, Paint()..color = const Color(0x66000000));
+    }
+  }
+
+  Color _egoColor(Color accent, bool engaged) =>
+      stale ? const Color(0xFF59626E) : engaged ? accent : const Color(0xFFB8C4D4);
+
+  void _sky(Canvas c, Size size, LaneCamera cam, Color accent) {
+    final hy = cam.horizonY;
+    c.drawRect(Offset.zero & size, Paint()..shader = ui.Gradient.linear(Offset.zero, Offset(0, size.height),
+      [const Color(0xFF070B12), const Color(0xFF0E1622), const Color(0xFF0A0F17)],
+      [0, (hy / size.height).clamp(0.0, 1.0), 1]));
+    // 地平線光暈
+    c.drawRect(Rect.fromLTRB(0, hy - size.height * .06, size.width, hy + size.height * .02),
+      Paint()..shader = ui.Gradient.linear(Offset(0, hy - size.height * .06), Offset(0, hy + size.height * .02),
+        [accent.withAlpha(0), accent.withAlpha(0x26), accent.withAlpha(0)], [0, .75, 1]));
+  }
+
+  double _fade(double d) => (1 - (d - 55) / (_far - 55)).clamp(0.0, 1.0);
+
+  void _strip(Canvas c, LaneCamera cam, double Function(double) center, double off, double d0, double d1,
+      double width, Color color) {
+    final pts = <Offset>[], back = <Offset>[];
+    const steps = 4;
+    for (var i = 0; i <= steps; i++) {
+      final d = d0 + (d1 - d0) * i / steps;
+      final a = cam.project(d, center(d) + off - width / 2, 0), b = cam.project(d, center(d) + off + width / 2, 0);
+      if (a == null || b == null) return;
+      pts.add(a);
+      back.add(b);
+    }
+    final alpha = _fade((d0 + d1) / 2);
+    if (alpha <= 0) return;
+    c.drawPath(Path()..addPolygon([...pts, ...back.reversed], true),
+      Paint()..color = color.withAlpha((color.a * 255 * alpha).round().clamp(0, 255)));
+  }
+
+  void _solidLine(Canvas c, LaneCamera cam, double Function(double) center, double off) {
+    for (var d = cam.near; d < _far; d += 6) {
+      _strip(c, cam, center, off, d, d + 6.2, .16, const Color(0xE6E9EEF5));
+    }
+  }
+
+  void _dashedLine(Canvas c, LaneCamera cam, double Function(double) center, double off) {
+    final phase = odo % 10;
+    for (var s = cam.near - 10 - phase; s < _far; s += 10) {
+      final d0 = math.max(cam.near, s), d1 = s + 4;
+      if (d1 <= d0) continue;
+      _strip(c, cam, center, off, d0, d1, .15, const Color(0xCCE9EEF5));
+    }
+  }
+
+  void _laneTint(Canvas c, LaneCamera cam, double Function(double) center, double off, double laneW, Color color) {
+    final l = <Offset>[], r = <Offset>[];
+    for (var d = -8.0; d <= 4; d += 2) {
+      final a = cam.project(d, center(d) + off - laneW / 2, 0), b = cam.project(d, center(d) + off + laneW / 2, 0);
+      if (a == null || b == null) return;
+      l.add(a);
+      r.add(b);
+    }
+    c.drawPath(Path()..addPolygon([...l, ...r.reversed], true), Paint()..color = color);
+  }
+
+  /// 方向燈：目標車道上三個往前的 V 形箭頭
+  void _chevrons(Canvas c, LaneCamera cam, double Function(double) center, double off) {
+    const amber = Color(0xFFFFB547);
+    for (final d in [4.0, 10.0, 16.0]) {
+      final y = center(d) + off;
+      final pts = [cam.project(d, y - .9, 0), cam.project(d + 1.4, y, 0), cam.project(d, y + .9, 0),
+        cam.project(d + .6, y + .9, 0), cam.project(d + 2.0, y, 0), cam.project(d + .6, y - .9, 0)];
+      if (pts.any((e) => e == null)) continue;
+      c.drawPath(Path()..addPolygon(pts.cast<Offset>(), true), Paint()..color = amber.withAlpha(0xD0));
+    }
+  }
+
+  // ── 目標 ──
+
+  static Color classColor(RoadClass c) => switch (c) {
+    RoadClass.car => const Color(0xFFE4E9F0),
+    RoadClass.truck => const Color(0xFFFFB547),
+    RoadClass.bus => const Color(0xFFFFD84D),
+    RoadClass.motorcycle => const Color(0xFF5FD3FF),
+    RoadClass.bicycle => const Color(0xFF6BE38A),
+    RoadClass.person => const Color(0xFFFF7AC8),
+    RoadClass.unknown => const Color(0xFF8C9BB0),
+  };
+
+  _Label? _object(Canvas c, LaneCamera cam, Size size, SceneObject o, Color accent) {
+    final lead = o.kind == SceneKind.lead1;
+    final mark = lead ? (o.d < leadBoxRedDistance ? leadBoxRed : accent) : null;
+    // 前車：車尾地面上的鎖定條
+    if (mark != null) {
+      final pts = [cam.project(o.d - .9, o.y - 1.2, 0), cam.project(o.d - .9, o.y + 1.2, 0),
+        cam.project(o.d - .3, o.y + 1.2, 0), cam.project(o.d - .3, o.y - 1.2, 0)];
+      if (pts.every((p) => p != null)) {
+        c.drawPath(Path()..addPolygon(pts.cast<Offset>(), true), Paint()..color = mark.withAlpha(0xE0));
+      }
+    }
+    final top = _model(c, cam, o.cls, o.d, o.y, classColor(o.cls), braking: o.braking,
+      dim: o.kind == SceneKind.vision && !o.classified);
+    if (top == null) return null;
+    // 標籤：距離（+ 相機辨識的車種）
+    final dist = metric ? '${o.d.round()} m' : '${(o.d * 3.28084).round()} ft';
+    final cls = o.classified ? roadClassLabel(o.cls) : '';
+    final color = mark ?? (o.kind == SceneKind.lead2 ? const Color(0xFFFFB547) : const Color(0xFFE6ECF4));
+    return _Label(cls.isEmpty ? dist : '$cls $dist', top, color, lead,
+      lead ? 0 : o.kind == SceneKind.lead2 ? 1 : 2);
+  }
+
+  void _labels(Canvas c, Size size, List<_Label> labels) {
+    labels.sort((a, b) => a.priority.compareTo(b.priority));
+    final base = (size.height * .045).clamp(9.0, 22.0).toDouble();
+    final placed = <Rect>[];
+    for (final l in labels) {
+      final fs = l.lead ? base : base * .82;
+      final tp = TextPainter(text: TextSpan(text: l.text, style: TextStyle(fontSize: fs, color: l.color,
+        fontWeight: l.lead ? FontWeight.w800 : FontWeight.w600, height: 1.2,
+        shadows: const [Shadow(color: Color(0xCC000000), blurRadius: 4)])), textDirection: TextDirection.ltr)..layout();
+      var box = Rect.fromLTWH(l.at.dx - tp.width / 2 - fs * .35, l.at.dy - tp.height - fs * .3 - fs * .18,
+        tp.width + fs * .7, tp.height + fs * .36);
+      if (placed.any((r) => r.overlaps(box))) {
+        box = box.shift(Offset(0, -(box.height + 2)));
+        if (!l.lead && placed.any((r) => r.overlaps(box))) continue;
+      }
+      placed.add(box);
+      if (l.lead) {
+        c.drawRRect(RRect.fromRectAndRadius(box, Radius.circular(fs * .4)), Paint()..color = const Color(0xB0101722));
+      }
+      tp.paint(c, Offset(box.left + fs * .35, box.top + fs * .18));
+    }
+  }
+
+  /// 畫一個車種模型，回傳頂部中心的畫面座標（放標籤）
+  Offset? _model(Canvas c, LaneCamera cam, RoadClass cls, double d, double y, Color color,
+      {bool braking = false, bool dim = false, bool ego = false}) {
+    final base = dim ? color.withAlpha(0xB0) : color;
+    final shadow = Paint()..color = const Color(0x80000000);
+    const dark = Color(0xFF0B0F14);
+    const glass = Color(0xFF1B2532);
+    final tail = braking ? const Color(0xFFFF3030) : const Color(0xFF9C1A1A);
+    double topZ;
+    void footprint(double len, double hw) {
+      final p = [cam.project(d - .2, y - hw - .2, 0), cam.project(d - .2, y + hw + .2, 0),
+        cam.project(d + len + .2, y + hw + .2, 0), cam.project(d + len + .2, y - hw - .2, 0)];
+      if (p.every((e) => e != null)) c.drawPath(Path()..addPolygon(p.cast<Offset>(), true), shadow);
+    }
+    switch (cls) {
+      case RoadClass.truck:
+        footprint(6, 1.1);
+        _box(c, cam, d + 4.3, d + 6.0, y, 1.05, .4, 2.1, base.withAlpha(0xFF), rear: glass);
+        _box(c, cam, d + .3, d + 5.7, y, 1.0, 0, .45, dark);
+        _box(c, cam, d, d + 4.2, y, 1.1, .5, 2.45, base);
+        _tailLights(c, cam, d, y, 1.1, .6, .82, tail, braking);
+        topZ = 2.45;
+      case RoadClass.bus:
+        footprint(8, 1.1);
+        _box(c, cam, d + .4, d + 7.6, y, 1.0, 0, .32, dark);
+        _box(c, cam, d, d + 8, y, 1.1, .3, 2.75, base, sideBand: (1.55, 2.35), rearBand: (1.5, 2.4));
+        _tailLights(c, cam, d, y, 1.1, .55, .85, tail, braking);
+        topZ = 2.75;
+      case RoadClass.motorcycle:
+        footprint(1.9, .35);
+        _box(c, cam, d, d + 1.9, y, .2, .2, .85, const Color(0xFF2A3340));
+        _box(c, cam, d + .65, d + 1.25, y, .25, .85, 1.5, base);
+        _box(c, cam, d + .8, d + 1.12, y, .15, 1.5, 1.78, base);
+        _tailLights(c, cam, d, y, .12, .6, .74, tail, braking, single: true);
+        topZ = 1.78;
+      case RoadClass.bicycle:
+        footprint(1.7, .3);
+        _box(c, cam, d, d + 1.7, y, .06, .3, .9, const Color(0xFF3A4452));
+        _box(c, cam, d + .55, d + 1.05, y, .2, .9, 1.55, base);
+        _box(c, cam, d + .68, d + .92, y, .12, 1.55, 1.8, base);
+        topZ = 1.8;
+      case RoadClass.person:
+        footprint(.35, .25);
+        _box(c, cam, d, d + .3, y, .17, 0, .85, const Color(0xFF39404C));
+        _box(c, cam, d - .02, d + .32, y, .23, .85, 1.45, base);
+        _box(c, cam, d + .05, d + .27, y, .11, 1.47, 1.72, base);
+        topZ = 1.72;
+      case RoadClass.car:
+      case RoadClass.unknown:
+        footprint(4.4, .9);
+        _box(c, cam, d + .3, d + 4.1, y, .82, 0, .3, dark);
+        _box(c, cam, d, d + 4.4, y, .9, .28, .9, base);
+        _box(c, cam, d + 1.0, d + 3.2, y, .74, .9, 1.42, base, rear: glass, side: glass);
+        _tailLights(c, cam, d, y, .9, .62, .8, ego ? const Color(0xFFB02020) : tail, braking);
+        topZ = 1.42;
+    }
+    return cam.project(d + (cls == RoadClass.person ? .15 : .5), y, topZ + .25);
+  }
+
+  /// 長方體：d0（車尾，靠近攝影機）→ d1，橫向 y ± hw，高度 z0 → z1。看得到的面：車尾、頂、靠攝影機那側
+  void _box(Canvas c, LaneCamera cam, double d0, double d1, double y, double hw, double z0, double z1, Color color,
+      {Color? rear, Color? side, (double, double)? sideBand, (double, double)? rearBand}) {
+    Offset? p(double d, double yy, double z) => cam.project(d, yy, z);
+    void face(List<Offset?> pts, Color col) {
+      if (pts.any((e) => e == null)) return;
+      final path = Path()..addPolygon(pts.cast<Offset>(), true);
+      c.drawPath(path, Paint()..color = col);
+      c.drawPath(path, Paint()..color = const Color(0x40000000)..style = PaintingStyle.stroke..strokeWidth = .8);
+    }
+    final y0 = y - hw, y1 = y + hw;
+    // 側面（目標在右邊看得到左側面，反之亦然）
+    if (y0 > 0) {
+      face([p(d0, y0, z0), p(d1, y0, z0), p(d1, y0, z1), p(d0, y0, z1)], _shade(side ?? color, .62));
+      if (sideBand != null) {
+        face([p(d0 + .4, y0, sideBand.$1), p(d1 - .4, y0, sideBand.$1), p(d1 - .4, y0, sideBand.$2),
+          p(d0 + .4, y0, sideBand.$2)], const Color(0xFF1B2532));
+      }
+    } else if (y1 < 0) {
+      face([p(d0, y1, z0), p(d1, y1, z0), p(d1, y1, z1), p(d0, y1, z1)], _shade(side ?? color, .62));
+      if (sideBand != null) {
+        face([p(d0 + .4, y1, sideBand.$1), p(d1 - .4, y1, sideBand.$1), p(d1 - .4, y1, sideBand.$2),
+          p(d0 + .4, y1, sideBand.$2)], const Color(0xFF1B2532));
+      }
+    }
+    // 頂面
+    if (z1 < cam.camHeight) {
+      face([p(d0, y0, z1), p(d0, y1, z1), p(d1, y1, z1), p(d1, y0, z1)], _shade(color, 1.12));
+    }
+    // 車尾
+    face([p(d0, y0, z0), p(d0, y1, z0), p(d0, y1, z1), p(d0, y0, z1)], _shade(rear ?? color, .84));
+    if (rearBand != null) {
+      face([p(d0, y0 + .15, rearBand.$1), p(d0, y1 - .15, rearBand.$1), p(d0, y1 - .15, rearBand.$2),
+        p(d0, y0 + .15, rearBand.$2)], const Color(0xFF1B2532));
+    }
+  }
+
+  void _tailLights(Canvas c, LaneCamera cam, double d, double y, double hw, double z0, double z1, Color color,
+      bool braking, {bool single = false}) {
+    final spans = single ? [(y - .08, y + .08)] : [(y - hw + .05, y - hw + .38), (y + hw - .38, y + hw - .05)];
+    for (final (a, b) in spans) {
+      final pts = [cam.project(d - .01, a, z0), cam.project(d - .01, b, z0), cam.project(d - .01, b, z1),
+        cam.project(d - .01, a, z1)];
+      if (pts.any((e) => e == null)) continue;
+      final path = Path()..addPolygon(pts.cast<Offset>(), true);
+      if (braking) {
+        c.drawPath(path, Paint()..color = const Color(0x99FF2020)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6));
+      }
+      c.drawPath(path, Paint()..color = color);
+    }
+  }
+
+  static Color _shade(Color c, double k) {
+    int ch(double v) => (v * 255 * k).round().clamp(0, 255);
+    return Color.fromARGB((c.a * 255).round(), ch(c.r), ch(c.g), ch(c.b));
+  }
+
+  @override
+  bool shouldRepaint(LaneModelPainter old) => true;
+}

@@ -20,13 +20,15 @@ class TdxMarquee extends StatefulWidget {
   final bool warn;
   /// 巡航解除：藍底白字（同道路畫面未啟用時的外框色系，2026-11-14）
   final bool disengage;
+  /// Auto Hold 自動煞車維持中：橘底深色字（v2.0.9，同 HUD 的 HOLD 標籤色）
+  final bool hold;
   /// 無外框、靠左、填滿寬度（嵌在直向路況卡裡用，2026-11-13）
   final bool bare;
   /// bare 模式不畫前面的圖示（路況卡已有「事件」標籤）
   final bool showIcon;
   const TdxMarquee({super.key, required this.text, this.fontSize = 17.25,  // 12.5 × 1.15 × 1.2
     this.maxWidth = 420, this.speed = 50, this.collision = false, this.warn = false, this.bare = false,
-    this.showIcon = true, this.disengage = false});
+    this.showIcon = true, this.disengage = false, this.hold = false});
 
   @override
   State<TdxMarquee> createState() => _TdxMarqueeState();
@@ -44,10 +46,12 @@ class _TdxMarqueeState extends State<TdxMarquee> with SingleTickerProviderStateM
 
   // 文字用 white70（同儀表板次要文字），不用純白
   // 碰撞注意用純白粗體
-  bool get _strong => widget.collision || widget.warn || widget.disengage;
+  bool get _strong => widget.collision || widget.warn || widget.disengage || widget.hold;
+  /// 深色字（黃底 / 橘底）
+  bool get _darkInk => widget.warn || widget.hold;
 
   TextStyle get _style => TextStyle(fontSize: widget.fontSize,
-      color: widget.collision || widget.disengage ? Colors.white : widget.warn ? const Color(0xFF1A1300) : Colors.white70,
+      color: widget.collision || widget.disengage ? Colors.white : _darkInk ? const Color(0xFF1A1300) : Colors.white70,
       fontWeight: _strong ? FontWeight.w800 : FontWeight.w500, height: 1.2, letterSpacing: .2);
 
   @override
@@ -115,8 +119,9 @@ class _TdxMarqueeState extends State<TdxMarquee> with SingleTickerProviderStateM
       )));
 
     final icon = Icon(widget.collision ? Icons.car_crash_rounded : widget.disengage ? Icons.pause_circle_filled_rounded
+        : widget.hold ? Icons.front_hand_rounded
         : widget.warn ? Icons.trending_down_rounded : Icons.warning_amber_rounded,
-        color: widget.collision || widget.disengage ? Colors.white : widget.warn ? const Color(0xFF1A1300)
+        color: widget.collision || widget.disengage ? Colors.white : _darkInk ? const Color(0xFF1A1300)
         : tdxSlowColor.withAlpha(210), size: _icon);
     if (widget.bare) {
       return Align(alignment: Alignment.centerLeft, child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -130,10 +135,10 @@ class _TdxMarqueeState extends State<TdxMarquee> with SingleTickerProviderStateM
       // 底色 / 邊框沿用儀表板面板（跟隨介面配色；預設 0xDC0D171C + 低透明度 teal 邊框）
       decoration: BoxDecoration(
         color: widget.collision ? const Color(0xF0C92231) : widget.disengage ? const Color(0xF01F5F9E)
-            : widget.warn ? const Color(0xF0F2B731) : opviewPanelFill,
+            : widget.hold ? const Color(0xF0F5A623) : widget.warn ? const Color(0xF0F2B731) : opviewPanelFill,
         borderRadius: BorderRadius.circular(widget.fontSize * 1.1),
         border: Border.all(color: widget.collision || widget.disengage ? Colors.white
-            : widget.warn ? const Color(0xFF1A1300) : opviewPanelBorder,
+            : _darkInk ? const Color(0xFF1A1300) : opviewPanelBorder,
             width: _strong ? 2 : 1),
       ),
       child: Row(mainAxisSize: MainAxisSize.min, children: [

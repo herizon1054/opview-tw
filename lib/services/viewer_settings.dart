@@ -10,13 +10,14 @@ enum ViewerLayout { dashboard, classic, detailed }
 ///   off：照「介面樣式」（儀表 / 原版）；jimmy：吉米（GIF 參考的 9.2 吋 cluster）；
 ///   bmw：BMW 經典（Live Cockpit 六角錶框）；benz：賓士經典（雙圓錶）。
 /// 三種樣式中央都是相機畫面（不畫 3D 視圖），前車 / 視覺目標以投影方式標記。
-enum LandscapeHud { off, jimmy, bmw, benz }
+enum LandscapeHud { off, jimmy, bmw, benz, lambo }
 
 String landscapeHudLabel(LandscapeHud h) => switch (h) {
   LandscapeHud.off => '關閉',
   LandscapeHud.jimmy => '吉米',
   LandscapeHud.bmw => 'BMW 經典',
   LandscapeHud.benz => '賓士經典',
+  LandscapeHud.lambo => '藍寶堅尼',
 };
 
 /// 側欄按鈕用的短名稱
@@ -25,11 +26,20 @@ String landscapeHudShort(LandscapeHud h) => switch (h) {
   LandscapeHud.jimmy => '吉米',
   LandscapeHud.bmw => 'BMW',
   LandscapeHud.benz => '賓士',
+  LandscapeHud.lambo => '藍寶',
 };
+
+/// 開發者選項（測試模式、TDX 測試模式）是否顯示：在顯示設定「關於 opview」連點三下切換。
+/// 只存在記憶體（重開 App 會再隱藏）；測試模式已開啟時一律顯示開關，方便關閉
+final devOptionsUnlocked = ValueNotifier<bool>(false);
 
 class ViewerSettings extends ChangeNotifier {
   ViewerLayout layout = ViewerLayout.dashboard;
   LandscapeHud landscapeHud = LandscapeHud.off; // 橫向 HUD 樣式（預設關閉 = 改版前畫面）
+  /// 性能模式「車型 3D 辨識」（v2.0.9，預設關閉）：開啟後所有道路畫面（一般畫面、吉米、BMW、賓士）改成
+  /// 三線道 3D 模型，並在手機上辨識車型（EfficientDet-Lite0；辨識只有 Android）
+  bool objectDetection = false;
+  String detectorAccel = 'auto'; // 車種辨識硬體：auto（GPU / CPU 比速度取快的）、gpu、cpu
   bool metric = true;
   bool pictureInPicture = false;
   bool tdx = true; // TDX 路況顯示（opview 手機內建抓取：前方車速 + 事件跑馬燈）
@@ -65,6 +75,9 @@ class ViewerSettings extends ChangeNotifier {
     layout = ViewerLayout.values.firstWhere((e) => e.name == name, orElse: () => ViewerLayout.dashboard);
     final hud = prefs.getString('viewer_landscape_hud');
     landscapeHud = LandscapeHud.values.firstWhere((e) => e.name == hud, orElse: () => LandscapeHud.off);
+    objectDetection = prefs.getBool('viewer_object_detection') ?? false;
+    final accel = prefs.getString('viewer_detector_accel');
+    detectorAccel = const ['auto', 'gpu', 'cpu'].contains(accel) ? accel! : 'auto';
     metric = prefs.getBool('viewer_metric') ?? true;
     // v23：取消子母畫面（PiP）功能，一律關閉（舊設定忽略）
     pictureInPicture = false;
@@ -101,6 +114,12 @@ class ViewerSettings extends ChangeNotifier {
   }
   void setLandscapeHud(LandscapeHud value) {
     landscapeHud = value; _prefs?.setString('viewer_landscape_hud', value.name); notifyListeners();
+  }
+  void setDetectorAccel(String value) {
+    detectorAccel = value; _prefs?.setString('viewer_detector_accel', value); notifyListeners();
+  }
+  void setObjectDetection(bool value) {
+    objectDetection = value; _prefs?.setBool('viewer_object_detection', value); notifyListeners();
   }
   /// 側欄「HUD」按鈕 / 雙擊 HUD：關閉 → 吉米 → BMW 經典 → 賓士經典 → 關閉
   LandscapeHud cycleLandscapeHud() {

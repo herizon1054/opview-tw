@@ -23,6 +23,8 @@ import 'vehicle_details.dart';
 import 'cluster_hud.dart';
 import '../settings/viewer_settings_dialog.dart';
 import 'package:opview/services/viewer_settings.dart';
+import 'package:opview/services/object_detection.dart';
+import 'lane_model_view.dart' show LaneModelView;
 import 'package:opview/services/comma_experimental_api.dart';
 import 'package:opview/services/comma_auto_hold_api.dart';
 import 'package:opview/services/comma_models_api.dart' show CommaApiException;
@@ -131,6 +133,21 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   void didUpdateWidget(AugmentedRoadView oldWidget) {
     super.didUpdateWidget(oldWidget);
     _checkAutoFullscreen();
+    if (!widget.pip) ObjectDetectionService.instance.fallback.addListener(_onDetectFallback);
+  }
+
+  /// 車型 3D 辨識判定性能不足：關閉設定（恢復相機道路畫面）並提示原因
+  void _onDetectFallback() {
+    final reason = ObjectDetectionService.instance.fallbackReason;
+    if (!mounted || reason == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      widget.settings?.setObjectDetection(false);
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('$reason，已關閉車型 3D 辨識並切回道路畫面'),
+          duration: const Duration(seconds: 6)));
+    });
   }
   bool get _stale => !widget.uiState.isConnected || widget.uiState.dataLagging ||
       (widget.uiState.lastModelAt == null || DateTime.now()
@@ -152,6 +169,11 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     _freshnessTimer?.cancel();
     _autoFsTimer?.cancel();
     _releaseLandscape(); // 離開 opview 畫面（回主畫面）時恢復可直向
+    if (!widget.pip) {
+      ObjectDetectionService.instance.fallback.removeListener(_onDetectFallback);
+      ObjectDetectionService.instance.ensure(false); // 停止車型辨識
+      ObjectDetectionService.instance.monitor3d(false);
+    }
     super.dispose();
   }
 
@@ -336,7 +358,24 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     return s.landscapeHud;
   }
 
-  /// 橫向 HUD 畫面（吉米 / BMW 經典 / 賓士經典）：取代原本的道路畫面堆疊。
+  /// 性能模式「車型 3D 辨識」：開啟 + 有畫面資料時執行辨識（所有道路畫面），其他情況停止
+  bool get _model3d => (widget.settings?.objectDetection ?? false) && !ObjectDetectionService.instance.failed;
+
+  void _syncDetection(LandscapeHud style) {
+    final s = widget.settings;
+    final want = _model3d && s != null && !_stale && widget.videoRenderer != null;
+    final svc = ObjectDetectionService.instance;
+    svc.ensure(want, enabled: s?.objectDetection ?? false, state: widget.uiState, track: _videoTrack,
+        accel: s?.detectorAccel);
+    svc.monitor3d(_model3d); // 3D 畫面顯示中：監看每格繪製時間
+  }
+
+  MediaStreamTrack? _videoTrack() {
+    final tracks = widget.videoRenderer?.srcObject?.getVideoTracks();
+    return tracks == null || tracks.isEmpty ? null : tracks.first;
+  }
+
+  /// 橫向 HUD 畫面（吉米 / BMW 經典 / 賓士經典 / 藍寶堅尼）：取代原本的道路畫面堆疊。
   /// 中央相機區內疊：碰撞注意 / 巡航解除警示列、comma 警示（AlertRenderer）、起步提醒；
   /// 外層疊：盲點光暈、Connecting 遮罩、重新連線、退出全螢幕。雙擊 HUD 切換下一個樣式。
   Widget _clusterStack(LandscapeHud style, double screenW, double screenH, double scale) {
@@ -357,8 +396,10 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
             metric: st.isMetric,
             hudEvery: widget.settings?.hudEvery ?? 4,
             transformFor: _getTransform,
+            laneModel: _model3d,
+            cameraObjects: () => ObjectDetectionService.instance.objects(),
             overlays: (cam) => [
-              _clusterBanner(cam.width),
+              _clusterBanner(style, cam),
               AlertRenderer(uiState: st, scale: scale, compact: true),
               if (stopGo) Positioned.fill(child: StopGoOverlay(state: st, screenH: cam.height)),
             ],
@@ -371,18 +412,24 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
           Positioned(right: 0, top: 0, bottom: 0, child: IgnorePointer(child: BlindspotGlow(left: false,
             fastBlink: st.rightBlinker, width: screenW * .06))),
         ..._connectingLayers(scale),
-        if (!_showRail && widget.showControls) _exitFullscreenButton(bottom: style == LandscapeHud.jimmy),
+        if (!_showRail && widget.showControls) _exitFullscreenButton(bottom: style == LandscapeHud.jimmy,
+            compact: style == LandscapeHud.lambo),
       ]),
     );
   }
 
-  /// 橫向 HUD 相機區上方的警示列（碰撞注意 > 巡航解除 > 原版介面才有的 TDX 事件）
-  Widget _clusterBanner(double camW) {
+  /// 橫向 HUD 相機區上方的警示列（碰撞注意 > 巡航解除 > Auto Hold 維持中 > 原版介面才有的 TDX 事件）。
+  /// 藍寶堅尼的中央是寶石形：往下移到 14% 高、置中，寬度不超過那裡的寶石寬度
+  Widget _clusterBanner(LandscapeHud style, Size cam) {
     final banner = widget.uiState.eventBannerFor(portrait: false);
     if (banner.text.isEmpty) return const SizedBox.shrink();
-    return Positioned(top: 8, left: 8, right: 8, child: IgnorePointer(child: RepaintBoundary(
-      child: TdxMarquee(text: banner.text, collision: banner.collision, warn: banner.warn,
-        disengage: banner.disengage, fontSize: 17, maxWidth: max(80.0, camW - 16)))));
+    final lambo = style == LandscapeHud.lambo;
+    // 寶石形在 14% 高處的寬度約為 外框寬 − 0.45 × 高
+    final maxW = lambo ? max(80.0, cam.width - cam.height * .45) : max(80.0, cam.width - 16);
+    final marquee = TdxMarquee(text: banner.text, collision: banner.collision, warn: banner.warn,
+        disengage: banner.disengage, hold: banner.hold, fontSize: 17, maxWidth: maxW);
+    return Positioned(top: lambo ? cam.height * .14 : 8, left: 8, right: 8, child: IgnorePointer(child: RepaintBoundary(
+      child: lambo ? Center(child: marquee) : marquee)));
   }
 
   /// Connecting 遮罩（滾動連線紀錄）＋重新連線按鈕（一般畫面與橫向 HUD 共用）
@@ -452,7 +499,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
             const SnackBar(content: Text('Android 未允許進入子母畫面')));
         }
       }),
-    // 橫向 HUD 切換（2026-11-19）：關 → 吉米 → BMW → 賓士；只在橫向側欄顯示（直向不套用橫向 HUD）
+    // 橫向 HUD 切換（2026-11-19）：關 → 吉米 → BMW → 賓士 → 藍寶堅尼；只在橫向側欄顯示（直向不套用橫向 HUD）
     if (widget.settings != null && !_isPortrait(context))
       _RailItem(Icons.speed, 'HUD ${landscapeHudShort(widget.settings!.landscapeHud)}', _cycleLandscapeHud),
     _RailItem(Icons.fullscreen, '全螢幕', () => _enterFullscreen(landscape: true)),
@@ -488,14 +535,19 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   // 退出全螢幕按鈕：放在最外層 Stack 最上面，不會被邊框 / Connecting 遮罩吃掉點擊
   // 放右上角：左上角是儀表介面的 "opview" 標題，放那裡會蓋住
   // [bottom]：放右下角（吉米 HUD 的右上角是「GEAR」標題）
-  Widget _exitFullscreenButton({bool bottom = false}) => Positioned(
+  // [compact]：縮小並貼近右上角（藍寶堅尼：右下角是 TDX 事件卡，右上角稍內是方向燈）
+  Widget _exitFullscreenButton({bool bottom = false, bool compact = false}) => Positioned(
     top: bottom ? null : 0, bottom: bottom ? 0 : null, right: 0,
     child: SafeArea(left: false, top: !bottom, bottom: bottom, child: Padding(
-      padding: const EdgeInsets.all(10),
+      padding: EdgeInsets.all(compact ? 4 : 10),
       child: Material(color: UiPalette.current.raised.withAlpha(0xB3), shape: const CircleBorder(),
         clipBehavior: Clip.antiAlias,
         child: IconButton(
-          tooltip: '顯示操作列', iconSize: 26,
+          tooltip: '顯示操作列', iconSize: compact ? 22 : 26,
+          constraints: compact ? const BoxConstraints(minWidth: 38, minHeight: 38) : null,
+          padding: compact ? const EdgeInsets.all(8) : null,
+          // 不要被 Material 撐成 48 點觸控區（圓框會跟著變大、壓到方向燈）
+          style: compact ? const ButtonStyle(tapTargetSize: MaterialTapTargetSize.shrinkWrap) : null,
           icon: Icon(Icons.fullscreen_exit, color: dashboardTeal),
           onPressed: _exitFullscreen)))));
 
@@ -518,6 +570,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
       left: 12, right: 12,
       child: IgnorePointer(child: RepaintBoundary(
         child: TdxMarquee(text: banner.text, collision: banner.collision, warn: banner.warn, disengage: banner.disengage,
+          hold: banner.hold,
           fontSize: portrait ? 16 : 17.25 * 1.3, maxWidth: maxW))));
   }
 
@@ -582,6 +635,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
         final scale = min(screenW, screenH) / 1080.0;
         // 橫向 HUD（顯示設定 / 側欄「HUD」按鈕）：取代整個道路畫面堆疊
         final hudStyle = _clusterStyle(portrait);
+        if (!widget.pip) _syncDetection(hudStyle);
         if (hudStyle != LandscapeHud.off) return _clusterStack(hudStyle, screenW, screenH, scale);
         // 啟用狀態外框（綠＝啟用、藍＝未啟用、灰＝介入）。儀表介面原本 3 × scale，手機上只有約 1 dp 看不出來，
         // 2026-11-14 改為固定 6 dp（不隨畫面縮放）；畫中畫維持 3 × scale，原版介面維持 uiBorderSize × scale。
@@ -618,9 +672,14 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // layer 0 + 1a: video + model overlay
-              _videoLayer(),
-              if (!_stale) ClipRect(
+              // layer 0 + 1a: video + model overlay（性能模式「車型 3D 辨識」：改成三線道 3D 模型，不畫相機與路徑）
+              if (_model3d && !widget.pip)
+                Positioned.fromRect(rect: contentRect, child: ClipRect(child: LaneModelView(
+                  state: widget.uiState, stale: _stale, metric: widget.uiState.isMetric,
+                  cameraObjects: () => ObjectDetectionService.instance.objects())))
+              else
+                _videoLayer(),
+              if (!_stale && !(_model3d && !widget.pip)) ClipRect(
                 clipper: _ContentClipper(contentRect),
                 child: CustomPaint(
                   size: Size(screenW, screenH),

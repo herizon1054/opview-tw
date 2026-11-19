@@ -1,7 +1,7 @@
 name: opview
 description: openpilot onroad UI over WebRTC
 publish_to: 'none'
-version: 2.0.8+208  # v2.0.8（Android versionName 2.0.8、versionCode 208；結尾為 .0 的版本會省略，見 android/app/build.gradle）
+version: 2.0.9+209  # v2.0.9（Android versionName 2.0.9、versionCode 209；結尾為 .0 的版本會省略，見 android/app/build.gradle）
 
 environment:
   sdk: ^3.6.2
@@ -41,3 +41,5 @@ flutter:
     - assets/sounds/
     # 實驗模式圖示（openpilot selfdrive/assets/icons/experimental.png）
     - assets/icons/
+    # 關於 → 開源授權：opview、openpilot（MIT）、Apache-2.0（EfficientDet-Lite0 模型、LiteRT）全文
+    - assets/licenses/

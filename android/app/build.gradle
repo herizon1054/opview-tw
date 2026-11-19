@@ -60,7 +60,14 @@ android {
     buildTypes {
         release {
             signingConfig = keystorePropertiesFile.exists() ? signingConfigs.release : signingConfigs.debug
+            // 車種辨識：LiteRT 走 JNI，保留 org.tensorflow.lite 類別（R8 縮減時不能改名 / 移除）
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
+    }
+
+    // 車種辨識模型要用 openFd + mmap 讀取，APK 內不可壓縮
+    androidResources {
+        noCompress "tflite", "f32"
     }
 }
 
@@ -71,4 +78,11 @@ flutter {
 dependencies {
     // App 更新：FileProvider（把下載的 APK 交給系統安裝程式）
     implementation "androidx.core:core:1.13.1"
+    // 吉米 HUD 車種辨識（EfficientDet-Lite0）：LiteRT 1.x = TensorFlow Lite 改名，Interpreter API、
+    // 套件名 org.tensorflow.lite 不變；1.4.x 最低 Android 5.0（minSdk 21）。
+    // 不用 2.x：2.x 的 Interpreter API 只剩 CPU（GPU 要改用 CompiledModel API），且需要 minSdk 23
+    // litert-gpu / litert-gpu-api：GPU delegate（設定「車種辨識硬體」= 自動 / GPU）
+    implementation "com.google.ai.edge.litert:litert:1.4.0"
+    implementation "com.google.ai.edge.litert:litert-gpu:1.4.0"
+    implementation "com.google.ai.edge.litert:litert-gpu-api:1.4.0"
 }

@@ -1,7 +1,9 @@
-// 橫向 HUD（2026-11-19）：吉米 / BMW 經典 / 賓士經典
+// 橫向 HUD（2026-11-19）：吉米 / BMW 經典 / 賓士經典 / 藍寶堅尼（v2.0.9）
 //
 // 只在橫向、非子母畫面、顯示設定「橫向 HUD」不是「關閉」時取代原本的道路畫面（augmented_road_view.dart）。
-// 三種樣式共通：
+// 性能模式「車型 3D 辨識」開啟時（v2.0.9），三種樣式中央都改畫三線道 3D 模型 + 車型辨識
+//   （lane_model_view.dart、services/object_detection.dart）；關閉時是下方的相機畫面
+// 相機畫面共通：
 //   ・中央是相機畫面（RTCVideoView，BoxFit.cover，不畫 3D 視圖、不畫路徑）
 //   ・前車與視覺目標用「投影」方式標記：comma 的校正（liveCalibration）+ 相機內參把車輛位置投影到畫面，
 //     畫地面足跡（1.8 m × 4 m）+ 車身四角框（高 1.5 m）+ 距離標籤。不是影像辨識框。
@@ -15,16 +17,22 @@
 //         opview 只收得到 radarState.leadOne / leadTwo 與 leadsV3，所以標記這兩種來源。
 //   BMW 經典：BMW Live Cockpit 六角錶框（左車速刻度沿外框、右錶改為加速 / 回收力道）。
 //   賓士經典：雙圓錶（左車速、右力道錶 CHARGE / 0–100%），上方資訊框、下方狀態列。
+//   藍寶堅尼：使用者提供的車用數位儀表照片（中央大圓錶、左右小圓錶、六角網紋、斜框線），配色依 Gemini 版面；
+//         依需求改成左車速＋擋位、右 G 力＋雷達點、中央寶石形道路畫面。不畫任何品牌標誌或文字商標。
 //   opview 沒有引擎轉速，原本轉速錶的位置改顯示加速度（aEgo）換算的力道。
 
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:opview/common/transformations.dart' show heightInit, matvec3;
 import 'package:opview/services/proximity_alert.dart' show radarToCamera;
 import 'package:opview/services/viewer_settings.dart' show LandscapeHud;
 import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
+import 'package:opview/services/object_detection.dart' show CameraObject;
 import 'model_renderer.dart' show clipMargin, leadBoxRed, leadBoxRedDistance;
+import 'lane_model_view.dart';
+import 'cluster_tdx.dart';
 import 'throttled_hud.dart';
 
 // ─────────────────────────── 投影目標 ───────────────────────────
@@ -354,6 +362,7 @@ Rect clusterCameraRect(LandscapeHud style, Size size) {
     LandscapeHud.jimmy => Rect.fromLTRB(u * .255, h * .255, w - u * .255, h - 2),
     LandscapeHud.bmw => Rect.fromLTRB(u * .31, h * .075, w - u * .31, h * .86),
     LandscapeHud.benz => Rect.fromLTRB(g.left.dx + g.r * .85, h * .215, g.right.dx - g.r * .85, h * .845),
+    LandscapeHud.lambo => LamboGeometry(size).cameraRect, // 寶石形的外接矩形（ClusterHudView 用寶石輪廓裁切）
     LandscapeHud.off => Offset.zero & size,
   };
 }
@@ -371,17 +380,26 @@ class ClusterHudView extends StatelessWidget {
   final List<List<double>> Function(double w, double h) transformFor;
   /// 疊在相機區上的元件（警示、碰撞注意、起步提醒），參數為相機區大小；回傳的元件放在 Stack 裡
   final List<Widget> Function(Size camera) overlays;
+  /// 性能模式「車型 3D 辨識」開啟：中央改畫三線道 3D 模型（三種樣式都套用，v2.0.9）
+  final bool laneModel;
+  /// 三線道模型用的相機車種辨識目標（object_detection.dart）
+  final List<CameraObject> Function()? cameraObjects;
 
   const ClusterHudView({super.key, required this.state, required this.style, required this.video,
     required this.stale, required this.metric, required this.hudEvery, required this.transformFor,
-    required this.overlays});
+    required this.overlays, this.laneModel = false, this.cameraObjects});
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
     final size = Size(box.maxWidth, box.maxHeight);
     final cam = clusterCameraRect(style, size);
-    final transform = transformFor(cam.width, cam.height);
+    final model = laneModel;
+    final transform = model ? const <List<double>>[] : transformFor(cam.width, cam.height);
     final radius = style == LandscapeHud.bmw ? 10.0 : 14.0;
+    // 藍寶堅尼：中央道路畫面裁成寶石形（gem = false 時退回圓 / 膠囊，圓角半徑 = 高度一半）
+    final round = style == LandscapeHud.lambo;
+    // 藍寶堅尼長條螢幕：兩側尖角的長條寶石形（LamboGeometry.outline）
+    final gemPath = round && LamboGeometry(size).gem ? LamboGeometry(size).outline().shift(-cam.topLeft) : null;
     final borderColor = switch (state.status) {
       UIStatus.engaged => const Color(0xFF167F40),
       UIStatus.override_ => const Color(0xFF89928D),
@@ -389,17 +407,23 @@ class ClusterHudView extends StatelessWidget {
     };
     return Stack(fit: StackFit.expand, children: [
       DecoratedBox(decoration: BoxDecoration(gradient: _background(style))),
-      Positioned.fromRect(rect: cam, child: ClipRRect(
-        borderRadius: BorderRadius.circular(radius),
-        child: Stack(fit: StackFit.expand, children: [
-          video,
-          if (!stale) CustomPaint(size: cam.size,
-            painter: ClusterObjectsPainter(state: state, transform: transform, metric: metric)),
-        ]))),
+      Positioned.fromRect(rect: cam, child: _ClipCenter(
+        path: gemPath,
+        radius: round ? cam.height / 2 : radius,
+        child: model
+          ? LaneModelView(state: state, stale: stale, metric: metric,
+              cameraObjects: cameraObjects ?? () => const <CameraObject>[])
+          : Stack(fit: StackFit.expand, children: [
+              video,
+              if (!stale) CustomPaint(size: cam.size,
+                painter: ClusterObjectsPainter(state: state, transform: transform, metric: metric)),
+            ]))),
       // 相機外框（openpilot 啟用狀態色）
-      Positioned.fromRect(rect: cam, child: IgnorePointer(child: DecoratedBox(decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: borderColor.withAlpha(0xE0), width: 2))))),
+      Positioned.fromRect(rect: cam, child: IgnorePointer(child: gemPath != null
+        ? CustomPaint(painter: _PathBorderPainter(gemPath, borderColor.withAlpha(0xE0)))
+        : DecoratedBox(decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(round ? cam.height / 2 : radius),
+            border: Border.all(color: borderColor.withAlpha(0xE0), width: 2))))),
       IgnorePointer(child: ThrottledHud(
         version: state.version,
         every: hudEvery,
@@ -409,8 +433,12 @@ class ClusterHudView extends StatelessWidget {
         builder: () => CustomPaint(size: size, painter: switch (style) {
           LandscapeHud.bmw => BmwHudPainter(ClusterSnapshot.from(state, metric: metric), stale: stale),
           LandscapeHud.benz => BenzHudPainter(ClusterSnapshot.from(state, metric: metric), stale: stale),
+          LandscapeHud.lambo => LamboHudPainter(ClusterSnapshot.from(state, metric: metric), state: state,
+              camera: cameraObjects?.call() ?? const <CameraObject>[], stale: stale),
           _ => JimmyHudPainter(ClusterSnapshot.from(state, metric: metric), stale: stale),
         }))),
+      // TDX 路況資訊＋事件列（v2.0.9，cluster_tdx.dart；依樣式拆開擺放）
+      if (!stale) ...clusterTdxLayers(style, size, cam, state),
       Positioned.fromRect(rect: cam, child: Stack(fit: StackFit.expand, children: overlays(cam.size))),
     ]);
   });
@@ -418,6 +446,8 @@ class ClusterHudView extends StatelessWidget {
   static Gradient _background(LandscapeHud style) => switch (style) {
     LandscapeHud.bmw => const LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter,
         colors: [Color(0xFF000000), Color(0xFF05070B)]),
+    LandscapeHud.lambo => const RadialGradient(center: Alignment(0, -.1), radius: 1.2,
+        colors: [Color(0xFF14161B), Color(0xFF050608)]),
     LandscapeHud.benz => const LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter,
         colors: [Color(0xFF060A12), Color(0xFF0B1424), Color(0xFF05080E)], stops: [0, .55, 1]),
     _ => const RadialGradient(center: Alignment(0, -.2), radius: 1.1,
@@ -1150,4 +1180,439 @@ class BenzHudPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(BenzHudPainter old) => true;
+}
+
+/// 中央道路畫面裁切：有 [path]（藍寶堅尼寶石形）用 ClipPath，否則圓角矩形
+class _ClipCenter extends StatelessWidget {
+  final Path? path;
+  final double radius;
+  final Widget child;
+  const _ClipCenter({required this.path, required this.radius, required this.child});
+  @override
+  Widget build(BuildContext context) => path == null
+      ? ClipRRect(borderRadius: BorderRadius.circular(radius), child: child)
+      : ClipPath(clipper: _PathClipper(path!), child: child);
+}
+
+class _PathClipper extends CustomClipper<Path> {
+  final Path path;
+  _PathClipper(this.path);
+  @override
+  Path getClip(Size size) => path;
+  @override
+  bool shouldReclip(_PathClipper old) => true;
+}
+
+class _PathBorderPainter extends CustomPainter {
+  final Path path;
+  final Color color;
+  _PathBorderPainter(this.path, this.color);
+  @override
+  void paint(Canvas canvas, Size size) => canvas.drawPath(path, Paint()..color = color..style = PaintingStyle.stroke
+    ..strokeWidth = 2..strokeJoin = StrokeJoin.round);
+  @override
+  bool shouldRepaint(_PathBorderPainter old) => old.color != color || old.path != path;
+}
+
+// ─────────────────────────── 藍寶堅尼（v2.0.9）───────────────────────────
+
+/// 藍寶堅尼版面：中央道路畫面（寶石形：2:1 以內是短寶石，長條螢幕拉長）＋外圈力道刻度，
+/// 兩側〈 〉紅橘雙線框線包住中央；左車速＋擋位錶、右 G 力＋雷達點錶，緊貼框線與螢幕邊。
+class LamboGeometry {
+  /// 中央輪廓的中心與半高 [R]；[a] = 中間拉長段的一半長度（2:1 以內為 0）
+  final Offset center;
+  final double R, a;
+  /// 左右錶圓心與半徑
+  final Offset left, right;
+  final double r;
+  /// 每側可用寬度（螢幕邊 → 框線尖端）；兩側錶與下方 TDX 卡片都在這個寬度內
+  final double side;
+  const LamboGeometry._(this.center, this.R, this.a, this.left, this.right, this.r, this.side);
+
+  /// 兩側錶下方放 TDX 卡片的區域（左：路況資訊、右：事件，v2.0.9）：78.5% 高到底
+  Rect sideCard(bool leftSide, Size size) {
+    final cw = side * .92;
+    final cx = leftSide ? left.dx : right.dx;
+    return Rect.fromLTRB(cx - cw / 2, size.height * .785, cx + cw / 2, size.height * .985);
+  }
+
+  factory LamboGeometry(Size size) {
+    final w = size.width, h = size.height;
+    final u = clusterUnit(size); // 2:1 以內 = 螢幕寬；更寬的部分分給兩側與中央
+    final R = math.min(h * .37, u * .185);
+    var a = (w - u) / 2;
+    final c = Offset(w / 2, h * .5);
+    // 每側：螢幕邊 → 框線尖端。長條螢幕多出的寬度先分一部分給兩側（每側最多 0.70 × 高，讓下方 TDX 卡片寬一點），
+    // 其餘拉長中央寶石。
+    // 兩側錶（v2.0.9 TDX 拆到兩側後）：圓心上移到 43% 高、半徑最大 0.28 × 高，上下數值落在 11%–75% 高，
+    // 78.5% 以下留給 TDX 卡片（左路況資訊、右事件）
+    final side0 = u / 2 - R * 1.45;
+    final grow = math.min(a * .6, math.max(0.0, h * .70 - side0));
+    a -= grow;
+    final side = side0 + grow;
+    final r = math.min(h * .28, side * .48);
+    final lx = side / 2;
+    return LamboGeometry._(c, R, a, Offset(lx, h * .43), Offset(w - lx, h * .43), r, side);
+  }
+
+  Rect get cameraRect => Rect.fromLTRB(center.dx - a - R, center.dy - R, center.dx + a + R, center.dy + R);
+
+  /// 中央一律是兩側尖角的「寶石」形（六邊形；手機 2:1 以內是短寶石、長條螢幕拉長）。
+  /// 保留圓 / 膠囊的程式路徑（gem = false）以便日後切換
+  bool get gem => true;
+
+  /// 寶石兩端尖角的水平長度
+  double get gemTip => R * .55;
+
+  /// 中央道路畫面輪廓（整個 HUD 座標）：寶石六邊形，或圓角 = 高度一半的圓 / 膠囊
+  Path outline() {
+    final rc = cameraRect;
+    if (!gem) return Path()..addRRect(RRect.fromRectAndRadius(rc, Radius.circular(R)));
+    final t = gemTip;
+    return Path()
+      ..moveTo(rc.left + t, rc.top)..lineTo(rc.right - t, rc.top)..lineTo(rc.right, rc.center.dy)
+      ..lineTo(rc.right - t, rc.bottom)..lineTo(rc.left + t, rc.bottom)..lineTo(rc.left, rc.center.dy)..close();
+  }
+
+  /// 刻度環沿中央輪廓走，下方留缺口：
+  ///   圓 / 膠囊：t = 0（左下 135°）→ 左半圓 → 上緣直線 → 右半圓 → 1（右下 45°）
+  ///   寶石：t = 0（左下角）→ 左尖角 → 上緣 → 右尖角 → 1（右下角），下緣不畫
+  /// 回傳輪廓往外 [off] 處的點與往外的法向量
+  (Offset, Offset) ring(double t, double off) {
+    if (gem) return _gemRing(t, off);
+    final arc = math.pi * .75 * R, straight = 2 * a, total = arc * 2 + straight;
+    var len = t.clamp(0.0, 1.0) * total;
+    Offset dir(double deg) => Offset(math.cos(deg * math.pi / 180), math.sin(deg * math.pi / 180));
+    if (len <= arc) {
+      final n = dir(135 + 135 * len / arc);
+      return (center - Offset(a, 0) + n * (R + off), n);
+    }
+    len -= arc;
+    if (len <= straight) {
+      return (Offset(center.dx - a + len, center.dy - R - off), const Offset(0, -1));
+    }
+    len -= straight;
+    final n = dir(270 + 135 * len / arc);
+    return (center + Offset(a, 0) + n * (R + off), n);
+  }
+
+  (Offset, Offset) _gemRing(double t, double off) {
+    final rc = cameraRect, tip = gemTip;
+    final pts = [Offset(rc.left + tip, rc.bottom), Offset(rc.left, rc.center.dy), Offset(rc.left + tip, rc.top),
+      Offset(rc.right - tip, rc.top), Offset(rc.right, rc.center.dy), Offset(rc.right - tip, rc.bottom)];
+    final lens = [for (var i = 0; i < pts.length - 1; i++) (pts[i + 1] - pts[i]).distance];
+    var len = t.clamp(0.0, 1.0) * lens.reduce((x, y) => x + y);
+    for (var i = 0; i < lens.length; i++) {
+      if (len <= lens[i] || i == lens.length - 1) {
+        final d = (pts[i + 1] - pts[i]) / lens[i];
+        final n = Offset(d.dy, -d.dx); // 順時針走，外側在左手邊（螢幕座標 y 向下）
+        return (pts[i] + d * math.min(len, lens[i]) + n * off, n);
+      }
+      len -= lens[i];
+    }
+    return (pts.last, const Offset(0, 1));
+  }
+}
+
+/// 藍寶堅尼：車用數位儀表風格（六角網紋底、紅橘雙線〈 〉框線、紅白配色；長條螢幕中央是兩側尖角的寶石形）。只做版面與配色風格，不畫品牌標誌、文字商標。
+///   ・中央：道路畫面（相機或 3D 模型；寶石形，長條螢幕拉長），外圈 0–10 刻度 = 力道
+///     （加速 0–100% 主色、8–10 紅區、回收 / 煞車藍色）；上方左溫度、右時間
+///   ・左：車速錶（刻度弧＋中央大數字）與擋位、巡航設定速度、前車距離
+///   ・右：G 力錶（外圈上 / 下 / 左 / 右四段弧 = 加速 / 減速 / 左 / 右 G），
+///     中央改成雷達點：本車在下方，前方 80 公尺內的目標相對位置（橫向放大 ×4 方便看出車道）
+///       雷達前車 L1（主色，20 公尺內紅）、L2（琥珀）、leadsV3 三個時間點（藍色空心圈，越淡信心度越低）、
+///       雷達點雲（白點，comma 端 webrtcd 更新後才有）、車型 3D 辨識的相機目標（車型色小方塊）
+///   ・下方：跟車個性、OP 狀態、HOLD、eGPU 膠囊標籤；兩側方向燈、盲點
+class LamboHudPainter extends CustomPainter {
+  final ClusterSnapshot s;
+  final UIState state;
+  final List<CameraObject> camera;
+  final bool stale;
+  LamboHudPainter(this.s, {required this.state, required this.camera, required this.stale});
+
+  static const red = Color(0xFFFF2D2D);
+  /// 框線配色（依 Gemini 版面）：紅 → 橘雙線、上緣橫線轉綠
+  static const frameRed = Color(0xFFFF3B1F);
+  static const frameOrange = Color(0xFFFF8A2A);
+  static const topGreen = Color(0xFF3DDC84);
+  static const regenBlue = Color(0xFF2E8BFF);
+  static const _start = 135.0, _sweep = 270.0;
+  static double _rad(double d) => d * math.pi / 180;
+  static Offset _polar(Offset c, double r, double deg) => c + Offset(math.cos(_rad(deg)), math.sin(_rad(deg))) * r;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final g = LamboGeometry(size);
+    final accent = UiPalette.current.accent;
+    final w = size.width, h = size.height;
+
+    // ── 底：六角網紋（避開中央道路畫面）──
+    canvas.save();
+    canvas.clipPath(Path()..fillType = PathFillType.evenOdd
+      ..addRect(Offset.zero & size)..addPath(g.outline(), Offset.zero));
+    _hexMesh(canvas, size, h * .045);
+    canvas.restore();
+
+    // ── 框線（v2.0.9 依使用者提供的 Gemini 版面配色）：兩側〈 〉紅→橘雙線往外凸包住中央；
+    //    上緣橫線從框線頂端往螢幕邊，橘→綠漸層；下方從框線底端往螢幕邊斜下的細橘線 ──
+    for (final sgn in [-1.0, 1.0]) {
+      final base = g.center.dx + sgn * g.a;
+      final top = Offset(base + sgn * g.R * .85, h * .06);
+      final vertex = Offset(base + sgn * g.R * 1.42, h * .50); // 寶石形尖端在 R，框線尖端在外 0.42 R
+      final bottom = Offset(base + sgn * g.R * .85, h * .97);
+      final shader = ui.Gradient.linear(Offset(0, 0), Offset(0, h), [frameRed, frameOrange, frameRed], [0, .5, 1]);
+      final outer = Path()..moveTo(top.dx, top.dy)..lineTo(vertex.dx, vertex.dy)..lineTo(bottom.dx, bottom.dy);
+      final inset = g.R * .09;
+      final inner = Path()..moveTo(top.dx - sgn * inset, top.dy + inset)..lineTo(vertex.dx - sgn * inset, vertex.dy)
+        ..lineTo(bottom.dx - sgn * inset, bottom.dy - inset);
+      canvas.drawPath(outer, Paint()..color = frameRed.withAlpha(0x55)..style = PaintingStyle.stroke..strokeWidth = 6
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4));
+      canvas.drawPath(outer, Paint()..shader = shader..style = PaintingStyle.stroke..strokeWidth = 2.6
+        ..strokeJoin = StrokeJoin.miter);
+      canvas.drawPath(inner, Paint()..color = frameOrange.withAlpha(0xB0)..style = PaintingStyle.stroke..strokeWidth = 1.3);
+      // 上緣橫線：框線頂端 → 螢幕邊（橘 → 綠）
+      final edgeX = sgn < 0 ? w * .015 : w * .985;
+      canvas.drawLine(top, Offset(edgeX, h * .06), Paint()..strokeWidth = 2.2
+        ..shader = ui.Gradient.linear(top, Offset(edgeX, h * .06), [frameOrange, topGreen, topGreen.withAlpha(0x99)], [0, .35, 1]));
+      // 下方細線：框線底端 → 螢幕邊斜下
+      canvas.drawLine(bottom, Offset(sgn < 0 ? 0 : w, h * .90), Paint()..strokeWidth = 1.2
+        ..shader = ui.Gradient.linear(bottom, Offset(sgn < 0 ? 0 : w, h * .90), [frameOrange.withAlpha(0xCC), frameRed.withAlpha(0x22)]));
+    }
+
+    _powerRing(canvas, g, accent);
+    // 溫度 / 時間：上緣框線上方、兩側錶正上方
+    _text(canvas, s.tempText, Offset(g.left.dx, h * .03), h * .045, Colors.white, weight: FontWeight.w600);
+    _text(canvas, s.clock, Offset(g.right.dx, h * .03), h * .045, Colors.white, weight: FontWeight.w600);
+
+    _speedGear(canvas, g);   // 左
+    _gRadar(canvas, g, accent); // 右
+
+    // ── 方向燈、盲點（兩側錶上方外側）──
+    final by = g.left.dy - g.r * 1.12;
+    _blinker(canvas, Offset(g.left.dx - g.r * .62, by), g.r * .2, true, s.leftBlinker && s.blinkOn);
+    if (s.leftBlindspot) _icon(canvas, Icons.warning_amber_rounded, Offset(g.left.dx + g.r * .62, by), g.r * .2, _holdOrange);
+    _blinker(canvas, Offset(g.right.dx + g.r * .62, by), g.r * .2, false, s.rightBlinker && s.blinkOn);
+    if (s.rightBlindspot) _icon(canvas, Icons.warning_amber_rounded, Offset(g.right.dx - g.r * .62, by), g.r * .2, _holdOrange);
+
+    // ── 下方膠囊：跟車個性｜OP｜HOLD｜eGPU ──
+    final pills = <(String, Color, bool)>[
+      (s.personalityText.toUpperCase(), Colors.white, false),
+      (s.engaged ? 'OP' : 'OP OFF', s.engaged ? _engagedGreen : _grayIcon, s.engaged),
+      if (s.autoHold) ('HOLD', _holdOrange, true),
+      (s.egpuText, s.egpuColor, false),
+    ];
+    final ph = h * .062;
+    final widths = [for (final p in pills) _pillWidth(p.$1, ph)];
+    var total = 0.0;
+    for (final x in widths) {
+      total += x + ph * .3;
+    }
+    var px = g.center.dx - (total - ph * .3) / 2;
+    for (var i = 0; i < pills.length; i++) {
+      _badge(canvas, pills[i].$1, Offset(px + widths[i] / 2, h - ph * .75), ph, pills[i].$2, filled: pills[i].$3);
+      px += widths[i] + ph * .3;
+    }
+
+    if (stale) canvas.drawRect(Offset.zero & size, Paint()..color = const Color(0x88000000));
+  }
+
+  static double _pillWidth(String t, double h) {
+    final tp = TextPainter(text: TextSpan(text: t, style: TextStyle(fontSize: h * .58, fontWeight: FontWeight.w800)),
+        textDirection: TextDirection.ltr)..layout();
+    return tp.width + h * .6;
+  }
+
+  void _hexMesh(Canvas c, Size size, double a) {
+    final p = Paint()..color = const Color(0x1AFFFFFF)..style = PaintingStyle.stroke..strokeWidth = 1;
+    final dx = a * math.sqrt(3), dy = a * 1.5;
+    var row = 0;
+    for (var y = 0.0; y < size.height + a; y += dy, row++) {
+      for (var x = (row.isOdd ? dx / 2 : 0.0); x < size.width + dx; x += dx) {
+        final path = Path();
+        for (var k = 0; k < 6; k++) {
+          final ang = _rad(60.0 * k - 30);
+          final pt = Offset(x + a * .9 * math.cos(ang), y + a * .9 * math.sin(ang));
+          if (k == 0) {
+            path.moveTo(pt.dx, pt.dy);
+          } else {
+            path.lineTo(pt.dx, pt.dy);
+          }
+        }
+        c.drawPath(path..close(), p);
+      }
+    }
+  }
+
+  /// 力道刻度：沿中央輪廓（圓 / 膠囊）0–10，8–10 紅區
+  void _powerRing(Canvas c, LamboGeometry g, Color accent) {
+    final R = g.R;
+    for (var i = 0; i <= 50; i++) {
+      final t = i / 50, v = t * 10;
+      final major = i % 5 == 0;
+      final redZone = v >= 8;
+      final (p0, _) = g.ring(t, R * (major ? .03 : .05));
+      final (p1, _) = g.ring(t, R * .11);
+      c.drawLine(p0, p1, Paint()..color = redZone ? red : (major ? Colors.white : const Color(0x88FFFFFF))
+        ..strokeWidth = major ? 2.4 : 1.2);
+      if (major) {
+        final (pl, _) = g.ring(t, R * .2);
+        _text(c, '${v.round()}', pl, R * .1, redZone ? red : Colors.white, weight: FontWeight.w700);
+      }
+    }
+    if (stale) return;
+    final p = s.power; // -1..1
+    if (p == 0) return;
+    final to = p > 0 ? p : -p * .3;
+    final path = Path();
+    final steps = math.max(2, (to * 80).ceil());
+    for (var i = 0; i <= steps; i++) {
+      final (pt, _) = g.ring(to * i / steps, R * .075);
+      if (i == 0) {
+        path.moveTo(pt.dx, pt.dy);
+      } else {
+        path.lineTo(pt.dx, pt.dy);
+      }
+    }
+    final col = p < 0 ? regenBlue : (p > .8 ? red : accent);
+    if (p > 0) {
+      c.drawPath(path, Paint()..color = col.withAlpha(0x66)..style = PaintingStyle.stroke..strokeWidth = R * .09
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6));
+    }
+    c.drawPath(path, Paint()..color = col..style = PaintingStyle.stroke..strokeWidth = R * .05);
+  }
+
+  void _gaugeFace(Canvas c, Offset o, double r) {
+    c.drawCircle(o, r, Paint()..shader = RadialGradient(colors: const [Color(0xFF15171C), Color(0xFF060708)])
+        .createShader(Rect.fromCircle(center: o, radius: r)));
+    c.drawCircle(o, r, Paint()..color = const Color(0x55FFFFFF)..style = PaintingStyle.stroke..strokeWidth = 1.5);
+    c.drawCircle(o, r * .97, Paint()..color = const Color(0x22FFFFFF)..style = PaintingStyle.stroke..strokeWidth = 1);
+  }
+
+  /// 右：G 力＋雷達點
+  void _gRadar(Canvas c, LamboGeometry g, Color accent) {
+    final o = g.right, r = g.r;
+    _gaugeFace(c, o, r);
+    // 外圈四段 G 弧：上 = 加速、下 = 減速 / 煞車、左 / 右 = 橫向（0.5 g 滿格）
+    const maxG = .5;
+    final arcR = Rect.fromCircle(center: o, radius: r * .9);
+    final base = Paint()..color = const Color(0x33FFFFFF)..style = PaintingStyle.stroke..strokeWidth = r * .06;
+    for (final mid in [270.0, 90.0, 180.0, 0.0]) {
+      c.drawArc(arcR, _rad(mid - 35), _rad(70), false, base);
+    }
+    void gArc(double mid, double frac, Color col) {
+      if (stale || frac <= .02) return;
+      final f = frac.clamp(0.0, 1.0).toDouble();
+      c.drawArc(arcR, _rad(mid - 35 * f), _rad(70 * f), false,
+          Paint()..color = col..style = PaintingStyle.stroke..strokeWidth = r * .06..strokeCap = StrokeCap.round);
+    }
+    gArc(270, s.lonG / maxG, red);
+    gArc(90, -s.lonG / maxG, regenBlue);
+    gArc(180, -s.latG / maxG, Colors.white);
+    gArc(0, s.latG / maxG, Colors.white);
+    String gv(double v) => stale ? '--' : v.abs().toStringAsFixed(1);
+    final fs = r * .13;
+    _text(c, gv(math.max(0.0, s.lonG)), o - Offset(0, r * 1.12), fs, s.lonG > .05 ? red : Colors.white);
+    _text(c, gv(math.min(0.0, s.lonG)), o + Offset(0, r * 1.12), fs, s.lonG < -.05 ? regenBlue : Colors.white);
+    // 橫向 G 標在左上 / 右上斜角（正左 / 正右會壓到框線或超出螢幕）
+    _text(c, gv(math.min(0.0, s.latG)), _polar(o, r * 1.1, 225), fs, Colors.white);
+    _text(c, gv(math.max(0.0, s.latG)), _polar(o, r * 1.1, 315), fs, Colors.white);
+
+    // ── 中央雷達點 ──
+    final rs = r * .74;
+    c.save();
+    c.clipPath(Path()..addOval(Rect.fromCircle(center: o, radius: rs)));
+    c.drawCircle(o, rs, Paint()..color = const Color(0xFF0A0F14));
+    final ego = o + Offset(0, rs * .55);
+    const range = 80.0, latSpan = 9.0; // 前方 80 公尺到頂；橫向 ±9 公尺到邊（×4 放大）
+    final kd = rs * 1.5 / range, ky = rs / latSpan;
+    Offset at(double d, double y) => ego + Offset(y * ky, -d * kd);
+    final grid = Paint()..color = const Color(0x33FFFFFF)..strokeWidth = 1;
+    for (final d in [20.0, 40.0, 60.0]) {
+      final y = at(d, 0).dy;
+      c.drawLine(Offset(o.dx - rs, y), Offset(o.dx + rs, y), grid);
+      _text(c, '${d.round()}', Offset(o.dx + rs * .72, y - rs * .06), rs * .1, const Color(0x66FFFFFF),
+          weight: FontWeight.w500);
+    }
+    // 車道線（本車道 ±1.8 公尺、相鄰車道外緣 ±5.4 公尺）
+    final lane = Paint()..color = const Color(0x40FFFFFF)..strokeWidth = 1;
+    for (final y in [-5.4, -1.8, 1.8, 5.4]) {
+      for (var d = 0.0; d < range; d += 8) {
+        c.drawLine(at(d, y), at(d + 4, y), lane);
+      }
+    }
+    if (!stale) {
+      for (final p in state.freshRadarPoints) {
+        c.drawCircle(at(p.d, p.y), rs * .025, Paint()..color = const Color(0xB3FFFFFF));
+      }
+      for (final v in state.visionLeads) {
+        final d = v.x - radarToCamera;
+        if (d <= 0 || d > range) continue;
+        final a = (v.prob.clamp(0.0, 1.0) * 255).round().clamp(40, 255).toInt();
+        c.drawCircle(at(d, v.y), rs * .05, Paint()..color = const Color(0xFF6FC3FF).withAlpha(a)
+          ..style = PaintingStyle.stroke..strokeWidth = 1.6);
+      }
+      for (final o2 in camera) {
+        if (o2.d > range) continue;
+        c.drawRect(Rect.fromCenter(center: at(o2.d, o2.y), width: rs * .07, height: rs * .07),
+            Paint()..color = LaneModelPainter.classColor(o2.cls));
+      }
+      for (final t in clusterTargets(state)) {
+        if (t.kind == ClusterTargetKind.vision) continue;
+        final col = clusterTargetColor(t);
+        final pt = at(t.d, t.y);
+        c.drawCircle(pt, rs * .1, Paint()..color = col.withAlpha(0x55)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4));
+        c.drawCircle(pt, rs * .055, Paint()..color = col);
+      }
+    }
+    final tri = Path()
+      ..moveTo(ego.dx, ego.dy - rs * .09)..lineTo(ego.dx - rs * .06, ego.dy + rs * .05)..lineTo(ego.dx + rs * .06, ego.dy + rs * .05)
+      ..close();
+    c.drawPath(tri, Paint()..color = s.engaged ? accent : Colors.white);
+    c.restore();
+    c.drawCircle(o, rs, Paint()..color = const Color(0x66FFFFFF)..style = PaintingStyle.stroke..strokeWidth = 1.2);
+    _text(c, 'G · RADAR', o + Offset(0, r * .86), r * .085, const Color(0x99FFFFFF), weight: FontWeight.w600, letterSpacing: 1);
+  }
+
+  /// 左：車速＋擋位
+  void _speedGear(Canvas c, LamboGeometry g) {
+    final o = g.left, r = g.r;
+    _gaugeFace(c, o, r);
+    final maxSpeed = s.metric ? 200.0 : 120.0;
+    final step = s.metric ? 20 : 10;
+    for (var v = 0; v <= maxSpeed; v += step ~/ 2) {
+      final deg = _start + _sweep * v / maxSpeed;
+      final major = v % step == 0;
+      final redZone = v >= maxSpeed * .8;
+      c.drawLine(_polar(o, r * (major ? .78 : .84), deg), _polar(o, r * .9, deg),
+          Paint()..color = redZone ? red : (major ? Colors.white : const Color(0x88FFFFFF))..strokeWidth = major ? 2 : 1);
+      if (major && v % (step * 2) == 0) {
+        _text(c, '$v', _polar(o, r * .66, deg), r * .1, redZone ? red : const Color(0xCCFFFFFF), weight: FontWeight.w600);
+      }
+    }
+    final speed = stale ? 0.0 : s.speed.clamp(0.0, maxSpeed).toDouble();
+    final arc = Rect.fromCircle(center: o, radius: r * .95);
+    c.drawArc(arc, _rad(_start), _rad(_sweep * speed / maxSpeed), false,
+        Paint()..color = speed >= maxSpeed * .8 ? red : Colors.white..style = PaintingStyle.stroke..strokeWidth = r * .045);
+    final cruise = s.setSpeed;
+    if (cruise != null && !stale) {
+      final deg = _start + _sweep * math.min(cruise.toDouble(), maxSpeed) / maxSpeed;
+      c.drawArc(arc, _rad(deg - 3), _rad(6), false,
+          Paint()..color = _engagedGreen..style = PaintingStyle.stroke..strokeWidth = r * .09);
+    }
+    final gear = stale ? '-' : s.gear;
+    final gr = Rect.fromCenter(center: o - Offset(0, r * .36), width: r * .34, height: r * .3);
+    c.drawRRect(RRect.fromRectAndRadius(gr, Radius.circular(r * .05)),
+        Paint()..color = red..style = PaintingStyle.stroke..strokeWidth = 2);
+    _text(c, gear, gr.center, r * .24, red, weight: FontWeight.w900, italic: true);
+    _text(c, stale ? '--' : s.speedText, o + Offset(0, r * .06), r * .42, Colors.white, weight: FontWeight.w800);
+    _text(c, s.unit, o + Offset(0, r * .36), r * .1, const Color(0xCCFFFFFF), weight: FontWeight.w600);
+    _text(c, cruise == null || stale ? 'SET --' : 'SET $cruise', o + Offset(0, r * .56), r * .1,
+        cruise == null ? const Color(0x88FFFFFF) : _engagedGreen, weight: FontWeight.w700);
+    final lead = s.leadDist;
+    _text(c, lead == null || stale ? 'LEAD --' : 'LEAD ${lead.round()} m', o + Offset(0, r * 1.12), r * .11,
+        Colors.white, weight: FontWeight.w600);
+  }
+
+  @override
+  bool shouldRepaint(covariant LamboHudPainter old) => true;
 }

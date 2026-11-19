@@ -1,6 +1,7 @@
-// 橫向 HUD（吉米 / BMW 經典 / 賓士經典）：投影標記的目標篩選、eGPU / 個性 / 裝置狀態解析、設定切換
+// 橫向 HUD（吉米 / BMW 經典 / 賓士經典 / 藍寶堅尼）：投影標記的目標篩選、eGPU / 個性 / 裝置狀態解析、設定切換
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:opview/selfdrive/ui/onroad/cluster_tdx.dart';
 import 'package:opview/selfdrive/ui/onroad/augmented_road_view.dart';
 import 'package:opview/selfdrive/ui/onroad/cluster_hud.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
@@ -111,17 +112,18 @@ void main() {
     expect(clusterGear('unknown'), '-');
   });
 
-  test('cycleLandscapeHud goes off → jimmy → bmw → benz → off', () {
+  test('cycleLandscapeHud goes off → jimmy → bmw → benz → lambo → off', () {
     final settings = ViewerSettings();
     expect(settings.landscapeHud, LandscapeHud.off);
     expect(settings.cycleLandscapeHud(), LandscapeHud.jimmy);
     expect(settings.cycleLandscapeHud(), LandscapeHud.bmw);
     expect(settings.cycleLandscapeHud(), LandscapeHud.benz);
+    expect(settings.cycleLandscapeHud(), LandscapeHud.lambo);
     expect(settings.cycleLandscapeHud(), LandscapeHud.off);
     settings.dispose();
   });
 
-  for (final style in [LandscapeHud.jimmy, LandscapeHud.bmw, LandscapeHud.benz]) {
+  for (final style in [LandscapeHud.jimmy, LandscapeHud.bmw, LandscapeHud.benz, LandscapeHud.lambo]) {
     testWidgets('landscape HUD ${style.name} renders without exceptions', (tester) async {
       tester.view.physicalSize = const Size(844, 385);
       tester.view.devicePixelRatio = 1;
@@ -133,6 +135,100 @@ void main() {
         home: AugmentedRoadView(uiState: state, settings: settings, onExit: () {})));
       expect(find.byType(ClusterHudView), findsOneWidget);
       expect(find.text('HUD ${landscapeHudShort(style)}'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      settings.dispose();
+      state.dispose();
+    });
+  }
+
+  test('lambo geometry: gem-shaped road view (short on phones, stretched on strips), gauges between frame and screen edge', () {
+    for (final size in [const Size(800, 400), const Size(844, 385), const Size(1280, 368), const Size(800, 480)]) {
+      final g = LamboGeometry(size);
+      final cam = clusterCameraRect(LandscapeHud.lambo, size);
+      expect(cam.height, closeTo(2 * g.R, 1e-9));
+      expect(cam.center.dx, closeTo(size.width / 2, 1e-9));
+      // 一律寶石形；2:1 以內外框是正方形（短寶石），更寬時中央拉長
+      expect(g.gem, isTrue);
+      if (size.width <= size.height * 2) {
+        expect(cam.width, closeTo(cam.height, 1e-9));
+      } else {
+        expect(cam.width, greaterThan(cam.height));
+      }
+      expect(g.left.dx - g.r, greaterThan(0));
+      expect(g.right.dx + g.r, lessThan(size.width));
+      // 不碰到〈 〉框線尖端（中央左緣往外 R × 1.42）
+      expect(g.left.dx + g.r, lessThan(g.center.dx - g.a - g.R * 1.42));
+      // TDX 卡片在兩側錶下方，不碰錶的數值（錶底 1.12 r + 字高）也不進中央框線
+      for (final leftSide in [true, false]) {
+        final card = g.sideCard(leftSide, size);
+        final o = leftSide ? g.left : g.right;
+        expect(card.top, greaterThan(o.dy + g.r * 1.12 + g.r * .07));
+        expect(card.bottom, lessThanOrEqualTo(size.height));
+        if (leftSide) {
+          expect(card.left, greaterThanOrEqualTo(0));
+          expect(card.right, lessThan(g.center.dx - g.a - g.R));
+        } else {
+          expect(card.right, lessThanOrEqualTo(size.width));
+          expect(card.left, greaterThan(g.center.dx + g.a + g.R));
+        }
+      }
+      // 刻度環：起點左下、中點在上緣、終點右下
+      expect(g.ring(.5, 0).$1.dy, closeTo(g.center.dy - g.R, 1e-6));
+      expect(g.ring(0, 0).$1.dx, lessThan(g.center.dx));
+      expect(g.ring(1, 0).$1.dx, greaterThan(g.center.dx));
+    }
+  });
+
+  test('TDX card slots stay inside their space on phones, strips and tablets', () {
+    const sizes = [Size(704, 360), Size(800, 360), Size(915, 412), Size(1024, 600), Size(1280, 368),
+      Size(1280, 720), Size(1600, 480), Size(1920, 720)];
+    for (final size in sizes) {
+      final u = clusterUnit(size);
+      for (final style in [LandscapeHud.jimmy, LandscapeHud.bmw, LandscapeHud.benz, LandscapeHud.lambo]) {
+        final cam = clusterCameraRect(style, size);
+        final s = clusterTdxSlots(style, size, cam, bannerOn: false);
+        // 直排路況資訊卡最高約 78 × k
+        final infoBottom = s.infoTop + 78 * s.k;
+        switch (style) {
+          case LandscapeHud.jimmy:
+            expect(infoBottom, lessThanOrEqualTo(size.height - 3), reason: '$size jimmy info height');
+            expect(s.infoLeft + s.infoWidth, lessThan(u * .215), reason: '$size jimmy info inside panel');
+          case LandscapeHud.lambo:
+            final g = LamboGeometry(size);
+            expect(infoBottom, lessThanOrEqualTo(g.sideCard(true, size).bottom + .5), reason: '$size lambo info height');
+            expect(s.evTop, g.sideCard(false, size).top, reason: 'lambo cards top-aligned');
+            // 右上角的退出全螢幕按鈕（38 點、距邊 4）不壓到右側方向燈
+            final blinkTop = g.right.dy - g.r * 1.12 - g.r * .1;
+            final blinkRight = g.right.dx + g.r * .72;
+            expect(blinkTop > 4 + 38 || blinkRight < size.width - 4 - 38, isTrue, reason: '$size exit vs blinker');
+          default:
+            expect(infoBottom, lessThan(cam.bottom), reason: '$size $style info inside camera');
+            expect(s.infoLeft + s.infoWidth, lessThanOrEqualTo(cam.right), reason: '$size $style info width');
+        }
+      }
+    }
+  });
+
+  for (final style in [LandscapeHud.jimmy, LandscapeHud.bmw, LandscapeHud.benz, LandscapeHud.lambo]) {
+    testWidgets('landscape HUD ${style.name} shows TDX info and events', (tester) async {
+      tester.view.physicalSize = const Size(844, 385);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(() { tester.view.resetPhysicalSize(); tester.view.resetDevicePixelRatio(); });
+      final settings = ViewerSettings()..landscapeHud = style;
+      final state = createMockUIState()..modernOverlay = true;
+      state.applyTdx({
+        'nextSpeed': 38, 'congestion': 'slow',
+        'events': [{'description': '施工 3.0公里 外側車道封閉', 'isCurrentSection': false}],
+        'queue': {'d': 1500, 'len': 3500, 'avg': 28, 'min': 18, 'open': false},
+        'lanes': {'d': 1800, 'speeds': [92, 85, 38]},
+      });
+      await tester.pumpWidget(MaterialApp(theme: ThemeData.dark(),
+        home: AugmentedRoadView(uiState: state, settings: settings, onExit: () {})));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.byType(ClusterTdxInfo), findsOneWidget);
+      expect(find.byType(ClusterTdxEvents), findsOneWidget);
+      expect(find.byIcon(Icons.construction_rounded), findsWidgets); // 施工事件圖示
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
       settings.dispose();

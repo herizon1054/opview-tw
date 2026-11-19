@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:opview/services/viewer_settings.dart' show devOptionsUnlocked;
 
 import '../../../services/parking/parking_catalog.dart';
 import '../../../services/parking/parking_config.dart';
@@ -31,13 +32,15 @@ const _helpParkingTest = '開發測試用：可選 10 km 搜尋半徑，並執�
     '・認證或存取限制可能提前停止\n'
     '・預設關閉，測試完請關閉';
 
-Future<void> showParkingSettings(BuildContext context) => showDialog<void>(
+/// [testMode]：從顯示設定「關於 → TDX 測試模式」開啟時直接進入測試模式
+Future<void> showParkingSettings(BuildContext context, {bool testMode = false}) => showDialog<void>(
   context: context,
-  builder: (_) => const ParkingSettingsDialog(),
+  builder: (_) => ParkingSettingsDialog(initialTestMode: testMode),
 );
 
 class ParkingSettingsDialog extends StatefulWidget {
-  const ParkingSettingsDialog({super.key});
+  final bool initialTestMode;
+  const ParkingSettingsDialog({super.key, this.initialTestMode = false});
   @override
   State<ParkingSettingsDialog> createState() => _ParkingSettingsDialogState();
 }
@@ -53,6 +56,7 @@ class _ParkingSettingsDialogState extends State<ParkingSettingsDialog> {
   @override
   void initState() {
     super.initState();
+    _testMode = widget.initialTestMode;
     _startup.addListener(_updated);
     TdxTrafficService.instance.status.addListener(_updated);
     _load();
@@ -192,7 +196,8 @@ class _ParkingSettingsDialogState extends State<ParkingSettingsDialog> {
                       if (v != null) setState(() => _city = v);
                     },
             ),
-            ListTile(
+            // 開發者選項：顯示設定「關於 opview」連點三下才顯示（已在測試模式時一律顯示，方便關閉）
+            if (devOptionsUnlocked.value || _testMode) ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.science_outlined),
               title: const Text('測試模式'),

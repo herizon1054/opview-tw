@@ -43,6 +43,14 @@ class VisionLead {
   const VisionLead(this.x, this.y, this.prob);
 }
 
+/// 雷達點（comma 端 webrtcd 附在 radarState 的 opviewTracks，v2.0.9）：
+/// d = 前方距離（m，同 dRel）、y = 橫向（m，**右正**；已把雷達 yRel 的左正取負號）、v = 相對速度（m/s）
+class RadarPoint {
+  final int id;
+  final double d, y, v;
+  const RadarPoint(this.id, this.d, this.y, this.v);
+}
+
 /// selfdriveState.personality（LongitudinalPersonality：aggressive @0、standard @1、relaxed @2）
 const _personalityNames = ['aggressive', 'standard', 'relaxed'];
 
@@ -156,6 +164,13 @@ class UIState extends ChangeNotifier {
   bool _leadsV3Warned = false;
   Map<String, dynamic>? leadOne;
   Map<String, dynamic>? leadTwo;
+  /// 雷達點雲（前方 45 m 內、measured；comma 端 10 Hz）。舊版 webrtcd 沒有 → radarPointsSeen = false
+  List<RadarPoint> radarPoints = const [];
+  DateTime? radarPointsAt;
+  bool radarPointsSeen = false;
+  /// 雷達點資料 0.6 秒內才使用
+  List<RadarPoint> get freshRadarPoints => radarPointsAt != null &&
+      DateTime.now().difference(radarPointsAt!).inMilliseconds <= 600 ? radarPoints : const [];
   /// modelV2.leadsV3 全部（橫向 HUD 投影標記用；機率篩選在 cluster_hud.dart）
   final List<VisionLead> visionLeads = [];
 
@@ -327,20 +342,33 @@ class UIState extends ChangeNotifier {
   }
 
   /// 事件位置要顯示的文字與樣式：碰撞注意（紅）> 巡航解除（藍）> 國道車速驟降（黃）> TDX 事件
-  ({String text, bool collision, bool warn, bool disengage}) get eventBanner => eventBannerFor(portrait: false);
+  ({String text, bool collision, bool warn, bool disengage, bool hold}) get eventBanner => eventBannerFor(portrait: false);
 
   /// 儀表介面（直向、橫向）：TDX 事件、車速驟降都在路況卡裡（2026-11-13），道路畫面上方的警示列只剩碰撞注意。
   /// 原版介面沒有路況卡：碰撞注意 > 車速驟降 > TDX 事件都在警示列。[portrait] 保留給呼叫端，目前兩個方向相同。
   /// 巡航解除兩種介面都在警示列（碰撞注意之後）。
-  ({String text, bool collision, bool warn, bool disengage}) eventBannerFor({required bool portrait}) {
+  /// Auto Hold 自動煞車維持中（v2.0.9）：所有介面都在警示列（巡航解除之後），儀表介面 / 原版介面 / 四種橫向 HUD 都看得到。
+  ({String text, bool collision, bool warn, bool disengage, bool hold}) eventBannerFor({required bool portrait}) {
     final c = collisionText;
-    if (c.isNotEmpty) return (text: c, collision: true, warn: false, disengage: false);
+    if (c.isNotEmpty) return (text: c, collision: true, warn: false, disengage: false, hold: false);
     final off = disengageText;
-    if (off.isNotEmpty) return (text: off, collision: false, warn: false, disengage: true);
-    if (modernOverlay) return (text: '', collision: false, warn: false, disengage: false);
+    if (off.isNotEmpty) return (text: off, collision: false, warn: false, disengage: true, hold: false);
+    final h = autoHoldTextFor(portrait: portrait);
+    if (h.isNotEmpty) return (text: h, collision: false, warn: false, disengage: false, hold: true);
+    if (modernOverlay) return (text: '', collision: false, warn: false, disengage: false, hold: false);
     final d = tdxDropText;
-    if (d.isNotEmpty) return (text: d, collision: false, warn: true, disengage: false);
-    return (text: isConnected ? tdxEventText : '', collision: false, warn: false, disengage: false);
+    if (d.isNotEmpty) return (text: d, collision: false, warn: true, disengage: false, hold: false);
+    return (text: isConnected ? tdxEventText : '', collision: false, warn: false, disengage: false, hold: false);
+  }
+
+  /// Auto Hold 煞車保持中（comma 端 OpviewAutoHoldState bit2，且沒有被 opview 暫停）時的警示文字：
+  /// 橫向（一般畫面橫向與四種橫向 HUD）「AUTO HOLD 維持中」、直向「AUTO HOLD 自動煞車維持中」。
+  /// comma 自己的警示（alertText）已經在講 Auto Hold / 維持時不重複顯示。沒有為空字串。
+  String autoHoldTextFor({required bool portrait}) {
+    if (!isConnected || !autoHoldHolding || autoHoldPaused) return '';
+    final a = '$alertText1 $alertText2'.toLowerCase();
+    if (alertSize > 0 && (a.contains('維持') || a.contains('hold'))) return '';
+    return portrait ? 'AUTO HOLD 自動煞車維持中' : 'AUTO HOLD 維持中';
   }
 
   String _spd(int kph) => '${isMetric ? kph : (kph * kmToMile).round()}';
@@ -613,6 +641,17 @@ class UIState extends ChangeNotifier {
     lastRadarAt = now;
     leadOne = data['leadOne'] as Map<String, dynamic>?;
     leadTwo = data['leadTwo'] as Map<String, dynamic>?;
+    final tracks = data['opviewTracks'];
+    if (tracks is List) { // 只有隔一筆附一次（10 Hz），沒附的那筆保留上一次的點
+      radarPointsSeen = true;
+      radarPointsAt = now;
+      radarPoints = [
+        for (final t in tracks)
+          if (t is List && t.length >= 4 && t[1] is num && t[2] is num && t[3] is num)
+            RadarPoint((t[0] as num?)?.toInt() ?? 0, (t[1] as num).toDouble(), -(t[2] as num).toDouble(),
+                (t[3] as num).toDouble()),
+      ];
+    }
     _leadStatsSince ??= now;
     _leadMsgs++;
     if (leadPresent(leadOne)) _leadOneCount++;

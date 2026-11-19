@@ -741,6 +741,7 @@ class MainActivity: FlutterActivity() {
 
     override fun onDestroy() {
         OpviewKeepAliveService.stop(this)
+        ObjectDetector.dispose()
         beepClip?.track?.release()
         beepClip = null
         voiceClips.values.forEach { it.track.release() }
@@ -853,6 +854,7 @@ class MainActivity: FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        ObjectDetector.register(flutterEngine, this) // 吉米 HUD 車種辨識（EfficientDet-Lite0）
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             if (call.method == "setKeepScreenOn") {
                 val enabled = call.arguments as? Boolean ?: true
