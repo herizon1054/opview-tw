@@ -3,14 +3,19 @@
 // 性能模式「車型 3D 辨識」開啟時取代所有道路畫面的相機影像：一般畫面（直向 / 橫向）與橫向 HUD 三種樣式的中央。
 //   ・虛擬追車視角：攝影機在本車後方 24 m、高 7 m、俯角 0.27 rad；18 m 以外的距離壓縮 0.6 倍，
 //     讓 60–80 m 的目標不會小到看不見（車道線與目標用同一個壓縮，位置關係不變）
-//   ・三條車道：本車道中心沿 modelV2 路徑（position）彎曲；車道寬取左右車道線（laneLines[1]、[2]）
-//     在 10 m 處的間距（兩條機率都 ≥ 0.4 才用，限制 2.8–4.2 m，否則 3.6 m），慢慢平滑
+//   ・三條車道：照 modelV2 的 4 條車道線（laneLines[0]–[3]，機率 ≥ 0.3）實際位置畫，跟目標同一個座標（本車為原點、右正），
+//     旁邊車輛在哪條車道就畫在哪條車道。看不到的線用相鄰線 ± 車道寬補（車道寬取 laneLines[1]、[2] 在 10 m 處的間距，
+//     限制 2.8–4.2 m，否則 3.6 m，慢慢平滑）；4 條都看不到才退回「模型路徑 ± 車道寬」。
+//     （2026-11-20 修正：原本一律以規劃路徑為中心硬畫三條，變換車道、彎道內切或車子偏離車道中央時整組車道跟著位移，
+//       旁邊的車看起來壓線或在錯的車道；只有前車因為也在路徑上才看起來對）
 //   ・車道線：外側實線、內側虛線（4 m 線 6 m 空白），依本車車速捲動
-//   ・目標：radarState.leadOne（一律）/ leadTwo、leadsV3（信心度 ≥ 0.4），加上相機車種辨識的目標；
-//     雷達 / 模型目標若和相機目標位置相符（融合），用相機辨識的車種畫；沒配到的雷達目標畫成「未分類」
-//     （carrot：雷達目標沒有相機配對就不分類）
+//   ・目標：radarState.leadOne / leadTwo、leadsV3（信心度 ≥ 0.4），加上相機車種辨識的目標；
+//     雷達 / 模型目標若和相機目標位置相符（融合），用相機辨識的車種畫。
+//     只有雷達看到、相機沒辨識出來（或分數未達 0.35，相機目標本身就不會產生）的目標當作沒有，不畫
+//     （v2.0.9 依使用者需求；原本畫成「未分類」。與 carrot 不同：carrot 會畫未分類的雷達目標）。
+//     模型（leadsV3、沒有雷達的視覺前車）沒配到相機車種時仍畫成「未分類」
 //   ・雷達點雲（v2.0.9，comma 端 webrtcd 附在 radarState 的 opviewTracks，40 m 內）：相機車輛目標配到雷達點時
-//     改用雷達的距離 / 橫向；只有雷達看到的「移動中」目標畫成未分類（靜止點多半是護欄，不畫）
+//     改用雷達的距離 / 橫向；只有雷達點、沒有相機目標的不畫
 //   ・車種模型：小車、貨車、大客車、機車、單車、行人（低多邊形方塊，畫家演算法由遠到近）
 //   ・方向燈：目標車道畫箭頭；盲點：相鄰車道本車旁邊染紅
 
@@ -26,7 +31,7 @@ import 'model_renderer.dart' show leadBoxRed, leadBoxRedDistance;
 
 // ───────────────────────── 場景（融合） ─────────────────────────
 
-/// radar = 只有雷達點雲看到（opviewTracks），相機沒認出來
+/// radar：保留給舊版（v2.0.9 起只有雷達看到的目標不畫，不再產生這種目標）
 enum SceneKind { lead1, lead2, vision, camera, radar }
 
 class SceneObject {
@@ -54,11 +59,6 @@ bool radarPointMatch(double camD, double camY, RadarPoint p) =>
 
 /// 雷達點雲只用 40 m 內（comma 端送 45 m，多 5 m 給配對容錯）
 const radarPointRange = 40.0;
-
-/// 單獨畫雷達點（沒有相機 / 模型目標）的條件：40 m 內、橫向 ±6 m（左右各一車道）、絕對速度 > 1.5 m/s。
-/// 靜止的雷達點多半是護欄、號誌桿，不畫（靜止的車由相機辨識補上）
-bool radarOnlyVisible(RadarPoint p, double vEgo) =>
-    p.d <= radarPointRange && p.y.abs() <= 6 && (p.v + vEgo).abs() > 1.5;
 
 class _CamView {
   final CameraObject obj;
@@ -103,6 +103,8 @@ List<SceneObject> buildLaneScene(UIState s, List<CameraObject> camera, {DateTime
       final cost = (t.d - c.d).abs() / math.max(2.5, .25 * t.d) + (t.y - c.y).abs() / 1.2;
       if (cost < bestCost) { bestCost = cost; best = c; }
     }
+    // 只有雷達看到、相機沒辨識出車種 → 當作沒有（不畫未分類）
+    if (best == null && t.radar) continue;
     if (best != null) used.add(best);
     final a = switch (t.kind) {
       ClusterTargetKind.lead1 => aLead(s.leadOne),
@@ -128,12 +130,7 @@ List<SceneObject> buildLaneScene(UIState s, List<CameraObject> camera, {DateTime
     }
   }
 
-  // 4) 只有雷達看到的移動目標：未分類（carrot：雷達目標沒有相機配對就不分類）
-  for (final p in points) {
-    if (usedPoints.contains(p) || !radarOnlyVisible(p, s.vEgo)) continue;
-    if (out.any((o) => (o.d - p.d).abs() < 4 && (o.y - p.y).abs() < 1.5)) continue; // 已是前車 / 已畫
-    out.add(SceneObject(cls: RoadClass.unknown, kind: SceneKind.radar, d: p.d, y: p.y, radar: true));
-  }
+  // 只有雷達點雲看到（沒有相機目標配到）的點不畫：相機沒辨識出來就當作沒有
   out.sort((a, b) => b.d.compareTo(a.d)); // 由遠到近
   return out;
 }
@@ -231,6 +228,51 @@ double _interp(double x, List<double> xs, List<double> ys) {
 
 double _smoothLaneWidth = 3.6;
 
+/// 車道線位置（相機座標 x = d + 1.52；右正）。i = 0 左外、1 左、2 右、3 右外
+class LaneLines {
+  final double Function(double d) l0, l1, l2, l3;
+  /// 4 條都看不到、退回模型路徑時為 false
+  final bool fromModel;
+  const LaneLines(this.l0, this.l1, this.l2, this.l3, this.fromModel);
+}
+
+/// 由 modelV2 laneLines 組出 4 條車道線；機率 < 0.3 的線用相鄰線 ± 車道寬補，
+/// 補出來或量到的寬度不合理（< 2.5 或 > 5 m）也改用車道寬，避免外側線亂跳
+LaneLines laneLinesFrom(UIState s, double laneW, double Function(double) center, {bool stale = false}) {
+  bool ok(int i) => !stale && s.laneLineProbs.length > i && s.laneLineProbs[i] >= .3 &&
+      s.laneLineX[i].length > 2 && s.laneLineY[i].length == s.laneLineX[i].length;
+  double Function(double)? line(int i) =>
+      ok(i) ? (double d) => _interp(math.max(0, d + radarToCamera), s.laneLineX[i], s.laneLineY[i]) : null;
+  final m1 = line(1), m2 = line(2);
+  final fromModel = m1 != null || m2 != null;
+  late final double Function(double) l1, l2;
+  if (m1 != null && m2 != null) {
+    l1 = m1;
+    // 本車道寬不合理時以左線為準
+    l2 = (d) { final y = m2(d), w = y - m1(d); return w > 2.5 && w < 5 ? y : m1(d) + laneW; };
+  } else if (m1 != null) {
+    l1 = m1; l2 = (d) => m1(d) + laneW;
+  } else if (m2 != null) {
+    l2 = m2; l1 = (d) => m2(d) - laneW;
+  } else {
+    l1 = (d) => center(d) - laneW / 2; l2 = (d) => center(d) + laneW / 2;
+  }
+  final m0 = line(0), m3 = line(3);
+  double l0(double d) {
+    final inner = l1(d);
+    if (m0 == null) return inner - laneW;
+    final y = m0(d), w = inner - y;
+    return w > 2.5 && w < 5 ? y : inner - laneW;
+  }
+  double l3(double d) {
+    final inner = l2(d);
+    if (m3 == null) return inner + laneW;
+    final y = m3(d), w = y - inner;
+    return w > 2.5 && w < 5 ? y : inner + laneW;
+  }
+  return LaneLines(l0, l1, l2, l3, fromModel);
+}
+
 /// 車道寬（m）：左右車道線 10 m 處的間距，限制 2.8–4.2，平滑
 double laneWidthFrom(UIState s) {
   var target = 3.6;
@@ -272,28 +314,29 @@ class LaneModelPainter extends CustomPainter {
     final engaged = state.status == UIStatus.engaged;
     final laneW = laneWidthFrom(state);
 
-    // 本車道中心：模型路徑（相機座標 x = d + 1.52）；太遠沒有資料就沿用最後一點
+    // 模型路徑（相機座標 x = d + 1.52）：只在 4 條車道線都看不到時當本車道中心
     final hasPath = state.pathX.length > 2 && state.pathY.length > 2 && !stale;
     double center(double d) => hasPath ? _interp(math.max(0, d + radarToCamera), state.pathX, state.pathY) : 0;
+    // 車道線：照模型偵測到的實際位置（和目標同一個座標），見 laneLinesFrom
+    final ln = laneLinesFrom(state, laneW, center, stale: stale);
 
     _sky(canvas, size, cam, accent);
 
     // 取樣點（近密遠疏）
     final near = cam.near;
     final ds = <double>[for (var i = 0; i <= 44; i++) near + math.pow(i / 44, 1.5).toDouble() * (_far - near)];
-    List<Offset> edge(double off) => [
-      for (final d in ds) cam.project(d, center(d) + off, 0) ?? Offset.zero];
+    List<Offset> edge(double Function(double) y, [double off = 0]) => [
+      for (final d in ds) cam.project(d, y(d) + off, 0) ?? Offset.zero];
 
-    // 路面
-    final half = laneW * 1.5;
-    final left = edge(-half - .8), right = edge(half + .8);
+    // 路面（外側車道線再往外 0.8 m）
+    final left = edge(ln.l0, -.8), right = edge(ln.l3, .8);
     final road = Path()..addPolygon([...left, ...right.reversed], true);
     canvas.drawPath(road, Paint()..shader = ui.Gradient.linear(
       Offset(0, cam.horizonY), Offset(0, size.height),
       [const Color(0xFF141B26), const Color(0xFF26303E)]));
 
     // 本車道（啟用時主色，未啟用灰色）
-    final egoL = edge(-laneW / 2), egoR = edge(laneW / 2);
+    final egoL = edge(ln.l1), egoR = edge(ln.l2);
     final egoColor = stale ? const Color(0xFF3A4350) : engaged ? accent : const Color(0xFF8A96A8);
     final lanePath = Path()..addPolygon([...egoL, ...egoR.reversed], true);
     canvas.drawPath(lanePath, Paint()..shader = ui.Gradient.linear(
@@ -301,19 +344,19 @@ class LaneModelPainter extends CustomPainter {
       [egoColor.withAlpha(0x66), egoColor.withAlpha(0x18), egoColor.withAlpha(0)], [0, .55, 1]));
 
     // 盲點（相鄰車道本車旁）
-    if (!stale && state.leftBlindspot) _laneTint(canvas, cam, center, -laneW, laneW, const Color(0x70FF3B30));
-    if (!stale && state.rightBlindspot) _laneTint(canvas, cam, center, laneW, laneW, const Color(0x70FF3B30));
+    if (!stale && state.leftBlindspot) _laneTint(canvas, cam, ln.l0, ln.l1, const Color(0x70FF3B30));
+    if (!stale && state.rightBlindspot) _laneTint(canvas, cam, ln.l2, ln.l3, const Color(0x70FF3B30));
 
     // 車道線：外側實線、內側虛線（捲動）
-    _solidLine(canvas, cam, center, -half);
-    _solidLine(canvas, cam, center, half);
-    _dashedLine(canvas, cam, center, -laneW / 2);
-    _dashedLine(canvas, cam, center, laneW / 2);
+    _solidLine(canvas, cam, ln.l0);
+    _solidLine(canvas, cam, ln.l3);
+    _dashedLine(canvas, cam, ln.l1);
+    _dashedLine(canvas, cam, ln.l2);
 
-    // 方向燈：目標車道箭頭
+    // 方向燈：目標車道（相鄰車道中央）箭頭
     if (!stale && blinkOn) {
-      if (state.leftBlinker) _chevrons(canvas, cam, center, -laneW);
-      if (state.rightBlinker) _chevrons(canvas, cam, center, laneW);
+      if (state.leftBlinker) _chevrons(canvas, cam, (d) => (ln.l0(d) + ln.l1(d)) / 2);
+      if (state.rightBlinker) _chevrons(canvas, cam, (d) => (ln.l2(d) + ln.l3(d)) / 2);
     }
 
     // 目標（由遠到近），再畫本車，最後畫標籤（前車 L1 優先，其他重疊時往上移一格，仍重疊就不畫）
@@ -347,13 +390,13 @@ class LaneModelPainter extends CustomPainter {
 
   double _fade(double d) => (1 - (d - 55) / (_far - 55)).clamp(0.0, 1.0);
 
-  void _strip(Canvas c, LaneCamera cam, double Function(double) center, double off, double d0, double d1,
+  void _strip(Canvas c, LaneCamera cam, double Function(double) line, double d0, double d1,
       double width, Color color) {
     final pts = <Offset>[], back = <Offset>[];
     const steps = 4;
     for (var i = 0; i <= steps; i++) {
       final d = d0 + (d1 - d0) * i / steps;
-      final a = cam.project(d, center(d) + off - width / 2, 0), b = cam.project(d, center(d) + off + width / 2, 0);
+      final a = cam.project(d, line(d) - width / 2, 0), b = cam.project(d, line(d) + width / 2, 0);
       if (a == null || b == null) return;
       pts.add(a);
       back.add(b);
@@ -364,25 +407,25 @@ class LaneModelPainter extends CustomPainter {
       Paint()..color = color.withAlpha((color.a * 255 * alpha).round().clamp(0, 255)));
   }
 
-  void _solidLine(Canvas c, LaneCamera cam, double Function(double) center, double off) {
+  void _solidLine(Canvas c, LaneCamera cam, double Function(double) line) {
     for (var d = cam.near; d < _far; d += 6) {
-      _strip(c, cam, center, off, d, d + 6.2, .16, const Color(0xE6E9EEF5));
+      _strip(c, cam, line, d, d + 6.2, .16, const Color(0xE6E9EEF5));
     }
   }
 
-  void _dashedLine(Canvas c, LaneCamera cam, double Function(double) center, double off) {
+  void _dashedLine(Canvas c, LaneCamera cam, double Function(double) line) {
     final phase = odo % 10;
     for (var s = cam.near - 10 - phase; s < _far; s += 10) {
       final d0 = math.max(cam.near, s), d1 = s + 4;
       if (d1 <= d0) continue;
-      _strip(c, cam, center, off, d0, d1, .15, const Color(0xCCE9EEF5));
+      _strip(c, cam, line, d0, d1, .15, const Color(0xCCE9EEF5));
     }
   }
 
-  void _laneTint(Canvas c, LaneCamera cam, double Function(double) center, double off, double laneW, Color color) {
+  void _laneTint(Canvas c, LaneCamera cam, double Function(double) yl, double Function(double) yr, Color color) {
     final l = <Offset>[], r = <Offset>[];
     for (var d = -8.0; d <= 4; d += 2) {
-      final a = cam.project(d, center(d) + off - laneW / 2, 0), b = cam.project(d, center(d) + off + laneW / 2, 0);
+      final a = cam.project(d, yl(d), 0), b = cam.project(d, yr(d), 0);
       if (a == null || b == null) return;
       l.add(a);
       r.add(b);
@@ -391,10 +434,10 @@ class LaneModelPainter extends CustomPainter {
   }
 
   /// 方向燈：目標車道上三個往前的 V 形箭頭
-  void _chevrons(Canvas c, LaneCamera cam, double Function(double) center, double off) {
+  void _chevrons(Canvas c, LaneCamera cam, double Function(double) mid) {
     const amber = Color(0xFFFFB547);
     for (final d in [4.0, 10.0, 16.0]) {
-      final y = center(d) + off;
+      final y = mid(d);
       final pts = [cam.project(d, y - .9, 0), cam.project(d + 1.4, y, 0), cam.project(d, y + .9, 0),
         cam.project(d + .6, y + .9, 0), cam.project(d + 2.0, y, 0), cam.project(d + .6, y - .9, 0)];
       if (pts.any((e) => e == null)) continue;

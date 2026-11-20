@@ -44,7 +44,32 @@ void main() {
     expect(tr.alive(t0.add(const Duration(milliseconds: 1700))), isEmpty);
   });
 
-  test('radar lead takes the camera class when positions match; unmatched stays unknown', () {
+  test('tracker keeps one track when the class flickers and shows the class seen most', () {
+    final tr = ObjectTracker();
+    final t0 = DateTime(2026, 11, 20, 8);
+    var t = t0;
+    // 同一台車：小車、偶爾被認成貨車
+    for (final c in [RoadClass.car, RoadClass.truck, RoadClass.car, RoadClass.car, RoadClass.truck]) {
+      tr.update([(c, .6, 25.0, 0.2)], t);
+      t = t.add(const Duration(milliseconds: 200));
+    }
+    expect(tr.tracks.length, 1);
+    expect(tr.tracks.first.cls, RoadClass.car);
+    // 行人不會配到車輛的追蹤
+    tr.update([(RoadClass.person, .6, 25.0, 0.2)], t);
+    expect(tr.tracks.length, 2);
+  });
+
+  test('class is corrected by estimated real height', () {
+    expect(correctClassByHeight(RoadClass.truck, 1.7), RoadClass.car);   // 休旅車 / 皮卡被認成貨車
+    expect(correctClassByHeight(RoadClass.bus, 2.2), RoadClass.truck);   // 廂型車被認成大客車
+    expect(correctClassByHeight(RoadClass.bus, 3.1), RoadClass.bus);
+    expect(correctClassByHeight(RoadClass.car, 3.2), RoadClass.truck);
+    expect(correctClassByHeight(RoadClass.truck, 1.7, truncated: true), RoadClass.truck); // 框被畫面頂端截斷不修正
+    expect(correctClassByHeight(RoadClass.motorcycle, 1.2), RoadClass.motorcycle);
+  });
+
+  test('radar lead takes the camera class when positions match; unmatched radar target is not drawn', () {
     final now = DateTime.now();
     final s = UIState()
       ..lastRadarAt = now
@@ -56,17 +81,17 @@ void main() {
       CameraObject(2, RoadClass.person, 12, 4.0, .6, now)..hits = 2, // 行人：不融合，單獨顯示
     ];
     final scene = buildLaneScene(s, cam, now: now);
-    expect(scene.map((o) => o.d).toList(), [40, 25, 12]); // 由遠到近
+    expect(scene.map((o) => o.d).toList(), [40, 12]); // 由遠到近；leadTwo 只有雷達看到、相機沒辨識 → 不畫
     final lead = scene.firstWhere((o) => o.kind == SceneKind.lead1);
     expect(lead.cls, RoadClass.bus);
     expect(lead.classified, isTrue);
     expect(lead.braking, isTrue);
     expect(lead.y, -0.3); // 雷達位置（yRel 左正 → 右正）
-    expect(scene.firstWhere((o) => o.kind == SceneKind.lead2).cls, RoadClass.unknown);
+    expect(scene.where((o) => o.kind == SceneKind.lead2), isEmpty);
     expect(scene.firstWhere((o) => o.kind == SceneKind.camera).cls, RoadClass.person);
   });
 
-  test('camera vehicles snap to radar points within 40 m; moving radar-only points become unknown', () {
+  test('camera vehicles snap to radar points within 40 m; radar-only points are not drawn', () {
     final now = DateTime.now();
     final s = UIState()
       ..lastRadarAt = now
@@ -88,10 +113,39 @@ void main() {
     expect(truck.d, 31.0);
     expect(truck.y, 3.4);
     expect(truck.radar, isTrue);
-    final radarOnly = scene.where((o) => o.kind == SceneKind.radar).toList();
-    expect(radarOnly.length, 1);
-    expect(radarOnly.first.d, 18.0);
-    expect(radarOnly.first.cls, RoadClass.unknown);
+    // 左車道往前開的雷達點（18 m）相機沒辨識 → 不畫；只剩配到雷達點的貨車
+    expect(scene.length, 1);
+    expect(scene.where((o) => o.kind == SceneKind.radar || o.cls == RoadClass.unknown), isEmpty);
+  });
+
+  test('lanes follow the model lane lines, not the planned path', () {
+    final s = UIState();
+    final xs = [for (var i = 0; i <= 20; i++) i * 5.0];
+    // 本車偏右 0.6 m：左線 -2.4、右線 +1.2；左外線 -6.0；右外線機率太低 → 用右線 + 車道寬補
+    final ys = [-6.0, -2.4, 1.2, 9.0];
+    for (var i = 0; i < 4; i++) {
+      s.laneLineX[i]..clear()..addAll(xs);
+      s.laneLineY[i]..clear()..addAll([for (final _ in xs) ys[i]]);
+    }
+    s.laneLineProbs.setAll(0, [.8, .9, .9, .1]);
+    double path(double d) => 1.5; // 規劃路徑偏到右邊（例如準備變換車道）：車道不能跟著位移
+    final ln = laneLinesFrom(s, 3.6, path);
+    expect(ln.fromModel, isTrue);
+    expect(ln.l1(20), closeTo(-2.4, 1e-9));
+    expect(ln.l2(20), closeTo(1.2, 1e-9));
+    expect(ln.l0(20), closeTo(-6.0, 1e-9));
+    expect(ln.l3(20), closeTo(1.2 + 3.6, 1e-9));
+    // 右側車道中央（y ≈ 3.0）的車要落在右線和右外線之間
+    expect(3.0 > ln.l2(20) && 3.0 < ln.l3(20), isTrue);
+    // 外側線寬度不合理（左外線離左線 0.5 m）→ 改用車道寬
+    s.laneLineY[0]..clear()..addAll([for (final _ in xs) -2.9]);
+    expect(laneLinesFrom(s, 3.6, path).l0(20), closeTo(-2.4 - 3.6, 1e-9));
+    // 4 條都看不到 → 退回模型路徑 ± 半個車道寬
+    s.laneLineProbs.setAll(0, [0, 0, 0, 0]);
+    final fb = laneLinesFrom(s, 3.6, path);
+    expect(fb.fromModel, isFalse);
+    expect(fb.l1(20), closeTo(1.5 - 1.8, 1e-9));
+    expect(fb.l2(20), closeTo(1.5 + 1.8, 1e-9));
   });
 
   test('lane camera puts the horizon high and the ego car near the bottom', () {

@@ -12,6 +12,12 @@
 //   ・融合距離門檻放寬為 max(2.5, 0.25·距離) m、橫向 1.2 m：單一相機平地投影在 40 m 外誤差可達數公尺，
 //     carrot 的 min(2, 0.6+0.03x) 只配得到近距離；也沒有比對速度差（相機追蹤的速度太抖）
 //   ・追蹤用貪婪最近鄰（carrot 用匈牙利演算法）：目標數少（≤ 24），結果幾乎相同
+//   ・（2026-11-20 準確度修正，車型常認錯）
+//     - 影像切成兩塊正方形（左右各一，中間重疊）分別推論，比例不變（carrot / MediaPipe 把整張 16:10 拉伸成正方形，
+//       車子被橫向壓扁 1.6 倍，小車常被認成貨車 / 大客車），見 ObjectDetector.kt
+//     - 小車 / 貨車 / 大客車跨類別合併、騎士不另外當行人（ObjectDetector.kt）
+//     - 追蹤配對只要求同一組類別（carrot 要求完全相同），車種用累積分數決定（CameraObject.vote）
+//     - 用估計的實際高度修正車種（correctClassByHeight）
 //   ・雷達點雲（opviewTracks，comma 端 10 Hz、45 m 內）：相機車輛目標配到雷達點就用雷達位置，
 //     門檻 |Δd| ≤ max(2, 0.12·d)、|Δy| ≤ 1.0（lane_model_view.dart buildLaneScene）
 
@@ -64,13 +70,50 @@ class Detection {
 /// 追蹤中的相機目標。d = 前方距離（m，同 radarState.dRel：從雷達 / 車頭算）、y = 橫向（m，右正）
 class CameraObject {
   final int id;
-  final RoadClass cls;
+  /// 顯示的類別：各類別累積分數（每次衰減 0.85）最高者，要多 20% 才換。同一台車偶爾被認成別的車種不會跟著跳
+  RoadClass cls;
   double d, y, score;
   int hits;
   DateTime lastSeen;
-  CameraObject(this.id, this.cls, this.d, this.y, this.score, this.lastSeen) : hits = 1;
+  final Map<RoadClass, double> votes;
+  CameraObject(this.id, this.cls, this.d, this.y, this.score, this.lastSeen) : hits = 1, votes = {cls: score};
   /// 連續看到 2 次以上才顯示（carrot：confirmed）
   bool get confirmed => hits >= 2;
+
+  void vote(RoadClass c, double s) {
+    votes.updateAll((_, v) => v * .85);
+    votes[c] = (votes[c] ?? 0) + s;
+    var best = cls;
+    for (final e in votes.entries) {
+      if (e.value > (votes[best] ?? 0)) best = e.key;
+    }
+    // 要比目前的類別多 20% 才換，避免交替出現時來回跳
+    if (best != cls && (votes[best] ?? 0) > (votes[cls] ?? 0) * 1.2) cls = best;
+  }
+}
+
+/// 追蹤配對用的類別組：小車 / 貨車 / 大客車同一組、機車 / 單車同一組、行人自己一組
+/// （carrot 要求類別完全相同；opview 放寬，車種靠累積分數決定，見 CameraObject.vote）
+int roadClassGroup(RoadClass c) => switch (c) {
+  RoadClass.car || RoadClass.truck || RoadClass.bus => 2,
+  RoadClass.motorcycle || RoadClass.bicycle => 1,
+  _ => 0,
+};
+
+/// 用估計的實際高度修正車種（m）：COCO 的「truck」常把休旅車、皮卡、廂型車算進去，
+/// 「bus」也常誤判廂型車。框高（像素）÷ 焦距 × 距離 ≈ 實際高度
+///   ・貨車 / 大客車 < 2.0 m → 小車；大客車 < 2.4 m → 貨車
+///   ・小車 > 2.8 m → 貨車
+/// 框上緣貼著畫面頂端（被截斷）時不修正
+RoadClass correctClassByHeight(RoadClass c, double heightM, {bool truncated = false}) {
+  if (truncated || !heightM.isFinite || heightM <= 0) return c;
+  return switch (c) {
+    RoadClass.truck when heightM < 2.0 => RoadClass.car,
+    RoadClass.bus when heightM < 2.0 => RoadClass.car,
+    RoadClass.bus when heightM < 2.4 => RoadClass.truck,
+    RoadClass.car when heightM > 2.8 => RoadClass.truck,
+    _ => c,
+  };
 }
 
 // ───────────────────────── 地面投影 ─────────────────────────
@@ -129,7 +172,7 @@ class ObjectTracker {
       CameraObject? best;
       var bestCost = double.infinity;
       for (final t in tracks) {
-        if (used.contains(t) || t.cls != cls) continue; // carrot：類別要相同
+        if (used.contains(t) || roadClassGroup(t.cls) != roadClassGroup(cls)) continue; // 同一組類別才配對
         final gx = math.max(3.0, 0.15 * d), gy = 1.5;
         final dx = (t.d - d).abs(), dy = (t.y - y).abs();
         if (dx > gx || dy > gy) continue;
@@ -141,6 +184,7 @@ class ObjectTracker {
         best.d = best.d * .5 + d * .5;
         best.y = best.y * .5 + y * .5;
         best.score = math.max(score, best.score * .8);
+        best.vote(cls, score);
         best.hits++;
         best.lastSeen = now;
       } else {
@@ -411,8 +455,11 @@ List<(RoadClass, double, double, double)> projectDetections(List<Detection> dets
     if (g == null) continue;
     final (x, y) = g;
     if (x < detMinRange || x > detMaxRange || y.abs() > detMaxLateral) continue;
+    // 估計實際高度修正車種
+    final heightM = (d.y1 - d.y0) * cam.height / cam.focalLength * x;
+    final cls = correctClassByHeight(d.cls, heightM, truncated: d.y0 < .01);
     // 框底是車尾的地面接觸點；d 換成 radarState.dRel 的基準（雷達在相機前 1.52 m）
-    out.add((d.cls, d.score, x - radarToCamera, y));
+    out.add((cls, d.score, x - radarToCamera, y));
   }
   return out;
 }

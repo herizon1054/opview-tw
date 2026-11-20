@@ -24,6 +24,7 @@ package org.dragonpilot.opview
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -251,9 +252,14 @@ class ObjectDetector private constructor(private val context: Context) {
         }
     }
 
+    // 2026-11-20 準確度修正（車型常認錯）：
+    //   1. 不再把整張 16:10 畫面直接拉伸成 320×320——車子被橫向壓扁 1.6 倍，看起來又高又窄，小車常被認成貨車 / 大客車。
+    //      改成切兩塊「正方形」（高 × 高，左右各一塊，中間重疊），比例不變、物體也放大約 1.6 倍，各推論一次再合併。
+    //      畫面接近正方形（寬 / 高 ≤ 1.15）時只切中間一塊。與 MediaPipe（整張拉伸）刻意不同。
+    //   2. 車輛類（小車 / 貨車 / 大客車）跨類別合併：同一台車同時被認成小車和貨車時只留分數高的；機車 / 單車同理
+    //   3. 機車 / 單車上的騎士（行人框大半疊在機車框上）不另外當行人
     private fun detect(jpeg: ByteArray, minScore: Float, accel: String): Map<String, Any>? {
         if (!ensureLoaded(accel)) return null
-        val itp = interpreter!!
         val t0 = SystemClock.elapsedRealtime()
 
         // 解碼：先讀尺寸，再用 inSampleSize 降到 ≥ 640 寬（carrot 擷取上限 640），省記憶體
@@ -264,11 +270,64 @@ class ObjectDetector private constructor(private val context: Context) {
         while (bounds.outWidth / (sample * 2) >= 640) sample *= 2
         val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size,
             BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888 }) ?: return null
-        val scaled = Bitmap.createScaledBitmap(decoded, SIZE, SIZE, true) // 直接拉伸成 320×320（雙線性）
-        if (scaled !== decoded) decoded.recycle()
-        scaled.getPixels(pixels, 0, SIZE, 0, 0, SIZE, SIZE)
-        scaled.recycle()
+        val fw = decoded.width; val fh = decoded.height
+        val side = min(fw, fh)
+        // 正方形切塊的左上角（影像像素）
+        val tiles: List<Pair<Int, Int>> = when {
+            fw.toFloat() / fh > 1.15f -> listOf(0 to 0, (fw - side) to 0)
+            fh.toFloat() / fw > 1.15f -> listOf(0 to 0, 0 to (fh - side))
+            else -> listOf((fw - side) / 2 to (fh - side) / 2)
+        }
 
+        val cand = ArrayList<FloatArray>() // [cls, score, x0, y0, x1, y1]（整張畫面 0–1 正規化）
+        var inferMs = 0L
+        for ((tx, ty) in tiles) {
+            val m = Matrix().apply { setScale(SIZE.toFloat() / side, SIZE.toFloat() / side) }
+            val tile = Bitmap.createBitmap(decoded, tx, ty, side, side, m, true)
+            // createBitmap 在「整張、不縮放」時會直接回傳原圖，不能回收（下一塊還要用）
+            val sq = if (tile.width == SIZE && tile.height == SIZE) tile
+                     else Bitmap.createScaledBitmap(tile, SIZE, SIZE, true).also { if (it !== tile && tile !== decoded) tile.recycle() }
+            sq.getPixels(pixels, 0, SIZE, 0, 0, SIZE, SIZE)
+            if (sq !== decoded) sq.recycle()
+            val ti = SystemClock.elapsedRealtime()
+            runModel()
+            inferMs += SystemClock.elapsedRealtime() - ti
+            decodeTile(minScore, tx, ty, side, fw, fh, tiles.size > 1, cand)
+        }
+        decoded.recycle()
+        cand.sortByDescending { it[1] }
+
+        // 合併：同一組類別（車輛 / 二輪 / 行人）IoU > 0.5，或小框有 70% 以上在大框裡（切塊邊緣被截半的同一台車）
+        val kept = ArrayList<FloatArray>()
+        for (c in cand) {
+            val g = group(c[0].toInt())
+            if (kept.any { group(it[0].toInt()) == g && (iou(it, c) > IOU || ioMin(it, c) > 0.7f) }) continue
+            kept.add(c)
+        }
+        // 騎士：行人框有 50% 以上疊在機車 / 單車框上 → 不另外當行人
+        val riders = kept.filter { it[0] == 1f || it[0] == 3f }
+        val result = kept.filter { p -> p[0] != 0f || riders.none { r -> overlapOf(p, r) > 0.5f } }.take(MAX_RESULTS)
+        val t2 = SystemClock.elapsedRealtime()
+
+        return mapOf(
+            "width" to bounds.outWidth,
+            "height" to bounds.outHeight,
+            "inferMs" to inferMs.toInt(),
+            "totalMs" to (t2 - t0).toInt(),
+            "tiles" to tiles.size,
+            "backend" to backend,
+            "gpuNote" to (gpuNote ?: ""),
+            "bench" to (benchMs ?: ""),
+            "objects" to result.map {
+                mapOf("cls" to (NAMES[it[0].toInt()] ?: "car"), "score" to it[1].toDouble(),
+                    "x0" to it[2].toDouble(), "y0" to it[3].toDouble(), "x1" to it[4].toDouble(), "y1" to it[5].toDouble())
+            },
+        )
+    }
+
+    /// pixels → 輸入張量 → 推論
+    private fun runModel() {
+        val itp = interpreter!!
         val inBuf = input!!
         inBuf.rewind()
         for (p in pixels) {
@@ -283,16 +342,18 @@ class ObjectDetector private constructor(private val context: Context) {
         val bo = boxOut!!; val so = scoreOut!!
         bo.rewind(); so.rewind()
         itp.runForMultipleInputsOutputs(arrayOf<Any>(inBuf), mapOf<Int, Any>(boxIndex to bo, scoreIndex to so))
-        val t1 = SystemClock.elapsedRealtime()
-
         bo.rewind(); so.rewind()
-        val boxes = bo.asFloatBuffer()
-        val scores = so.asFloatBuffer()
+    }
+
+    /// 解一塊的輸出，換成整張畫面座標加進 [out]。
+    /// 多塊時：框貼著切塊「內側」邊緣（被截斷）而且另一塊看得到完整的 → 丟掉，交給另一塊
+    private fun decodeTile(minScore: Float, tx: Int, ty: Int, side: Int, fw: Int, fh: Int, multi: Boolean,
+                           out: ArrayList<FloatArray>) {
+        val boxes = boxOut!!.asFloatBuffer()
+        val scores = scoreOut!!.asFloatBuffer()
         val anc = anchors!!
         val n = anc.size / 4
-
-        // 候選：每個 anchor 取「想要的類別」裡分數最高者
-        val cand = ArrayList<FloatArray>() // [cls, score, x0, y0, x1, y1]（0–1 正規化）
+        val edge = 0.01f
         for (i in 0 until n) {
             var best = -1; var bestScore = minScore
             val base = i * NUM_CLASSES
@@ -301,40 +362,55 @@ class ObjectDetector private constructor(private val context: Context) {
                 if (s >= bestScore) { bestScore = s; best = c }
             }
             if (best < 0) continue
-            val ty = boxes.get(i * 4); val tx = boxes.get(i * 4 + 1)
+            val tyv = boxes.get(i * 4); val txv = boxes.get(i * 4 + 1)
             val th = boxes.get(i * 4 + 2); val tw = boxes.get(i * 4 + 3)
             val ay = anc[i * 4]; val ax = anc[i * 4 + 1]; val ah = anc[i * 4 + 2]; val aw = anc[i * 4 + 3]
-            val yc = ty * ah + ay; val xc = tx * aw + ax
+            val yc = tyv * ah + ay; val xc = txv * aw + ax
             val h = exp(th) * ah; val w = exp(tw) * aw
-            val x0 = (xc - w / 2).coerceIn(0f, 1f); val x1 = (xc + w / 2).coerceIn(0f, 1f)
-            val y0 = (yc - h / 2).coerceIn(0f, 1f); val y1 = (yc + h / 2).coerceIn(0f, 1f)
-            if (x1 - x0 < 0.004f || y1 - y0 < 0.004f) continue
-            cand.add(floatArrayOf(best.toFloat(), bestScore, x0, y0, x1, y1))
+            val bx0 = (xc - w / 2).coerceIn(0f, 1f); val bx1 = (xc + w / 2).coerceIn(0f, 1f)
+            val by0 = (yc - h / 2).coerceIn(0f, 1f); val by1 = (yc + h / 2).coerceIn(0f, 1f)
+            if (bx1 - bx0 < 0.004f || by1 - by0 < 0.004f) continue
+            // 整張畫面座標
+            val x0 = (tx + bx0 * side) / fw; val x1 = (tx + bx1 * side) / fw
+            val y0 = (ty + by0 * side) / fh; val y1 = (ty + by1 * side) / fh
+            if (multi) {
+                // 左塊（tx = 0）的右緣、右塊的左緣是內側邊緣；上下切塊同理
+                val innerRight = tx == 0 && side < fw && bx1 > 1 - edge
+                val innerLeft = tx > 0 && bx0 < edge
+                val innerBottom = ty == 0 && side < fh && by1 > 1 - edge
+                val innerTop = ty > 0 && by0 < edge
+                val otherX0 = (fw - side).toFloat() / fw; val otherX1 = side.toFloat() / fw
+                val otherY0 = (fh - side).toFloat() / fh; val otherY1 = side.toFloat() / fh
+                // 另一塊完整涵蓋這個框（框整個在重疊區內）→ 丟掉截斷版
+                if (innerRight && x0 >= otherX0 + edge) continue
+                if (innerLeft && x1 <= otherX1 - edge) continue
+                if (innerBottom && y0 >= otherY0 + edge) continue
+                if (innerTop && y1 <= otherY1 - edge) continue
+            }
+            out.add(floatArrayOf(best.toFloat(), bestScore, x0, y0, x1, y1))
         }
-        cand.sortByDescending { it[1] }
+    }
 
-        // 同類別 NMS
-        val kept = ArrayList<FloatArray>()
-        for (c in cand) {
-            if (kept.any { it[0] == c[0] && iou(it, c) > IOU }) continue
-            kept.add(c)
-            if (kept.size >= MAX_RESULTS) break
-        }
-        val t2 = SystemClock.elapsedRealtime()
+    /// 合併用的類別組：0 行人、1 二輪（單車 / 機車）、2 車輛（小車 / 大客車 / 貨車）
+    private fun group(cls: Int): Int = when (cls) { 0 -> 0; 1, 3 -> 1; else -> 2 }
 
-        return mapOf(
-            "width" to bounds.outWidth,
-            "height" to bounds.outHeight,
-            "inferMs" to (t1 - t0).toInt(),
-            "totalMs" to (t2 - t0).toInt(),
-            "backend" to backend,
-            "gpuNote" to (gpuNote ?: ""),
-            "bench" to (benchMs ?: ""),
-            "objects" to kept.map {
-                mapOf("cls" to (NAMES[it[0].toInt()] ?: "car"), "score" to it[1].toDouble(),
-                    "x0" to it[2].toDouble(), "y0" to it[3].toDouble(), "x1" to it[4].toDouble(), "y1" to it[5].toDouble())
-            },
-        )
+    /// 交集 / 較小框面積
+    private fun ioMin(a: FloatArray, b: FloatArray): Float {
+        val inter = inter(a, b)
+        val m = min((a[4] - a[2]) * (a[5] - a[3]), (b[4] - b[2]) * (b[5] - b[3]))
+        return if (m <= 0f) 0f else inter / m
+    }
+
+    /// 交集 / [a] 的面積
+    private fun overlapOf(a: FloatArray, b: FloatArray): Float {
+        val area = (a[4] - a[2]) * (a[5] - a[3])
+        return if (area <= 0f) 0f else inter(a, b) / area
+    }
+
+    private fun inter(a: FloatArray, b: FloatArray): Float {
+        val ix = max(0f, min(a[4], b[4]) - max(a[2], b[2]))
+        val iy = max(0f, min(a[5], b[5]) - max(a[3], b[3]))
+        return ix * iy
     }
 
     private fun iou(a: FloatArray, b: FloatArray): Float {

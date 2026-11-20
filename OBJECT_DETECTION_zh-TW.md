@@ -10,7 +10,7 @@
 | 設定 | 顯示設定 →「性能模式」→「車型 3D 辨識」（預設關閉）＋「辨識硬體」（自動 / GPU / CPU） |
 | 3D 模型 | 開啟後**所有道路畫面**改為追車視角三線道模型：一般畫面（直向 / 橫向，取代相機影像與行駛預測線）、橫向 HUD 吉米 / BMW 經典 / 賓士經典的中央 |
 | 車型辨識 | 手機上跑 EfficientDet-Lite0，辨識 person / bicycle / car / motorcycle / bus / truck，3D 模型畫對應車型 |
-| 平台 | 車型辨識只有 Android（其他平台：3D 模型照常，所有目標畫成未分類） |
+| 平台 | 車型辨識只有 Android（其他平台會自動關閉車型 3D 辨識、切回道路畫面） |
 | 畫中畫 | 維持相機畫面 |
 
 ## 2. 來源：carrot 的作法（sunnypilot-carrot-wip）
@@ -34,9 +34,9 @@ RTCVideoRenderer.srcObject 的 video track
   └ captureFrame()（flutter_webrtc Android FrameCapturer：I420 → JPEG，不需要畫面上有 RTCVideoView）
      └ MethodChannel org.dragonpilot.opview/detector "detect" {jpeg, minScore}
         └ ObjectDetector.kt（背景執行緒、LiteRT Interpreter 2 執行緒）
-           解碼（inSampleSize 降到 ~640 寬）→ 拉伸成 320×320 RGB uint8 → 推論 → anchor 解碼 → 同類別 NMS
+           解碼（inSampleSize 降到 ~640 寬）→ 切兩塊正方形（高×高，左右各一、中間重疊）各縮成 320×320 RGB uint8 → 各推論一次 → anchor 解碼 → 合併（車輛類跨類別、截斷框交給另一塊）→ 去掉機車 / 單車上的騎士
      └ projectDetections()：框底中心 → groundPoint → d = x − 1.52（radarState.dRel 基準）
-     └ ObjectTracker：貪婪最近鄰、類別相同、連續 2 次確認、TTL 1.2 s、位置 EMA 0.5
+     └ ObjectTracker：貪婪最近鄰、同一組類別、連續 2 次確認、TTL 1.2 s、位置 EMA 0.5、車種用累積分數（衰減 0.85、多 20% 才換）
   └ buildLaneScene()：clusterTargets（leadOne 一律、leadTwo / leadsV3 信心度 ≥ 0.4）＋相機目標融合
   └ LaneModelPainter：三線道＋車種模型
 ```
@@ -49,7 +49,7 @@ RTCVideoRenderer.srcObject 的 video track
 | 輸入 | uint8 [1,320,320,3]，直接放 RGB 0–255（量化 scale 0.0078125 / zp 127，等同 (x−127.5)/127.5） |
 | 輸出 | `StatefulPartitionedCall:0` 原始框 [1,19206,4]（ty,tx,th,tw）；`StatefulPartitionedCall:1` 分數 [1,19206,90]（已是機率） |
 | 後處理 | 模型**沒有**內建 NMS；anchors 從 metadata 取出存成 `anchors.f32`（19206×4，yc,xc,h,w，little-endian float） |
-| 解碼 | yc = ty·ah + ay、xc = tx·aw + ax、h = exp(th)·ah、w = exp(tw)·aw；同類別 NMS IoU 0.5，最多 24 個 |
+| 解碼 | yc = ty·ah + ay、xc = tx·aw + ax、h = exp(th)·ah、w = exp(tw)·aw；換回整張畫面座標後合併：同一組類別（小車 / 貨車 / 大客車；機車 / 單車；行人）IoU > 0.5 或交集 / 小框 > 0.7 只留分數高的；行人框 50% 以上疊在機車 / 單車框上視為騎士、不顯示；最多 24 個 |
 | 類別索引 | 0 person、1 bicycle、2 car、3 motorcycle、5 bus、7 truck（labels.txt，90 類含空位） |
 | 執行環境 | `com.google.ai.edge.litert:litert` / `litert-gpu` / `litert-gpu-api` 1.4.0（= TensorFlow Lite 改名，套件 `org.tensorflow.lite` 不變；1.4.x minSdk 21。不用 2.x：2.x 的 Interpreter API 只剩 CPU、GPU 要改 CompiledModel API，且需要 minSdk 23） |
 
@@ -101,9 +101,10 @@ point     = ray_calib · (height / ray_calib.z)     // z 向下；height = liveC
 1. 相機車輛目標（d ≤ 45 m）對雷達點：|Δd| ≤ max(2, 0.12·d)、|Δy| ≤ 1.0，分數高的先配、一對一 → 位置改用雷達點（40 m 內準確）
 2. 雷達 / 模型目標（clusterTargets）逐一找相機車輛目標：|Δd| ≤ max(2.5, 0.25·d)、|Δy| ≤ 1.2，取成本最低、一對一
 - 配到：用雷達 / 模型的位置，相機的車種（標籤顯示車種）；leadOne / leadTwo 的 aLeadK < −1.5 → 尾燈亮
-- 沒配到的雷達 / 模型目標：「未分類」（灰藍小車）
+- 沒配到的雷達目標（leadOne / leadTwo 是雷達量到的）：不畫——相機沒辨識出來（或分數未達 0.35）就當作沒有（v2.0.9 依使用者需求）
+- 沒配到的模型目標（leadsV3、沒有雷達的視覺前車）：「未分類」（灰藍小車）
 3. 沒配到的相機目標：行人一律畫；車輛若和已畫目標同位置就不重畫（配到雷達點的用雷達位置）
-4. 只有雷達看到的點：40 m 內、橫向 ±6 m、絕對速度 > 1.5 m/s 才畫成「未分類」；靜止點多半是護欄、號誌桿，不畫
+4. 只有雷達看到的點（沒有相機目標配到）：不畫
 
 ### 3.5 三線道模型畫面
 
@@ -113,7 +114,7 @@ point     = ray_calib · (height / ray_calib.z)     // z 向下；height = liveC
 | 攝影機（直向：高 > 寬 × 1.2） | 本車車頭後 18 m、高 8 m、俯角 0.36 rad；地平線 18% 高、本車車尾約 85–88% 高（橫向參數在直向時本車只到約 60%） |
 | 焦距上限 | 2.4 × 寬（很窄的畫面避免車道太寬） |
 | 距離壓縮 | 18 m 以外 × 0.6（車道與目標同一壓縮） |
-| 車道 | 本車道中心沿 modelV2 position；車道寬 = laneLines[1]、[2] 在 10 m 的間距（兩條機率 ≥ 0.4，限制 2.8–4.2 m，否則 3.6 m，平滑 0.15） |
+| 車道 | 4 條車道線照 modelV2 laneLines[0]–[3] 實際位置（機率 ≥ 0.3；和目標同一個座標，右正）；看不到的線用相鄰線 ± 車道寬補，量到的相鄰間距 < 2.5 或 > 5 m 也改用車道寬；4 條都看不到才用 modelV2 position ± 半個車道寬。車道寬 = laneLines[1]、[2] 在 10 m 的間距（兩條機率 ≥ 0.4，限制 2.8–4.2 m，否則 3.6 m，平滑 0.15）。2026-11-20 修正：原本以規劃路徑為中心硬畫，變換車道、彎道或偏離車道中央時旁邊車輛會落在錯的車道 |
 | 車道線 | 外側實線、內側虛線 4 m / 空 6 m，依 vEgo 捲動；55 m 以外淡出、90 m 截止 |
 | 車種模型 | 小車 4.4×1.8（車身＋車艙）、貨車 6×2.2×2.45（貨斗＋車頭）、大客車 8×2.2×2.75（車窗帶）、機車、單車、行人；畫家演算法由遠到近，只畫看得到的面（車尾、頂、靠近攝影機的側面） |
 | 顏色 | 小車白、貨車橘、大客車黃、機車藍、單車綠、行人粉紅、未分類灰藍；本車＝主色（未啟用灰白） |
@@ -139,12 +140,14 @@ point     = ray_calib · (height / ray_calib.z)     // z 向下；height = liveC
 | 項目 | carrot | opview | 原因 |
 |---|---|---|---|
 | 推論位置 | 瀏覽器 MediaPipe Web | Android LiteRT（同一個模型檔） | Flutter App 沒有 MediaPipe Web |
-| 前處理 | MediaPipe 內部 | 拉伸 320×320 雙線性 | 框位置一致（3.2） |
+| 前處理 | MediaPipe 內部（整張拉伸） | 兩塊正方形切塊（比例不變）各 320×320 雙線性，推論兩次 | 拉伸會把車橫向壓扁 1.6 倍，小車常被認成貨車 / 大客車（2026-11-20 修正；3.2 的比對是修正前的拉伸版本） |
+| 車種 | 單次結果 | 追蹤累積分數決定（多 20% 才換）＋估計實際高度修正（貨車 / 大客車 < 2.0 m → 小車、大客車 < 2.4 m → 貨車、小車 > 2.8 m → 貨車） | COCO 的 truck / bus 常包含休旅車、皮卡、廂型車 |
+| 追蹤配對 | 類別完全相同 | 同一組類別即可 | 類別偶爾認錯時不會拆成兩個目標 |
 | 分數門檻 | 0.5 | 0.35 | 夜間車輛分數 0.34–0.48 |
 | 融合對象 | liveTracks 全部雷達點 | 45 m 內 measured 雷達點（opviewTracks）＋leadOne / leadTwo＋leadsV3 | 只要求 40 m 內準確；控制傳輸量 |
 | 相機↔雷達點門檻 | min(2, 0.6+0.03x)、0.65 m、Δt ≤ 350 ms、Δv ≤ 4 | max(2, 0.12x)、1.0 m，不比速度 | 單相機平地投影 30 m 誤差可達 2–4 m；相機追蹤速度太抖 |
 | 前車↔相機門檻 | （同上） | max(2.5, 0.25x)、1.2 m | 前車距離是雷達，誤差在相機那邊 |
-| 只有雷達的點 | 全部畫成未分類 | 只畫移動中、左右各一車道內 | 靜止點多半是路邊物體 |
+| 只有雷達的目標 | 全部畫成未分類 | 不畫（雷達前車 L1 / L2 也一樣，相機要辨識出車型才畫） | 使用者需求：沒辨識出來就當作沒有 |
 | 追蹤配對 | 匈牙利 | 貪婪最近鄰 | 目標 ≤ 24，結果幾乎相同 |
 | 畫面 | 3D 場景 | Canvas 低多邊形＋距離壓縮 | 不引入 3D 引擎 |
 
