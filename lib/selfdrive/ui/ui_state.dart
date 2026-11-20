@@ -633,6 +633,9 @@ class UIState extends ChangeNotifier {
 
   // log：每 60 秒記錄一次前車資料統計，確認 leadOne / leadTwo 有沒有資料、leadTwo 多常和 leadOne 不同
   int _leadMsgs = 0, _leadOneCount = 0, _leadTwoCount = 0, _leadTwoSeparateCount = 0;
+  // 雷達點診斷（2026-11-20）：60 秒內收到幾次點清單、點數總和 / 最多、空清單次數，以及 comma 端最近一次的來源資訊
+  int _trkLists = 0, _trkPoints = 0, _trkMax = 0, _trkEmpty = 0;
+  Map<String, dynamic>? _trkSrc;
   String _leadField = '-';
   DateTime? _leadStatsSince;
 
@@ -651,7 +654,13 @@ class UIState extends ChangeNotifier {
             RadarPoint((t[0] as num?)?.toInt() ?? 0, (t[1] as num).toDouble(), -(t[2] as num).toDouble(),
                 (t[3] as num).toDouble()),
       ];
+      _trkLists++;
+      _trkPoints += radarPoints.length;
+      if (radarPoints.length > _trkMax) _trkMax = radarPoints.length;
+      if (radarPoints.isEmpty) _trkEmpty++;
     }
+    final src = data['opviewTracksSrc'];
+    if (src is Map) _trkSrc = src.cast<String, dynamic>();
     _leadStatsSince ??= now;
     _leadMsgs++;
     if (leadPresent(leadOne)) _leadOneCount++;
@@ -664,6 +673,12 @@ class UIState extends ChangeNotifier {
     if (now.difference(_leadStatsSince!).inSeconds >= 60) {
       debugPrint('[opview] 前車資料（60 秒）：radarState $_leadMsgs 筆，有 leadOne $_leadOneCount、'
           '有 leadTwo $_leadTwoCount（其中與 leadOne 不同、會畫紅色箭頭 $_leadTwoSeparateCount），欄位 $_leadField');
+      debugPrint('[opview] 雷達點（60 秒）：${_trkLists == 0 ? '沒收到（comma 端 webrtcd 未更新）' : '收到 $_trkLists 次，'
+          '平均 ${(_trkPoints / _trkLists).toStringAsFixed(1)} 點、最多 $_trkMax 點、空的 $_trkEmpty 次'}'
+          '${_trkSrc == null ? '' : '｜comma 端：來源 ${_trkSrc!['src'] == '' ? '無（找不到 radarTracks / liveTracks）' : _trkSrc!['src']}、'
+              '每秒收到 ${_trkSrc!['rx']} 筆、最近一筆 ${_trkSrc!['raw']} 點（measured ${_trkSrc!['meas']}）、'
+              '距上次收到 ${_trkSrc!['age']} 秒${_trkSrc!['err'] != null ? '、錯誤 ${_trkSrc!['err']}' : ''}'}');
+      _trkLists = _trkPoints = _trkMax = _trkEmpty = 0;
       _leadMsgs = _leadOneCount = _leadTwoCount = _leadTwoSeparateCount = 0;
       _leadStatsSince = now;
     }

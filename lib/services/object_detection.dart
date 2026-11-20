@@ -92,6 +92,25 @@ class CameraObject {
   }
 }
 
+/// 辨識性能（v2.0.10，四種）。tiles = 每張推論次數（2 = 左右兩塊、1 = 正中央一塊對準消失點）；
+/// 間隔 = mult × 每張辨識時間，限制在 250 ms–maxMs；maxMs 也是「太慢」門檻；
+/// 目標存活時間 = max(minTtl, 2.5 × 間隔)，漏抓一張不會消失。太慢時依序降一級：最高 → 高 → 中 → 低 → 關閉
+typedef DetectorModeParams = ({String label, int tiles, double mult, int maxMs, int minTtlMs, String? next});
+
+DetectorModeParams detectorModeParams(String mode) => switch (mode) {
+  'ultra' => (label: '最高', tiles: 2, mult: 1.5, maxMs: 450, minTtlMs: 900, next: 'high'),
+  'high' => (label: '高', tiles: 2, mult: 2.0, maxMs: 900, minTtlMs: 1200, next: 'mid'),
+  'low' => (label: '低', tiles: 1, mult: 2.0, maxMs: 1500, minTtlMs: 1500, next: null),
+  _ => (label: '中', tiles: 1, mult: 2.0, maxMs: 900, minTtlMs: 1200, next: 'low'),
+};
+
+/// 依辨識性能與每張辨識時間算出（辨識間隔, 目標存活時間）
+(Duration, Duration) detectorTiming(String mode, int totalMs) {
+  final p = detectorModeParams(mode);
+  final iv = (totalMs * p.mult).round().clamp(250, p.maxMs).toInt();
+  return (Duration(milliseconds: iv), Duration(milliseconds: math.max(p.minTtlMs, iv * 5 ~/ 2)));
+}
+
 /// 追蹤配對用的類別組：小車 / 貨車 / 大客車同一組、機車 / 單車同一組、行人自己一組
 /// （carrot 要求類別完全相同；opview 放寬，車種靠累積分數決定，見 CameraObject.vote）
 int roadClassGroup(RoadClass c) => switch (c) {
@@ -158,7 +177,10 @@ const detMinRange = 1.0, detMaxRange = 75.0, detMaxLateral = 20.0;
 
 class ObjectTracker {
   /// carrot：目標 1.2 秒沒再看到就移除
-  static const ttl = Duration(milliseconds: 1200);
+  static const defaultTtl = Duration(milliseconds: 1200);
+  /// 目前的存活時間：服務依辨識間隔調整為 max(1.2 秒, 2.5 × 間隔)，漏抓一張不會消失
+  /// （2026-11-20：辨識間隔 0.6–0.9 秒時，固定 1.2 秒等於漏抓一次就移除，車輛很少確認、出現機率低）
+  Duration ttl = defaultTtl;
   final List<CameraObject> tracks = [];
   int _nextId = 1;
 
@@ -173,7 +195,8 @@ class ObjectTracker {
       var bestCost = double.infinity;
       for (final t in tracks) {
         if (used.contains(t) || roadClassGroup(t.cls) != roadClassGroup(cls)) continue; // 同一組類別才配對
-        final gx = math.max(3.0, 0.15 * d), gy = 1.5;
+        // 橫向門檻隨距離放寬（遠處框底抖動與距離誤差會放大橫向位置）
+        final gx = math.max(3.0, 0.15 * d), gy = math.max(1.5, 0.05 * d);
         final dx = (t.d - d).abs(), dy = (t.y - y).abs();
         if (dx > gx || dy > gy) continue;
         final cost = dx / gx + dy / gy;
@@ -216,20 +239,28 @@ class ObjectDetectionService {
   // 判定（任一成立）：
   //   ・模型無法載入（原生端回傳 load 錯誤：記憶體不足、不支援的指令集等）
   //   ・辨識逾時連續 2 次（每次 8 秒）
-  //   ・辨識太慢：第 2 張起最近 5 張的中位數 > 1200 ms（超過辨識間隔上限與追蹤 TTL 1.2 秒，框會落後實際位置）
+  //   ・辨識太慢：第 2 張起最近 5 張的中位數 > 該辨識性能的門檻（最高 450、高 / 中 900、低 1500 ms；carrot 1200 ms）。
+  //     先自動降一級（最高 → 高 → 中 → 低，[downgrade] 通知畫面改設定），「低」仍太慢才關閉
   //   ・3D 畫面太重：每 90 格的平均 build + raster > 50 ms（< 20 fps），連續 3 次（約 15 秒）
   //   ・非 Android（無法執行模型）
   // 成立時停止辨識、通知 augmented_road_view（關閉「車型 3D 辨識」、恢復相機畫面、提示原因）
-  static const slowInferMs = 1200;
   static const slowFrameMs = 50.0;
   /// 每次判定性能不足就 +1（augmented_road_view 監聽）
   final fallback = ValueNotifier<int>(0);
+  /// 辨識性能「高」太慢、自動降到「中」時 +1（augmented_road_view 監聽：改設定並提示）
+  final downgrade = ValueNotifier<int>(0);
+  /// 最近一次自動降級的原因
+  String? downgradeReason;
+  /// 自動降級後、設定還沒跟上時的目標辨識性能：設定傳來別的值先忽略（避免被改回去）
+  String? _forcedMode;
   /// 最近一次自動關閉的原因（設定頁顯示；重新開啟時清除）
   String? fallbackReason;
   bool _failed = false;
   bool get failed => _failed;
   final _recentTotals = <int>[];
   int _detectTimeouts = 0;
+  /// 還沒成功辨識過（第一張要載入模型並比 GPU / CPU 速度，可能超過 8 秒）
+  bool _needLoad = true;
   bool _timingsOn = false;
   int _frameCount = 0;
   double _frameSum = 0;
@@ -267,8 +298,12 @@ class ObjectDetectionService {
   /// [want]：現在要不要辨識（設定開啟且有畫面）；[enabled]：設定「車型 3D 辨識」是否開啟
   void ensure(bool want, {bool? enabled, UIState? state, MediaStreamTrack? Function()? track, String? accel,
       String? mode}) {
-    if (accel != null) this.accel = accel; // 改了會在下一張由原生端重新載入
-    if (mode != null) this.mode = mode; // 下一張生效
+    if (accel != null && accel != this.accel) _needLoad = true; // 改了會在下一張由原生端重新載入
+    if (accel != null) this.accel = accel;
+    if (mode != null && (_forcedMode == null || mode == _forcedMode)) { // 下一張生效
+      this.mode = mode;
+      _forcedMode = null; // 設定已跟上
+    }
     if (enabled == false) _failed = false; // 設定已關閉（含自動關閉之後）→ 下次開啟重新判定
     if ((enabled ?? want) && !supported) {
       _fail('此裝置不支援車型 3D 辨識（只支援 Android）');
@@ -290,6 +325,7 @@ class ObjectDetectionService {
     fallbackReason = null;
     _recentTotals.clear();
     _detectTimeouts = 0;
+    _needLoad = true;
     final gen = ++_gen;
     debugPrint('[opview] 車型 3D 辨識開始');
     _schedule(gen, const Duration(milliseconds: 500));
@@ -311,8 +347,7 @@ class ObjectDetectionService {
     _timer = Timer(delay, () => _tick(gen));
   }
 
-  /// carrot：間隔 = 3 × 推論時間，限制在 250–1200 ms
-  Duration get _interval => Duration(milliseconds: (lastTotalMs * 3).clamp(250, 1200).toInt());
+  /// 辨識間隔與目標存活時間依辨識性能（[detectorTiming]；carrot：3 × 推論時間、上限 1200 ms、存活 1.2 秒）
 
   Future<void> _tick(int gen) async {
     if (gen != _gen || !_running) return;
@@ -333,8 +368,11 @@ class ObjectDetectionService {
         'accel': accel,
         'mode': mode,
         'centerX': vanishingPointX(st),
-      }).timeout(const Duration(seconds: 8)); // 第一張含載入模型與 GPU / CPU 比速
+        'sensorAspect': detectionCamera(st).width / detectionCamera(st).height,
+        // 載入模型＋比速的那一張給 30 秒（2026-11-20：實機第一張常超過 8 秒，連兩次逾時就被誤判性能不足）
+      }).timeout(Duration(seconds: _needLoad ? 30 : 8));
       if (gen != _gen || res == null) return;
+      _needLoad = false;
       lastInferMs = (res['inferMs'] as num?)?.toInt() ?? 0;
       lastTotalMs = (res['totalMs'] as num?)?.toInt() ?? 0;
       final newBackend = res['backend'] as String? ?? '';
@@ -367,9 +405,21 @@ class ObjectDetectionService {
         if (_recentTotals.length >= 3) {
           final sorted = [..._recentTotals]..sort();
           final median = sorted[sorted.length ~/ 2];
-          if (median > slowInferMs) {
-            _fail('裝置性能不足（辨識每張約 $median 毫秒）');
-            return;
+          final p = detectorModeParams(mode);
+          if (median > p.maxMs) {
+            final next = p.next;
+            if (next != null) {
+              // 先降一級，重新取樣
+              mode = next;
+              _forcedMode = next;
+              _recentTotals.clear();
+              downgradeReason = '辨識每張約 $median 毫秒';
+              debugPrint('[opview] 車型 3D 辨識太慢（$median ms），辨識性能由「${p.label}」改為「${detectorModeParams(next).label}」');
+              Future.microtask(() => downgrade.value++);
+            } else {
+              _fail('裝置性能不足（辨識每張約 $median 毫秒）');
+              return;
+            }
           }
         }
       }
@@ -378,7 +428,9 @@ class ObjectDetectionService {
             '${dets.length} 個框、追蹤 ${tracker.alive(now).length} 個，雷達點 '
             '${st.radarPointsSeen ? '${st.freshRadarPoints.length} 個' : '無（comma 端 webrtcd 未更新）'}');
       }
-      _schedule(gen, _interval);
+      final (iv, ttl) = detectorTiming(mode, lastTotalMs);
+      tracker.ttl = ttl;
+      _schedule(gen, iv);
     } on PlatformException catch (e) {
       if (gen != _gen) return;
       if (e.code == 'load') {

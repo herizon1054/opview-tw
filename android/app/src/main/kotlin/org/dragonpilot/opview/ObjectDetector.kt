@@ -70,11 +70,13 @@ class ObjectDetector private constructor(private val context: Context) {
                         val bytes = call.argument<ByteArray>("jpeg")
                         val minScore = (call.argument<Double>("minScore") ?: 0.35).toFloat()
                         val accel = call.argument<String>("accel") ?: "auto"
-                        // 辨識性能：mid = 正中央一塊（中心對準消失點 centerX），high = 左右兩塊
-                        val high = call.argument<String>("mode") == "high"
+                        // 辨識性能：ultra 最高 / high 高 = 左右兩塊；mid 中 / low 低 = 正中央一塊（中心對準消失點 centerX）
+                        val high = call.argument<String>("mode").let { it == "high" || it == "ultra" }
                         val centerX = (call.argument<Double>("centerX") ?: 0.5).toFloat()
+                        // 相機感光元件寬 / 高（1928 / 1208）：串流常是 1280×720，切塊要在「感光元件座標」是正方形
+                        val sensorAspect = (call.argument<Double>("sensorAspect") ?: 0.0).toFloat()
                         if (bytes == null) { result.error("args", "jpeg missing", null); return@setMethodCallHandler }
-                        detector.detectAsync(bytes, minScore, accel, high, centerX) { map, err ->
+                        detector.detectAsync(bytes, minScore, accel, high, centerX, sensorAspect) { map, err ->
                             when {
                                 err == null -> result.success(map)
                                 // 模型無法載入 / 建立（記憶體不足、不支援的指令集等）→ Flutter 端切回道路畫面
@@ -236,9 +238,9 @@ class ObjectDetector private constructor(private val context: Context) {
     }
 
     fun detectAsync(jpeg: ByteArray, minScore: Float, accel: String, high: Boolean, centerX: Float,
-                    done: (Map<String, Any>?, String?) -> Unit) {
+                    sensorAspect: Float, done: (Map<String, Any>?, String?) -> Unit) {
         worker.execute {
-            val out = try { detect(jpeg, minScore, accel, high, centerX) } catch (t: Throwable) {
+            val out = try { detect(jpeg, minScore, accel, high, centerX, sensorAspect) } catch (t: Throwable) {
                 Log.w(TAG, "detect failed", t); null
             }
             main.post {
@@ -264,7 +266,8 @@ class ObjectDetector private constructor(private val context: Context) {
     //      兩側近距離（相鄰車道約 16 m 內）看不到。「高」切左右兩塊，推論 2 次。
     //   2. 車輛類（小車 / 貨車 / 大客車）跨類別合併：同一台車同時被認成小車和貨車時只留分數高的；機車 / 單車同理
     //   3. 機車 / 單車上的騎士（行人框大半疊在機車框上）不另外當行人
-    private fun detect(jpeg: ByteArray, minScore: Float, accel: String, high: Boolean, centerX: Float): Map<String, Any>? {
+    private fun detect(jpeg: ByteArray, minScore: Float, accel: String, high: Boolean, centerX: Float,
+                       sensorAspect: Float): Map<String, Any>? {
         if (!ensureLoaded(accel)) return null
         val t0 = SystemClock.elapsedRealtime()
 
@@ -277,22 +280,30 @@ class ObjectDetector private constructor(private val context: Context) {
         val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size,
             BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888 }) ?: return null
         val fw = decoded.width; val fh = decoded.height
-        val side = min(fw, fh)
-        // 正方形切塊的左上角（影像像素）
+        // 切塊：在相機感光元件座標是正方形（實際視野寬 = 高）。串流若是 1280×720（16:9）而感光元件是 16:10，
+        // 影像寬被拉長 1.11 倍，所以切塊寬 = 影像寬 / 感光元件寬高比（720 高 → 802 寬），縮成 320×320 時比例才正確。
+        // 同 groundPoint：影像視為感光元件整個視野縮放而成。沒給 sensorAspect 時用正方形像素
+        //   感光元件正方形（高 × 高）佔影像寬的 1 / 寬高比 → 切塊寬 = 影像寬 / sensorAspect、高 = 整個影像高
+        val tw: Int; val th: Int
+        if (sensorAspect > 0.3f) {
+            tw = Math.round(fw / sensorAspect).coerceIn(1, fw); th = fh
+        } else {
+            tw = min(fw, fh); th = tw
+        }
+        // 切塊左上角（影像像素）
         val tiles: List<Pair<Int, Int>> = when {
             // 中：一塊，橫向中心對準消失點（超出畫面就靠邊）
-            !high -> listOf(
-                (centerX.coerceIn(0f, 1f) * fw - side / 2f).toInt().coerceIn(0, fw - side) to (fh - side) / 2)
-            fw.toFloat() / fh > 1.15f -> listOf(0 to 0, (fw - side) to 0)
-            fh.toFloat() / fw > 1.15f -> listOf(0 to 0, 0 to (fh - side))
-            else -> listOf((fw - side) / 2 to (fh - side) / 2)
+            !high -> listOf((centerX.coerceIn(0f, 1f) * fw - tw / 2f).toInt().coerceIn(0, fw - tw) to (fh - th) / 2)
+            // 高：左右兩塊（畫面寬度明顯大於一塊時）
+            fw - tw > fw * 0.05f -> listOf(0 to 0, (fw - tw) to 0)
+            else -> listOf((fw - tw) / 2 to (fh - th) / 2)
         }
 
         val cand = ArrayList<FloatArray>() // [cls, score, x0, y0, x1, y1]（整張畫面 0–1 正規化）
         var inferMs = 0L
         for ((tx, ty) in tiles) {
-            val m = Matrix().apply { setScale(SIZE.toFloat() / side, SIZE.toFloat() / side) }
-            val tile = Bitmap.createBitmap(decoded, tx, ty, side, side, m, true)
+            val m = Matrix().apply { setScale(SIZE.toFloat() / tw, SIZE.toFloat() / th) }
+            val tile = Bitmap.createBitmap(decoded, tx, ty, tw, th, m, true)
             // createBitmap 在「整張、不縮放」時會直接回傳原圖，不能回收（下一塊還要用）
             val sq = if (tile.width == SIZE && tile.height == SIZE) tile
                      else Bitmap.createScaledBitmap(tile, SIZE, SIZE, true).also { if (it !== tile && tile !== decoded) tile.recycle() }
@@ -301,7 +312,7 @@ class ObjectDetector private constructor(private val context: Context) {
             val ti = SystemClock.elapsedRealtime()
             runModel()
             inferMs += SystemClock.elapsedRealtime() - ti
-            decodeTile(minScore, tx, ty, side, fw, fh, tiles.size > 1, cand)
+            decodeTile(minScore, tx, ty, tw, th, fw, fh, tiles.size > 1, cand)
         }
         decoded.recycle()
         cand.sortByDescending { it[1] }
@@ -356,7 +367,7 @@ class ObjectDetector private constructor(private val context: Context) {
 
     /// 解一塊的輸出，換成整張畫面座標加進 [out]。
     /// 多塊時：框貼著切塊「內側」邊緣（被截斷）而且另一塊看得到完整的 → 丟掉，交給另一塊
-    private fun decodeTile(minScore: Float, tx: Int, ty: Int, side: Int, fw: Int, fh: Int, multi: Boolean,
+    private fun decodeTile(minScore: Float, tx: Int, ty: Int, tw: Int, th: Int, fw: Int, fh: Int, multi: Boolean,
                            out: ArrayList<FloatArray>) {
         val boxes = boxOut!!.asFloatBuffer()
         val scores = scoreOut!!.asFloatBuffer()
@@ -372,33 +383,28 @@ class ObjectDetector private constructor(private val context: Context) {
             }
             if (best < 0) continue
             val tyv = boxes.get(i * 4); val txv = boxes.get(i * 4 + 1)
-            val th = boxes.get(i * 4 + 2); val tw = boxes.get(i * 4 + 3)
+            val rh = boxes.get(i * 4 + 2); val rw = boxes.get(i * 4 + 3) // 高 / 寬的回歸值
             val ay = anc[i * 4]; val ax = anc[i * 4 + 1]; val ah = anc[i * 4 + 2]; val aw = anc[i * 4 + 3]
             val yc = tyv * ah + ay; val xc = txv * aw + ax
-            val h = exp(th) * ah; val w = exp(tw) * aw
+            val h = exp(rh) * ah; val w = exp(rw) * aw
             val bx0 = (xc - w / 2).coerceIn(0f, 1f); val bx1 = (xc + w / 2).coerceIn(0f, 1f)
             val by0 = (yc - h / 2).coerceIn(0f, 1f); val by1 = (yc + h / 2).coerceIn(0f, 1f)
             if (bx1 - bx0 < 0.004f || by1 - by0 < 0.004f) continue
             // 整張畫面座標
-            val x0 = (tx + bx0 * side) / fw; val x1 = (tx + bx1 * side) / fw
-            val y0 = (ty + by0 * side) / fh; val y1 = (ty + by1 * side) / fh
-            if (!multi && (tx > 0 && bx0 < edge || tx + side < fw && bx1 > 1 - edge)) {
+            val x0 = (tx + bx0 * tw) / fw; val x1 = (tx + bx1 * tw) / fw
+            val y0 = (ty + by0 * th) / fh; val y1 = (ty + by1 * th) / fh
+            if (!multi && (tx > 0 && bx0 < edge || tx + tw < fw && bx1 > 1 - edge)) {
                 // 只有正中央一塊（辨識性能：中）：框被切塊左右邊緣截斷 → 橫向位置會偏，不用
                 continue
             }
             if (multi) {
-                // 左塊（tx = 0）的右緣、右塊的左緣是內側邊緣；上下切塊同理
-                val innerRight = tx == 0 && side < fw && bx1 > 1 - edge
+                // 左塊（tx = 0）的右緣、右塊的左緣是內側邊緣
+                val innerRight = tx == 0 && tw < fw && bx1 > 1 - edge
                 val innerLeft = tx > 0 && bx0 < edge
-                val innerBottom = ty == 0 && side < fh && by1 > 1 - edge
-                val innerTop = ty > 0 && by0 < edge
-                val otherX0 = (fw - side).toFloat() / fw; val otherX1 = side.toFloat() / fw
-                val otherY0 = (fh - side).toFloat() / fh; val otherY1 = side.toFloat() / fh
+                val otherX0 = (fw - tw).toFloat() / fw; val otherX1 = tw.toFloat() / fw
                 // 另一塊完整涵蓋這個框（框整個在重疊區內）→ 丟掉截斷版
                 if (innerRight && x0 >= otherX0 + edge) continue
                 if (innerLeft && x1 <= otherX1 - edge) continue
-                if (innerBottom && y0 >= otherY0 + edge) continue
-                if (innerTop && y1 <= otherY1 - edge) continue
             }
             out.add(floatArrayOf(best.toFloat(), bestScore, x0, y0, x1, y1))
         }

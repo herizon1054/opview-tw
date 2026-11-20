@@ -133,7 +133,36 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   void didUpdateWidget(AugmentedRoadView oldWidget) {
     super.didUpdateWidget(oldWidget);
     _checkAutoFullscreen();
-    if (!widget.pip) ObjectDetectionService.instance.fallback.addListener(_onDetectFallback);
+    // 子母畫面切換時跟著註冊 / 取消（2026-11-20 修正：原本每次 didUpdateWidget 都 addListener，
+    // 監聽會一直重複累加，而且第一次建立時沒有註冊）
+    if (oldWidget.pip != widget.pip) {
+      if (widget.pip) { _removeDetectListeners(); } else { _addDetectListeners(); }
+    }
+  }
+
+  void _addDetectListeners() {
+    ObjectDetectionService.instance.fallback.addListener(_onDetectFallback);
+    ObjectDetectionService.instance.downgrade.addListener(_onDetectDowngrade);
+  }
+
+  void _removeDetectListeners() {
+    ObjectDetectionService.instance.fallback.removeListener(_onDetectFallback);
+    ObjectDetectionService.instance.downgrade.removeListener(_onDetectDowngrade);
+  }
+
+  /// 辨識性能太慢：自動降一級（最高 → 高 → 中 → 低）並提示
+  void _onDetectDowngrade() {
+    final svc = ObjectDetectionService.instance;
+    final reason = svc.downgradeReason;
+    if (!mounted || reason == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      widget.settings?.setDetectorMode(svc.mode);
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('$reason，車型 3D 辨識已改用辨識性能「${detectorModeParams(svc.mode).label}」'),
+          duration: const Duration(seconds: 6)));
+    });
   }
 
   /// 車型 3D 辨識判定性能不足：關閉設定（恢復相機道路畫面）並提示原因
@@ -162,6 +191,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
       if (mounted && _stale) setState(() {});
     });
     _checkAutoFullscreen();
+    if (!widget.pip) _addDetectListeners();
   }
 
   @override
@@ -170,7 +200,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     _autoFsTimer?.cancel();
     _releaseLandscape(); // 離開 opview 畫面（回主畫面）時恢復可直向
     if (!widget.pip) {
-      ObjectDetectionService.instance.fallback.removeListener(_onDetectFallback);
+      _removeDetectListeners();
       ObjectDetectionService.instance.ensure(false); // 停止車型辨識
       ObjectDetectionService.instance.monitor3d(false);
     }

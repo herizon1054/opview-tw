@@ -6,6 +6,8 @@
 //   ・三條車道：照 modelV2 的 4 條車道線（laneLines[0]–[3]，機率 ≥ 0.3）實際位置畫，跟目標同一個座標（本車為原點、右正），
 //     旁邊車輛在哪條車道就畫在哪條車道。看不到的線用相鄰線 ± 車道寬補（車道寬取 laneLines[1]、[2] 在 10 m 處的間距，
 //     限制 2.8–4.2 m，否則 3.6 m，慢慢平滑）；4 條都看不到才退回「模型路徑 ± 車道寬」。
+//     旁邊沒有車道（模型路緣 roadEdges 離本車道線不到 2.6 m）時，那一側不畫相鄰車道，外側改畫紅色路緣
+//     （同 openpilot 相機畫面的路緣顏色；路緣標準差 ≥ 1 視為不可靠不用；進出門檻 2.6 / 3.0 m 防閃爍）。
 //     （2026-11-20 修正：原本一律以規劃路徑為中心硬畫三條，變換車道、彎道內切或車子偏離車道中央時整組車道跟著位移，
 //       旁邊的車看起來壓線或在錯的車道；只有前車因為也在路徑上才看起來對）
 //   ・車道線：外側實線、內側虛線（4 m 線 6 m 空白），依本車車速捲動
@@ -164,7 +166,7 @@ class _LaneModelViewState extends State<LaneModelView> {
     final scene = widget.stale ? const <SceneObject>[] : buildLaneScene(widget.state, widget.cameraObjects(), now: now);
     return RepaintBoundary(child: CustomPaint(painter: LaneModelPainter(
       state: widget.state, scene: scene, odo: _odo, stale: widget.stale, metric: widget.metric,
-      blinkOn: now.millisecondsSinceEpoch % 800 < 450)));
+      blinkOn: now.millisecondsSinceEpoch % 800 < 450, phase: now.millisecondsSinceEpoch % 4000 / 4000)));
   }
 }
 
@@ -228,13 +230,27 @@ double _interp(double x, List<double> xs, List<double> ys) {
 
 double _smoothLaneWidth = 3.6;
 
+/// 路緣顏色（同 openpilot 相機畫面的紅色路緣）
+const _roadEdgeColor = Color(0xE6FF4D4D);
+
 /// 車道線位置（相機座標 x = d + 1.52；右正）。i = 0 左外、1 左、2 右、3 右外
 class LaneLines {
   final double Function(double d) l0, l1, l2, l3;
   /// 4 條都看不到、退回模型路徑時為 false
   final bool fromModel;
-  const LaneLines(this.l0, this.l1, this.l2, this.l3, this.fromModel);
+  /// 左 / 右側沒有車道：[l0] / [l3] 是路緣（不是車道線）
+  final bool noLeft, noRight;
+  const LaneLines(this.l0, this.l1, this.l2, this.l3, this.fromModel, {this.noLeft = false, this.noRight = false});
 }
+
+/// 路緣判定的遲滯（上一次是否判定為「旁邊沒車道」）
+bool _noLeftLane = false, _noRightLane = false;
+
+/// 測試用：重設路緣判定的遲滯
+void resetLaneEdgeState() { _noLeftLane = false; _noRightLane = false; }
+
+/// 路緣離本車道線多近就算「旁邊沒車道」（m）：進入 2.6、離開 3.0（防閃爍）
+const _noLaneEnter = 2.6, _noLaneExit = 3.0;
 
 /// 由 modelV2 laneLines 組出 4 條車道線；機率 < 0.3 的線用相鄰線 ± 車道寬補，
 /// 補出來或量到的寬度不合理（< 2.5 或 > 5 m）也改用車道寬，避免外側線亂跳
@@ -258,19 +274,32 @@ LaneLines laneLinesFrom(UIState s, double laneW, double Function(double) center,
     l1 = (d) => center(d) - laneW / 2; l2 = (d) => center(d) + laneW / 2;
   }
   final m0 = line(0), m3 = line(3);
-  double l0(double d) {
+  double lane0(double d) {
     final inner = l1(d);
     if (m0 == null) return inner - laneW;
     final y = m0(d), w = inner - y;
     return w > 2.5 && w < 5 ? y : inner - laneW;
   }
-  double l3(double d) {
+  double lane3(double d) {
     final inner = l2(d);
     if (m3 == null) return inner + laneW;
     final y = m3(d), w = y - inner;
     return w > 2.5 && w < 5 ? y : inner + laneW;
   }
-  return LaneLines(l0, l1, l2, l3, fromModel);
+  // 路緣（roadEdges[0] 左、[1] 右；標準差 < 1 才用）：離本車道線不到 2.6 m（容不下一個車道）→ 那一側沒有車道
+  bool edgeOk(int i) => !stale && fromModel && s.roadEdgeStds.length > i && s.roadEdgeStds[i] < 1 &&
+      s.roadEdgeX[i].length > 2 && s.roadEdgeY[i].length == s.roadEdgeX[i].length;
+  double edgeY(int i, double d) => _interp(math.max(0, d + radarToCamera), s.roadEdgeX[i], s.roadEdgeY[i]);
+  const ref = 10.0; // 判定用的距離
+  final noLeft = edgeOk(0) && l1(ref) - edgeY(0, ref) < (_noLeftLane ? _noLaneExit : _noLaneEnter);
+  final noRight = edgeOk(1) && edgeY(1, ref) - l2(ref) < (_noRightLane ? _noLaneExit : _noLaneEnter);
+  if (!stale) { _noLeftLane = noLeft; _noRightLane = noRight; }
+  // 路緣至少離本車道線 0.3 m
+  return LaneLines(
+    noLeft ? (d) => math.min(edgeY(0, d), l1(d) - .3) : lane0,
+    l1, l2,
+    noRight ? (d) => math.max(edgeY(1, d), l2(d) + .3) : lane3,
+    fromModel, noLeft: noLeft, noRight: noRight);
 }
 
 /// 車道寬（m）：左右車道線 10 m 處的間距，限制 2.8–4.2，平滑
@@ -301,8 +330,10 @@ class LaneModelPainter extends CustomPainter {
   final List<SceneObject> scene;
   final double odo;
   final bool stale, metric, blinkOn;
+  /// 動畫相位 0–1（4 秒一圈）：前車狙擊鏡外圈旋轉
+  final double phase;
   LaneModelPainter({required this.state, required this.scene, required this.odo, required this.stale,
-    required this.metric, required this.blinkOn});
+    required this.metric, required this.blinkOn, this.phase = 0});
 
   static const _far = 90.0;
 
@@ -328,8 +359,8 @@ class LaneModelPainter extends CustomPainter {
     List<Offset> edge(double Function(double) y, [double off = 0]) => [
       for (final d in ds) cam.project(d, y(d) + off, 0) ?? Offset.zero];
 
-    // 路面（外側車道線再往外 0.8 m）
-    final left = edge(ln.l0, -.8), right = edge(ln.l3, .8);
+    // 路面（外側車道線再往外 0.8 m；沒車道那一側到路緣為止）
+    final left = edge(ln.l0, ln.noLeft ? 0 : -.8), right = edge(ln.l3, ln.noRight ? 0 : .8);
     final road = Path()..addPolygon([...left, ...right.reversed], true);
     canvas.drawPath(road, Paint()..shader = ui.Gradient.linear(
       Offset(0, cam.horizonY), Offset(0, size.height),
@@ -344,19 +375,19 @@ class LaneModelPainter extends CustomPainter {
       [egoColor.withAlpha(0x66), egoColor.withAlpha(0x18), egoColor.withAlpha(0)], [0, .55, 1]));
 
     // 盲點（相鄰車道本車旁）
-    if (!stale && state.leftBlindspot) _laneTint(canvas, cam, ln.l0, ln.l1, const Color(0x70FF3B30));
-    if (!stale && state.rightBlindspot) _laneTint(canvas, cam, ln.l2, ln.l3, const Color(0x70FF3B30));
+    if (!stale && state.leftBlindspot && !ln.noLeft) _laneTint(canvas, cam, ln.l0, ln.l1, const Color(0x70FF3B30));
+    if (!stale && state.rightBlindspot && !ln.noRight) _laneTint(canvas, cam, ln.l2, ln.l3, const Color(0x70FF3B30));
 
-    // 車道線：外側實線、內側虛線（捲動）
-    _solidLine(canvas, cam, ln.l0);
-    _solidLine(canvas, cam, ln.l3);
-    _dashedLine(canvas, cam, ln.l1);
-    _dashedLine(canvas, cam, ln.l2);
+    // 車道線：外側實線、內側虛線（捲動）；旁邊沒車道時外側是紅色路緣，本車道那條線改實線
+    _solidLine(canvas, cam, ln.l0, ln.noLeft ? _roadEdgeColor : null);
+    _solidLine(canvas, cam, ln.l3, ln.noRight ? _roadEdgeColor : null);
+    if (ln.noLeft) { _solidLine(canvas, cam, ln.l1); } else { _dashedLine(canvas, cam, ln.l1); }
+    if (ln.noRight) { _solidLine(canvas, cam, ln.l2); } else { _dashedLine(canvas, cam, ln.l2); }
 
-    // 方向燈：目標車道（相鄰車道中央）箭頭
+    // 方向燈：目標車道（相鄰車道中央）箭頭；那一側沒車道就不畫
     if (!stale && blinkOn) {
-      if (state.leftBlinker) _chevrons(canvas, cam, (d) => (ln.l0(d) + ln.l1(d)) / 2);
-      if (state.rightBlinker) _chevrons(canvas, cam, (d) => (ln.l2(d) + ln.l3(d)) / 2);
+      if (state.leftBlinker && !ln.noLeft) _chevrons(canvas, cam, (d) => (ln.l0(d) + ln.l1(d)) / 2);
+      if (state.rightBlinker && !ln.noRight) _chevrons(canvas, cam, (d) => (ln.l2(d) + ln.l3(d)) / 2);
     }
 
     // 目標（由遠到近），再畫本車，最後畫標籤（前車 L1 優先，其他重疊時往上移一格，仍重疊就不畫）
@@ -407,9 +438,9 @@ class LaneModelPainter extends CustomPainter {
       Paint()..color = color.withAlpha((color.a * 255 * alpha).round().clamp(0, 255)));
   }
 
-  void _solidLine(Canvas c, LaneCamera cam, double Function(double) line) {
+  void _solidLine(Canvas c, LaneCamera cam, double Function(double) line, [Color? color]) {
     for (var d = cam.near; d < _far; d += 6) {
-      _strip(c, cam, line, d, d + 6.2, .16, const Color(0xE6E9EEF5));
+      _strip(c, cam, line, d, d + 6.2, color == null ? .16 : .2, color ?? const Color(0xE6E9EEF5));
     }
   }
 
@@ -471,12 +502,70 @@ class LaneModelPainter extends CustomPainter {
     final top = _model(c, cam, o.cls, o.d, o.y, classColor(o.cls), braking: o.braking,
       dim: o.kind == SceneKind.vision && !o.classified);
     if (top == null) return null;
+    // 前車鎖定：狙擊鏡（v2.0.10）；距離標籤移到狙擊鏡上方
+    var labelAt = top;
+    if (mark != null) {
+      final scopeTop = _scope(c, cam, size, o, top, mark);
+      if (scopeTop != null && scopeTop < top.dy) labelAt = Offset(top.dx, scopeTop);
+    }
     // 標籤：距離（+ 相機辨識的車種）
     final dist = metric ? '${o.d.round()} m' : '${(o.d * 3.28084).round()} ft';
     final cls = o.classified ? roadClassLabel(o.cls) : '';
     final color = mark ?? (o.kind == SceneKind.lead2 ? const Color(0xFFFFB547) : const Color(0xFFE6ECF4));
-    return _Label(cls.isEmpty ? dist : '$cls $dist', top, color, lead,
+    return _Label(cls.isEmpty ? dist : '$cls $dist', labelAt, color, lead,
       lead ? 0 : o.kind == SceneKind.lead2 ? 1 : 2);
+  }
+
+  /// 前車 L1 的狙擊鏡標示：圓框套在車尾中央，十字線（中央留空不擋車）、外圈四段弧線慢慢旋轉。
+  /// 顏色同鎖定條（20 公尺內紅色，其他主色）。回傳狙擊鏡最上緣的 y（放距離標籤）
+  double? _scope(Canvas c, LaneCamera cam, Size size, SceneObject o, Offset top, Color color) {
+    final ground = cam.project(o.d, o.y, 0);
+    final l = cam.project(o.d, o.y - 1.0, 0), r = cam.project(o.d, o.y + 1.0, 0);
+    if (ground == null || l == null || r == null) return null;
+    final center = Offset((ground.dx + top.dx) / 2, (ground.dy + top.dy) / 2);
+    final rad = (math.max((ground.dy - top.dy).abs(), (r.dx - l.dx).abs()) * .78)
+        .clamp(10.0, size.shortestSide * .3).toDouble();
+    final sw = (rad * .055).clamp(1.2, 3.0).toDouble();
+    final glow = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = sw * 3
+      ..color = color.withAlpha(0x40)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3);
+    final line = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = sw
+      ..strokeCap = StrokeCap.round
+      ..color = color.withAlpha(0xE6);
+    // 主圓框
+    c.drawCircle(center, rad, glow);
+    c.drawCircle(center, rad, line);
+    // 十字線：穿出圓框外一點，中央留空（不擋住車尾）
+    for (var i = 0; i < 4; i++) {
+      final a = i * math.pi / 2;
+      final dir = Offset(math.cos(a), math.sin(a));
+      c.drawLine(center + dir * (rad * .45), center + dir * (rad * 1.18), line);
+    }
+    // 中央小點
+    c.drawCircle(center, sw * .9, Paint()..color = color.withAlpha(0xE6));
+    // 圓框上的刻度（每 30°，十字線處除外）
+    for (var i = 0; i < 12; i++) {
+      if (i % 3 == 0) continue;
+      final a = i * math.pi / 6;
+      final dir = Offset(math.cos(a), math.sin(a));
+      c.drawLine(center + dir * (rad * .9), center + dir * rad, line..strokeWidth = sw * .7);
+    }
+    line.strokeWidth = sw;
+    // 外圈四段弧線，慢慢旋轉
+    final outer = Rect.fromCircle(center: center, radius: rad * 1.3);
+    final arc = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = sw * 1.2
+      ..strokeCap = StrokeCap.round
+      ..color = color.withAlpha(0xB0);
+    for (var i = 0; i < 4; i++) {
+      c.drawArc(outer, phase * 2 * math.pi + i * math.pi / 2 + .25, math.pi / 2 - .5, false, arc);
+    }
+    return center.dy - rad * 1.32;
   }
 
   void _labels(Canvas c, Size size, List<_Label> labels) {

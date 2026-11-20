@@ -75,6 +75,53 @@ void main() {
     expect(right + left, closeTo(1.0, 1e-9));
   });
 
+  test('longer TTL keeps a car through one missed detection', () {
+    final tr = ObjectTracker()..ttl = const Duration(milliseconds: 1500); // 間隔 0.6 秒 × 2.5
+    final t0 = DateTime(2026, 11, 20, 17);
+    tr.update([(RoadClass.car, .6, 30.0, 3.4)], t0);
+    tr.update([(RoadClass.car, .6, 29.0, 3.5)], t0.add(const Duration(milliseconds: 600)));
+    tr.update([], t0.add(const Duration(milliseconds: 1200))); // 這張漏抓
+    final t3 = t0.add(const Duration(milliseconds: 1800));
+    expect(tr.alive(t3.subtract(const Duration(milliseconds: 1))).length, 1);
+    // 遠處橫向門檻放寬：40 m 外橫向差 1.8 m 仍算同一台（0.05 × 40 = 2 m）
+    tr.update([(RoadClass.car, .6, 40.0, 5.3)], t3);
+    tr.update([(RoadClass.car, .6, 40.5, 3.5)], t3.add(const Duration(milliseconds: 600)));
+    expect(tr.tracks.where((t) => t.d > 35).length, 1);
+  });
+
+  test('four detector modes: tiles, interval cap, TTL and downgrade chain', () {
+    expect([for (final m in ['ultra', 'high', 'mid', 'low']) detectorModeParams(m).tiles], [2, 2, 1, 1]);
+    // 降級順序：最高 → 高 → 中 → 低 → 關閉
+    expect(detectorModeParams('ultra').next, 'high');
+    expect(detectorModeParams('high').next, 'mid');
+    expect(detectorModeParams('mid').next, 'low');
+    expect(detectorModeParams('low').next, isNull);
+    expect(detectorModeParams('unknown').label, '中');
+    // 最高：每張 0.2 秒 → 間隔 0.3 秒、存活 0.9 秒；上限 0.45 秒
+    var (iv, ttl) = detectorTiming('ultra', 200);
+    expect(iv.inMilliseconds, 300);
+    expect(ttl.inMilliseconds, 900);
+    (iv, ttl) = detectorTiming('ultra', 400);
+    expect(iv.inMilliseconds, 450);
+    expect(ttl.inMilliseconds, 1125);
+    // 中：每張 0.4 秒 → 間隔 0.8 秒、存活 2 秒（漏抓一張仍在）
+    (iv, ttl) = detectorTiming('mid', 400);
+    expect(iv.inMilliseconds, 800);
+    expect(ttl.inMilliseconds, 2000);
+    // 低：上限 1.5 秒、存活 3.75 秒；最快 0.25 秒
+    (iv, ttl) = detectorTiming('low', 1200);
+    expect(iv.inMilliseconds, 1500);
+    expect(ttl.inMilliseconds, 3750);
+    expect(detectorTiming('low', 50).$1.inMilliseconds, 250);
+    // 每一種的存活時間都至少是間隔的 2 倍（漏抓一張不會消失）
+    for (final m in ['ultra', 'high', 'mid', 'low']) {
+      for (final ms in [50, 200, 400, 800, 2000]) {
+        final (i, t) = detectorTiming(m, ms);
+        expect(t.inMilliseconds, greaterThanOrEqualTo(i.inMilliseconds * 2), reason: '$m $ms');
+      }
+    }
+  });
+
   test('class is corrected by estimated real height', () {
     expect(correctClassByHeight(RoadClass.truck, 1.7), RoadClass.car);   // 休旅車 / 皮卡被認成貨車
     expect(correctClassByHeight(RoadClass.bus, 2.2), RoadClass.truck);   // 廂型車被認成大客車
@@ -163,6 +210,54 @@ void main() {
     expect(fb.l2(20), closeTo(1.5 + 1.8, 1e-9));
   });
 
+  test('side without a lane draws the road edge instead of a made-up lane', () {
+    resetLaneEdgeState();
+    final s = UIState();
+    final xs = [for (var i = 0; i <= 20; i++) i * 5.0];
+    final ys = [-5.4, -1.8, 1.8, 5.4];
+    for (var i = 0; i < 4; i++) {
+      s.laneLineX[i]..clear()..addAll(xs);
+      s.laneLineY[i]..clear()..addAll([for (final _ in xs) ys[i]]);
+    }
+    s.laneLineProbs.setAll(0, [.1, .9, .9, .8]);
+    void edges(double left, double right) {
+      for (final (i, y) in [(0, left), (1, right)]) {
+        s.roadEdgeX[i]..clear()..addAll(xs);
+        s.roadEdgeY[i]..clear()..addAll([for (final _ in xs) y]);
+      }
+      s.roadEdgeStds.setAll(0, [.3, .3]);
+    }
+    double path(double d) => 0;
+    // 左路緣離左線 1.0 m：左邊沒車道 → l0 是路緣；右路緣在右外線外 → 右邊照常有車道
+    edges(-2.8, 7.5);
+    var ln = laneLinesFrom(s, 3.6, path);
+    expect(ln.noLeft, isTrue);
+    expect(ln.l0(20), closeTo(-2.8, 1e-9));
+    expect(ln.noRight, isFalse);
+    expect(ln.l3(20), closeTo(5.4, 1e-9));
+    // 遲滯：路緣退到 2.8 m（介於 2.6 與 3.0）仍判定沒車道
+    edges(-4.6, 7.5);
+    ln = laneLinesFrom(s, 3.6, path);
+    expect(ln.noLeft, isTrue);
+    // 退到 3.4 m → 有車道（左外線機率低，用左線 − 車道寬補）
+    edges(-5.2, 7.5);
+    ln = laneLinesFrom(s, 3.6, path);
+    expect(ln.noLeft, isFalse);
+    expect(ln.l0(20), closeTo(-1.8 - 3.6, 1e-9));
+    // 路緣不可靠（標準差 ≥ 1）不用
+    resetLaneEdgeState();
+    edges(-2.8, 2.5);
+    s.roadEdgeStds.setAll(0, [1.2, .3]);
+    ln = laneLinesFrom(s, 3.6, path);
+    expect(ln.noLeft, isFalse);
+    expect(ln.noRight, isTrue);
+    expect(ln.l3(20), closeTo(2.5, 1e-9));
+    // 路緣比本車道線還靠內（模型誤差）→ 至少離本車道線 0.3 m
+    edges(-2.8, 1.6);
+    expect(laneLinesFrom(s, 3.6, path).l3(20), closeTo(1.8 + .3, 1e-9));
+    resetLaneEdgeState();
+  });
+
   test('lane camera puts the horizon high and the ego car near the bottom', () {
     final cam = LaneCamera(const Size(500, 300));
     expect(cam.horizonY, closeTo(300 * .17, 1));
@@ -178,6 +273,27 @@ void main() {
     expect(p.camBack, LaneCamera.portrait.back);
     expect(p.project(-4.4, 0, 0)!.dy, greaterThan(780 * .8));
     expect(p.horizonY, closeTo(780 * .18, 1));
+  });
+
+  testWidgets('locked lead draws the scope without exceptions', (tester) async {
+    final state = createMockUIState()
+      ..lastRadarAt = DateTime.now()
+      ..lastModelAt = DateTime.now()
+      ..leadOne = _lead(18, 0);
+    final now = DateTime.now();
+    // 相機辨識到的小車和雷達前車位置相符 → 前車 L1 畫出來（含狙擊鏡）；14 m 時紅色
+    final objs = [CameraObject(1, RoadClass.car, 18.5, 0, .7, now)..hits = 2];
+    final scene = buildLaneScene(state, objs, now: now);
+    expect(scene.where((o) => o.kind == SceneKind.lead1).length, 1);
+    for (final d in [18.0, 14.0, 60.0]) {
+      state.leadOne = _lead(d, 0);
+      final o2 = [CameraObject(1, RoadClass.car, d + .5, 0, .7, now)..hits = 2];
+      await tester.pumpWidget(MaterialApp(home: Center(child: SizedBox(width: 420, height: 300,
+        child: LaneModelView(state: state, stale: false, metric: true, cameraObjects: () => o2)))));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(tester.takeException(), isNull, reason: 'lead at $d m');
+    }
+    state.dispose();
   });
 
   testWidgets('lane model renders every class without exceptions', (tester) async {
