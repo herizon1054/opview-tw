@@ -1,4 +1,4 @@
-# 性能模式「車型 3D 辨識」：三線道 3D 模型＋車型辨識（opview v2.0.9）
+# 「車型 3D 辨識」：三線道 3D 模型＋車型辨識（opview v2.0.9）
 
 > 狀態：程式完成、單元測試已寫；**尚未在實機編譯與測試**（開發環境無法下載 Flutter / Gradle 相依套件）。
 > 第一次建置請跑 `flutter analyze`、`flutter test`、`flutter build apk`，並看 App 記錄裡的「車種辨識」行。
@@ -7,7 +7,7 @@
 
 | 項目 | 說明 |
 |---|---|
-| 設定 | 顯示設定 →「性能模式」→「車型 3D 辨識」（預設關閉）＋「辨識硬體」（自動 / GPU / CPU） |
+| 設定 | 顯示設定 →「畫面」→「車型 3D 辨識」（預設關閉）＋「辨識硬體」（自動 / GPU / CPU）＋「辨識性能」（v2.0.10 起從「性能模式」分組搬到「畫面」） |
 | 3D 模型 | 開啟後**所有道路畫面**改為追車視角三線道模型：一般畫面（直向 / 橫向，取代相機影像與行駛預測線）、橫向 HUD 吉米 / BMW 經典 / 賓士經典的中央 |
 | 車型辨識 | 手機上跑 EfficientDet-Lite0，辨識 person / bicycle / car / motorcycle / bus / truck，3D 模型畫對應車型 |
 | 平台 | 車型辨識只有 Android（其他平台會自動關閉車型 3D 辨識、切回道路畫面） |
@@ -179,7 +179,7 @@ point     = ray_calib · (height / ray_calib.z)     // z 向下；height = liveC
 | `lib/selfdrive/ui/onroad/cluster_hud.dart` | ClusterHudView 新增 laneModel / cameraObjects（三種樣式都套用） |
 | `lib/selfdrive/ui/onroad/augmented_road_view.dart` | 一般畫面改 3D、啟停辨識（車型 3D 辨識開啟且有畫面時） |
 | `lib/services/viewer_settings.dart` | `viewer_object_detection`（車型 3D 辨識，預設關）、`viewer_detector_accel` |
-| `lib/selfdrive/ui/settings/viewer_settings_dialog.dart` | 新分類「性能模式」：車型 3D 辨識、辨識硬體與說明 |
+| `lib/selfdrive/ui/settings/viewer_settings_dialog.dart` | 「畫面」分組：車型 3D 辨識、辨識硬體、辨識性能與說明（v2.0.9 原為「性能模式」分組） |
 | `test/lane_model_test.dart` | 新增：投影反算、追蹤、融合、攝影機、畫面 |
 | `openpilot-test/openpilot/system/webrtc/webrtcd.py` | comma 端：OpviewTracksReader（radarTracks） |
 | `openpilot-dp0111pre/system/webrtc/webrtcd.py` | comma 端：OpviewTracksReader（liveTracks） |

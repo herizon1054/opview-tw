@@ -39,7 +39,7 @@ const _helpLayout = '選擇行車畫面的版面。\n\n'
     '【注意】\n'
     '・直向、橫向都套用\n'
     '・橫向另外選了「橫向 HUD」時，橫向改用 HUD 畫面';
-const _helpLandscapeHud = '橫向時改用車用儀表風格的畫面，中央為相機影像（性能模式「車型 3D 辨識」開啟時改為 3D 模型；藍寶堅尼裁成寶石形）。\n\n'
+const _helpLandscapeHud = '橫向時改用車用儀表風格的畫面，中央為相機影像（「車型 3D 辨識」開啟時改為 3D 模型；藍寶堅尼裁成寶石形）。\n\n'
     '【樣式】\n'
     '・吉米：左 SPEED、右 GEAR 兩塊斜切面板；上方巡航、前車距離、方向盤角度、跟車個性、GPU\n'
     '・BMW 經典：六角錶框；左車速刻度與 G 力，右加速 / 回收力道與 OP 裝置狀態卡；下角溫度與 CPU 小錶\n'
@@ -63,7 +63,7 @@ const _helpLandscapeHud = '橫向時改用車用儀表風格的畫面，中央�
     '【注意】\n'
     '・只在橫向套用，直向不受影響\n'
     '・橫向側欄「HUD」按鈕或雙擊 HUD 畫面可直接切換樣式\n'
-    '・中央改成 3D 模型：性能模式「車型 3D 辨識」\n'
+    '・中央改成 3D 模型：畫面 →「車型 3D 辨識」\n'
     '・長條螢幕會自動拉開，左右錶框維持比例\n'
     '・沒有引擎轉速，轉速錶位置改顯示加速 / 減速力道\n'
     '・橫向 G 由模型預測路徑推算，不是實測值\n'
@@ -518,9 +518,7 @@ class ViewerSettingsDialog extends StatelessWidget {
             ],
             _switch(icon: const Icon(Icons.battery_saver_outlined), title: '降低儀表板\n更新頻率', help: _helpHudEvery,
               value: settings.hudEvery == 4, onChanged: (v) => settings.setHudEvery(v ? 4 : 1)),
-
-            // ── 性能模式（v2.0.9）──
-            const _Section('性能模式'),
+            // 車型 3D 辨識（v2.0.10 起從「性能模式」分組搬到「畫面」，預設關閉）
             _switch(icon: const Icon(Icons.view_in_ar_outlined), title: '車型 3D 辨識', help: _helpObjectDetection,
               status: !settings.objectDetection
                   ? (ObjectDetectionService.instance.fallbackReason != null

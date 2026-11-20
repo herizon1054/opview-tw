@@ -388,7 +388,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     return s.landscapeHud;
   }
 
-  /// 性能模式「車型 3D 辨識」：開啟 + 有畫面資料時執行辨識（所有道路畫面），其他情況停止
+  /// 「車型 3D 辨識」：開啟 + 有畫面資料時執行辨識（所有道路畫面），其他情況停止
   bool get _model3d => (widget.settings?.objectDetection ?? false) && !ObjectDetectionService.instance.failed;
 
   void _syncDetection(LandscapeHud style) {
@@ -702,7 +702,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // layer 0 + 1a: video + model overlay（性能模式「車型 3D 辨識」：改成三線道 3D 模型，不畫相機與路徑）
+              // layer 0 + 1a: video + model overlay（「車型 3D 辨識」：改成三線道 3D 模型，不畫相機與路徑）
               if (_model3d && !widget.pip)
                 Positioned.fromRect(rect: contentRect, child: ClipRect(child: LaneModelView(
                   state: widget.uiState, stale: _stale, metric: widget.uiState.isMetric,

@@ -36,7 +36,7 @@ final devOptionsUnlocked = ValueNotifier<bool>(false);
 class ViewerSettings extends ChangeNotifier {
   ViewerLayout layout = ViewerLayout.dashboard;
   LandscapeHud landscapeHud = LandscapeHud.off; // 橫向 HUD 樣式（預設關閉 = 改版前畫面）
-  /// 性能模式「車型 3D 辨識」（v2.0.9，預設關閉）：開啟後所有道路畫面（一般畫面、吉米、BMW、賓士）改成
+  /// 「車型 3D 辨識」（v2.0.9，預設關閉）：開啟後所有道路畫面（一般畫面、吉米、BMW、賓士）改成
   /// 三線道 3D 模型，並在手機上辨識車型（EfficientDet-Lite0；辨識只有 Android）
   bool objectDetection = false;
   String detectorAccel = 'auto'; // 車種辨識硬體：auto（GPU / CPU 比速度取快的）、gpu、cpu
