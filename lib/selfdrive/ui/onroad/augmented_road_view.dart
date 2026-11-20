@@ -366,7 +366,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     final want = _model3d && s != null && !_stale && widget.videoRenderer != null;
     final svc = ObjectDetectionService.instance;
     svc.ensure(want, enabled: s?.objectDetection ?? false, state: widget.uiState, track: _videoTrack,
-        accel: s?.detectorAccel);
+        accel: s?.detectorAccel, mode: s?.detectorMode);
     svc.monitor3d(_model3d); // 3D 畫面顯示中：監看每格繪製時間
   }
 

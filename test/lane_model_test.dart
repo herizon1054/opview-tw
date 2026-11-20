@@ -1,4 +1,5 @@
 // 吉米三線道模型 + 車種辨識（v2.0.9）：地面投影、追蹤、雷達融合、畫面
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opview/common/transformations.dart';
@@ -58,6 +59,20 @@ void main() {
     // 行人不會配到車輛的追蹤
     tr.update([(RoadClass.person, .6, 25.0, 0.2)], t);
     expect(tr.tracks.length, 2);
+  });
+
+  test('vanishing point centers the medium-mode crop on the road ahead', () {
+    final s = UIState();
+    expect(vanishingPointX(s), .5); // 沒有校正資料：畫面正中央
+    s
+      ..calStatus = 'calibrated'
+      ..rpyCalib.addAll([0.0, 0.0, 0.05]);
+    final right = vanishingPointX(s);
+    s.rpyCalib..clear()..addAll([0.0, 0.0, -0.05]);
+    final left = vanishingPointX(s);
+    // comma 朝左 / 右偏 0.05 rad：消失點偏離中央約 f·tan(0.05) / 寬 ≈ 6.9%，兩邊對稱
+    expect((right - .5).abs(), closeTo(2648 * math.tan(.05) / 1928, .01));
+    expect(right + left, closeTo(1.0, 1e-9));
   });
 
   test('class is corrected by estimated real height', () {

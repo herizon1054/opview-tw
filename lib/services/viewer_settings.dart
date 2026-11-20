@@ -40,6 +40,8 @@ class ViewerSettings extends ChangeNotifier {
   /// 三線道 3D 模型，並在手機上辨識車型（EfficientDet-Lite0；辨識只有 Android）
   bool objectDetection = false;
   String detectorAccel = 'auto'; // 車種辨識硬體：auto（GPU / CPU 比速度取快的）、gpu、cpu
+  /// 辨識性能（v2.0.10）：mid = 中（正中央一塊、對準消失點，推論 1 次）、high = 高（左右兩塊，推論 2 次）
+  String detectorMode = 'mid';
   bool metric = true;
   bool pictureInPicture = false;
   bool tdx = true; // TDX 路況顯示（opview 手機內建抓取：前方車速 + 事件跑馬燈）
@@ -78,6 +80,8 @@ class ViewerSettings extends ChangeNotifier {
     objectDetection = prefs.getBool('viewer_object_detection') ?? false;
     final accel = prefs.getString('viewer_detector_accel');
     detectorAccel = const ['auto', 'gpu', 'cpu'].contains(accel) ? accel! : 'auto';
+    final mode = prefs.getString('viewer_detector_mode');
+    detectorMode = const ['mid', 'high'].contains(mode) ? mode! : 'mid';
     metric = prefs.getBool('viewer_metric') ?? true;
     // v23：取消子母畫面（PiP）功能，一律關閉（舊設定忽略）
     pictureInPicture = false;
@@ -115,6 +119,10 @@ class ViewerSettings extends ChangeNotifier {
   void setLandscapeHud(LandscapeHud value) {
     landscapeHud = value; _prefs?.setString('viewer_landscape_hud', value.name); notifyListeners();
   }
+  void setDetectorMode(String value) {
+    detectorMode = value; _prefs?.setString('viewer_detector_mode', value); notifyListeners();
+  }
+
   void setDetectorAccel(String value) {
     detectorAccel = value; _prefs?.setString('viewer_detector_accel', value); notifyListeners();
   }

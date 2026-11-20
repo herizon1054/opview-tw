@@ -34,7 +34,7 @@ RTCVideoRenderer.srcObject 的 video track
   └ captureFrame()（flutter_webrtc Android FrameCapturer：I420 → JPEG，不需要畫面上有 RTCVideoView）
      └ MethodChannel org.dragonpilot.opview/detector "detect" {jpeg, minScore}
         └ ObjectDetector.kt（背景執行緒、LiteRT Interpreter 2 執行緒）
-           解碼（inSampleSize 降到 ~640 寬）→ 切兩塊正方形（高×高，左右各一、中間重疊）各縮成 320×320 RGB uint8 → 各推論一次 → anchor 解碼 → 合併（車輛類跨類別、截斷框交給另一塊）→ 去掉機車 / 單車上的騎士
+           解碼（inSampleSize 降到 ~640 寬）→ 切正方形（高×高；性能中：正中央一塊對準消失點，性能高：左右各一、中間重疊）各縮成 320×320 RGB uint8 → 各推論一次 → anchor 解碼 → 合併（車輛類跨類別、截斷框交給另一塊）→ 去掉機車 / 單車上的騎士
      └ projectDetections()：框底中心 → groundPoint → d = x − 1.52（radarState.dRel 基準）
      └ ObjectTracker：貪婪最近鄰、同一組類別、連續 2 次確認、TTL 1.2 s、位置 EMA 0.5、車種用累積分數（衰減 0.85、多 20% 才換）
   └ buildLaneScene()：clusterTargets（leadOne 一律、leadTwo / leadsV3 信心度 ≥ 0.4）＋相機目標融合
@@ -140,7 +140,7 @@ point     = ray_calib · (height / ray_calib.z)     // z 向下；height = liveC
 | 項目 | carrot | opview | 原因 |
 |---|---|---|---|
 | 推論位置 | 瀏覽器 MediaPipe Web | Android LiteRT（同一個模型檔） | Flutter App 沒有 MediaPipe Web |
-| 前處理 | MediaPipe 內部（整張拉伸） | 兩塊正方形切塊（比例不變）各 320×320 雙線性，推論兩次 | 拉伸會把車橫向壓扁 1.6 倍，小車常被認成貨車 / 大客車（2026-11-20 修正；3.2 的比對是修正前的拉伸版本） |
+| 前處理 | MediaPipe 內部（整張拉伸） | 正方形切塊（比例不變）縮成 320×320 雙線性。「辨識性能」中：正中央一塊，中心對準消失點（依校正），推論 1 次，被左右邊緣截斷的框不用；高：左右兩塊，推論 2 次 | 拉伸會把車橫向壓扁 1.6 倍，小車常被認成貨車 / 大客車（2026-11-20 修正；3.2 的比對是修正前的拉伸版本） |
 | 車種 | 單次結果 | 追蹤累積分數決定（多 20% 才換）＋估計實際高度修正（貨車 / 大客車 < 2.0 m → 小車、大客車 < 2.4 m → 貨車、小車 > 2.8 m → 貨車） | COCO 的 truck / bus 常包含休旅車、皮卡、廂型車 |
 | 追蹤配對 | 類別完全相同 | 同一組類別即可 | 類別偶爾認錯時不會拆成兩個目標 |
 | 分數門檻 | 0.5 | 0.35 | 夜間車輛分數 0.34–0.48 |

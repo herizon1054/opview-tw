@@ -70,8 +70,11 @@ class ObjectDetector private constructor(private val context: Context) {
                         val bytes = call.argument<ByteArray>("jpeg")
                         val minScore = (call.argument<Double>("minScore") ?: 0.35).toFloat()
                         val accel = call.argument<String>("accel") ?: "auto"
+                        // 辨識性能：mid = 正中央一塊（中心對準消失點 centerX），high = 左右兩塊
+                        val high = call.argument<String>("mode") == "high"
+                        val centerX = (call.argument<Double>("centerX") ?: 0.5).toFloat()
                         if (bytes == null) { result.error("args", "jpeg missing", null); return@setMethodCallHandler }
-                        detector.detectAsync(bytes, minScore, accel) { map, err ->
+                        detector.detectAsync(bytes, minScore, accel, high, centerX) { map, err ->
                             when {
                                 err == null -> result.success(map)
                                 // 模型無法載入 / 建立（記憶體不足、不支援的指令集等）→ Flutter 端切回道路畫面
@@ -232,9 +235,10 @@ class ObjectDetector private constructor(private val context: Context) {
         return FloatArray(fb.remaining()).also { fb.get(it) }
     }
 
-    fun detectAsync(jpeg: ByteArray, minScore: Float, accel: String, done: (Map<String, Any>?, String?) -> Unit) {
+    fun detectAsync(jpeg: ByteArray, minScore: Float, accel: String, high: Boolean, centerX: Float,
+                    done: (Map<String, Any>?, String?) -> Unit) {
         worker.execute {
-            val out = try { detect(jpeg, minScore, accel) } catch (t: Throwable) {
+            val out = try { detect(jpeg, minScore, accel, high, centerX) } catch (t: Throwable) {
                 Log.w(TAG, "detect failed", t); null
             }
             main.post {
@@ -256,9 +260,11 @@ class ObjectDetector private constructor(private val context: Context) {
     //   1. 不再把整張 16:10 畫面直接拉伸成 320×320——車子被橫向壓扁 1.6 倍，看起來又高又窄，小車常被認成貨車 / 大客車。
     //      改成切兩塊「正方形」（高 × 高，左右各一塊，中間重疊），比例不變、物體也放大約 1.6 倍，各推論一次再合併。
     //      畫面接近正方形（寬 / 高 ≤ 1.15）時只切中間一塊。與 MediaPipe（整張拉伸）刻意不同。
+    //      辨識性能「中」（high = false）只切正中央一塊（中心對準消失點 [centerX]），推論 1 次；
+    //      兩側近距離（相鄰車道約 16 m 內）看不到。「高」切左右兩塊，推論 2 次。
     //   2. 車輛類（小車 / 貨車 / 大客車）跨類別合併：同一台車同時被認成小車和貨車時只留分數高的；機車 / 單車同理
     //   3. 機車 / 單車上的騎士（行人框大半疊在機車框上）不另外當行人
-    private fun detect(jpeg: ByteArray, minScore: Float, accel: String): Map<String, Any>? {
+    private fun detect(jpeg: ByteArray, minScore: Float, accel: String, high: Boolean, centerX: Float): Map<String, Any>? {
         if (!ensureLoaded(accel)) return null
         val t0 = SystemClock.elapsedRealtime()
 
@@ -274,6 +280,9 @@ class ObjectDetector private constructor(private val context: Context) {
         val side = min(fw, fh)
         // 正方形切塊的左上角（影像像素）
         val tiles: List<Pair<Int, Int>> = when {
+            // 中：一塊，橫向中心對準消失點（超出畫面就靠邊）
+            !high -> listOf(
+                (centerX.coerceIn(0f, 1f) * fw - side / 2f).toInt().coerceIn(0, fw - side) to (fh - side) / 2)
             fw.toFloat() / fh > 1.15f -> listOf(0 to 0, (fw - side) to 0)
             fh.toFloat() / fw > 1.15f -> listOf(0 to 0, 0 to (fh - side))
             else -> listOf((fw - side) / 2 to (fh - side) / 2)
@@ -373,6 +382,10 @@ class ObjectDetector private constructor(private val context: Context) {
             // 整張畫面座標
             val x0 = (tx + bx0 * side) / fw; val x1 = (tx + bx1 * side) / fw
             val y0 = (ty + by0 * side) / fh; val y1 = (ty + by1 * side) / fh
+            if (!multi && (tx > 0 && bx0 < edge || tx + side < fw && bx1 > 1 - edge)) {
+                // 只有正中央一塊（辨識性能：中）：框被切塊左右邊緣截斷 → 橫向位置會偏，不用
+                continue
+            }
             if (multi) {
                 // 左塊（tx = 0）的右緣、右塊的左緣是內側邊緣；上下切塊同理
                 val innerRight = tx == 0 && side < fw && bx1 > 1 - edge

@@ -13,8 +13,8 @@
 //     carrot 的 min(2, 0.6+0.03x) 只配得到近距離；也沒有比對速度差（相機追蹤的速度太抖）
 //   ・追蹤用貪婪最近鄰（carrot 用匈牙利演算法）：目標數少（≤ 24），結果幾乎相同
 //   ・（2026-11-20 準確度修正，車型常認錯）
-//     - 影像切成兩塊正方形（左右各一，中間重疊）分別推論，比例不變（carrot / MediaPipe 把整張 16:10 拉伸成正方形，
-//       車子被橫向壓扁 1.6 倍，小車常被認成貨車 / 大客車），見 ObjectDetector.kt
+//     - 影像切成正方形推論，比例不變（carrot / MediaPipe 把整張 16:10 拉伸成正方形，車子被橫向壓扁 1.6 倍，
+//       小車常被認成貨車 / 大客車）。辨識性能中：正中央一塊對準消失點（vanishingPointX）；高：左右兩塊。見 ObjectDetector.kt
 //     - 小車 / 貨車 / 大客車跨類別合併、騎士不另外當行人（ObjectDetector.kt）
 //     - 追蹤配對只要求同一組類別（carrot 要求完全相同），車種用累積分數決定（CameraObject.vote）
 //     - 用估計的實際高度修正車種（correctClassByHeight）
@@ -241,6 +241,8 @@ class ObjectDetectionService {
   bool _running = false;
   /// 推論硬體：auto / gpu / cpu（顯示設定「車種辨識硬體」）
   String accel = 'auto';
+  /// 辨識性能：mid（正中央一塊）/ high（左右兩塊）（顯示設定「辨識性能」）
+  String mode = 'mid';
   int _gen = 0;
   Timer? _timer;
   int _errors = 0;
@@ -263,8 +265,10 @@ class ObjectDetectionService {
   List<CameraObject> objects([DateTime? now]) => _running ? tracker.alive(now ?? DateTime.now()) : const [];
 
   /// [want]：現在要不要辨識（設定開啟且有畫面）；[enabled]：設定「車型 3D 辨識」是否開啟
-  void ensure(bool want, {bool? enabled, UIState? state, MediaStreamTrack? Function()? track, String? accel}) {
+  void ensure(bool want, {bool? enabled, UIState? state, MediaStreamTrack? Function()? track, String? accel,
+      String? mode}) {
     if (accel != null) this.accel = accel; // 改了會在下一張由原生端重新載入
+    if (mode != null) this.mode = mode; // 下一張生效
     if (enabled == false) _failed = false; // 設定已關閉（含自動關閉之後）→ 下次開啟重新判定
     if ((enabled ?? want) && !supported) {
       _fail('此裝置不支援車型 3D 辨識（只支援 Android）');
@@ -327,6 +331,8 @@ class ObjectDetectionService {
         'jpeg': buf.asUint8List(),
         'minScore': minScore,
         'accel': accel,
+        'mode': mode,
+        'centerX': vanishingPointX(st),
       }).timeout(const Duration(seconds: 8)); // 第一張含載入模型與 GPU / CPU 比速
       if (gen != _gen || res == null) return;
       lastInferMs = (res['inferMs'] as num?)?.toInt() ?? 0;
@@ -441,6 +447,18 @@ class ObjectDetectionService {
       _slowWindows = 0;
     }
   }
+}
+
+/// 消失點（正前方無限遠）在畫面上的水平位置（0–1）：「辨識性能：中」的正方形中心對準這裡，
+/// comma 裝歪或偏一邊時照樣對準道路正前方（同 openpilot 模型 warp 的概念）。沒有校正資料時 0.5
+double vanishingPointX(UIState s) {
+  final cam = detectionCamera(s);
+  final m = detectionViewFromCalib(s);
+  // 校正座標的正前方 [1, 0, 0] → view：第 0 欄
+  final vx = m[0][0], vz = m[2][0];
+  if (vz <= 1e-3) return .5;
+  final u = (cam.focalLength * vx / vz + cam.width / 2) / cam.width;
+  return u.isFinite ? u.clamp(0.0, 1.0).toDouble() : .5;
 }
 
 /// 辨識框 → 地面點（框底中心；carrot groundPoint），轉成 (類別, 分數, d, y)
