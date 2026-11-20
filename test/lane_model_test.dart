@@ -122,6 +122,29 @@ void main() {
     }
   });
 
+  test('score threshold follows the sun: day 0.5, night 0.2, twilight in between', () {
+    // 台北 2026-11-20：日出約 06:14、日落約 17:05（UTC+8）
+    DateTime tpe(int h, int m) => DateTime.utc(2026, 11, 20, h, m).subtract(const Duration(hours: 8));
+    double el(int h, int m) => solarElevationDeg(tpe(h, m), 25.04, 121.56);
+    expect(el(12, 0), inInclusiveRange(43, 47));
+    expect(el(6, 14), inInclusiveRange(-1.5, 0)); // 日出（−0.83°）附近
+    expect(el(17, 5), inInclusiveRange(-1.5, 0)); // 日落附近
+    expect(el(21, 30), lessThan(-30));
+    expect(dayNightMinScore(el(12, 0)), dayMinScore);
+    expect(dayNightMinScore(el(21, 30)), nightMinScore);
+    final dusk = dayNightMinScore(el(17, 5)); // 黃昏：介於兩者之間
+    expect(dusk, greaterThan(nightMinScore));
+    expect(dusk, lessThan(dayMinScore));
+    expect(dayNightMinScore(0), closeTo(.35, 1e-9)); // 仰角 0°：正中間
+    // 季節：夏至（6/21）台北 18:30 太陽還在地平線上（白天門檻），冬天（11/20）同一時間已是晚上
+    final summer = solarElevationDeg(DateTime.utc(2026, 6, 21, 10, 30), 25.04, 121.56); // 台北 18:30
+    final winter = solarElevationDeg(DateTime.utc(2026, 11, 20, 10, 30), 25.04, 121.56);
+    expect(summer, greaterThan(0));
+    expect(winter, lessThan(-6));
+    expect(dayNightMinScore(winter), nightMinScore);
+    expect(dayNightMinScore(summer), greaterThan(dayNightMinScore(winter)));
+  });
+
   test('class is corrected by estimated real height', () {
     expect(correctClassByHeight(RoadClass.truck, 1.7), RoadClass.car);   // 休旅車 / 皮卡被認成貨車
     expect(correctClassByHeight(RoadClass.bus, 2.2), RoadClass.truck);   // 廂型車被認成大客車
@@ -256,6 +279,30 @@ void main() {
     edges(-2.8, 1.6);
     expect(laneLinesFrom(s, 3.6, path).l3(20), closeTo(1.8 + .3, 1e-9));
     resetLaneEdgeState();
+  });
+
+  test('distance compression is smooth (no kink) and lane lines are fitted curves', () {
+    // 近處幾乎不壓縮、遠處約 0.6 倍、全程遞增且斜率連續（原本 18 m 處折角）
+    expect((laneCompress(10) - 10).abs(), lessThan(.2));
+    double slope(double d) => (laneCompress(d + .05) - laneCompress(d - .05)) / .1;
+    expect(slope(50), inInclusiveRange(.58, .62));
+    for (var d = 0.0; d < 80; d += .5) {
+      expect(slope(d), greaterThan(.5));
+      expect((slope(d + .5) - slope(d)).abs(), lessThan(.03), reason: 'kink at $d m');
+    }
+    // 車道線：模型點有雜訊時擬合成平滑曲線（不再逐點折線）
+    resetLaneEdgeState();
+    final st = UIState();
+    final xs = [for (var i = 0; i <= 20; i++) i * 5.0];
+    for (var i = 0; i < 4; i++) {
+      st.laneLineX[i]..clear()..addAll(xs);
+      st.laneLineY[i]..clear()..addAll([for (final x in xs) -5.4 + i * 3.6 + .001 * x * x + (x == 45 ? .6 : 0)]);
+    }
+    st.laneLineProbs.setAll(0, [.9, .9, .9, .9]);
+    final ln = laneLinesFrom(st, 3.6, (d) => 0);
+    double second(double d) => ln.l1(d + 2) - 2 * ln.l1(d) + ln.l1(d - 2);
+    final s2 = [for (var d = 10.0; d <= 45; d += 1) second(d)];
+    expect(s2.every((v) => (v - s2.first).abs() < 1e-6), isTrue); // 二次曲線：二階差分處處相同
   });
 
   test('lane camera puts the horizon high and the ego car near the bottom', () {

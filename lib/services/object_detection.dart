@@ -6,7 +6,10 @@
 //           → 同樣用框底中心投影到地面 → 追蹤 → 與 radarState.leadOne / leadTwo 融合 → 吉米三線道模型畫面
 //
 // 和 carrot 不同的地方（刻意，已在文件 OBJECT_DETECTION_zh-TW.md 列出）：
-//   ・顯示門檻 0.35（carrot 0.5）：實測夜間路口的車輛分數只有 0.34–0.39，0.5 幾乎都看不到
+//   ・顯示門檻依日夜動態調整（carrot 固定 0.5；v2.0.9 固定 0.35）：白天（太陽仰角 ≥ 6°）0.5、晚上（≤ −6°，民用曙暮光結束）0.2，
+//     清晨與黃昏依太陽仰角線性過渡（dayNightMinScore）。實測夜間路口車輛分數只有 0.34–0.39、v2.0.10 夜間實車常常 0 個框；
+//     白天用 0.5 減少誤判。誤判另靠「連續看到 2 次才顯示」與高度修正過濾；原生端只取分數最高的 100 個候選框再合併。
+//     位置用手機最後已知定位（已有定位權限時，10 分鐘更新一次；不另外要求權限），沒有時用台灣中部（23.7°N, 121.0°E）
 //   ・雷達點雲只送 40 m（+5 m 容錯）內、10 Hz、每點 [id, d, y, v]（carrot 拿完整 liveTracks）；
 //     comma 端 webrtcd 未更新時只和 leadOne / leadTwo 融合
 //   ・融合距離門檻放寬為 max(2.5, 0.25·距離) m、橫向 1.2 m：單一相機平地投影在 40 m 外誤差可達數公尺，
@@ -28,6 +31,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' show MediaStreamTrack;
+import 'package:geolocator/geolocator.dart';
 import 'package:opview/common/transformations.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/services/proximity_alert.dart' show radarToCamera;
@@ -90,6 +94,29 @@ class CameraObject {
     // 要比目前的類別多 20% 才換，避免交替出現時來回跳
     if (best != cls && (votes[best] ?? 0) > (votes[cls] ?? 0) * 1.2) cls = best;
   }
+}
+
+/// 太陽仰角（度）：NOAA 簡化公式，誤差約 1° 以內（日出日落時刻約差 1–2 分鐘）
+double solarElevationDeg(DateTime t, double lat, double lon) {
+  const rad = math.pi / 180;
+  final n = t.toUtc().millisecondsSinceEpoch / 86400000.0 + 2440587.5 - 2451545.0; // 距 J2000 的日數
+  final l = (280.460 + 0.9856474 * n) % 360;
+  final g = ((357.528 + 0.9856003 * n) % 360) * rad;
+  final lambda = (l + 1.915 * math.sin(g) + 0.020 * math.sin(2 * g)) * rad;
+  final eps = (23.439 - 0.0000004 * n) * rad;
+  final dec = math.asin(math.sin(eps) * math.sin(lambda));
+  final ra = math.atan2(math.cos(eps) * math.sin(lambda), math.cos(lambda));
+  final gmst = (280.46061837 + 360.98564736629 * n) % 360;
+  final h = (gmst + lon) * rad - ra; // 時角
+  final phi = lat * rad;
+  return math.asin(math.sin(phi) * math.sin(dec) + math.cos(phi) * math.cos(dec) * math.cos(h)) / rad;
+}
+
+/// 顯示門檻依太陽仰角：≥ 6°（白天）0.5、≤ −6°（晚上，民用曙暮光結束）0.2，中間線性過渡（清晨、黃昏）
+const dayMinScore = 0.5, nightMinScore = 0.2;
+double dayNightMinScore(double elevationDeg) {
+  final t = ((elevationDeg + 6) / 12).clamp(0.0, 1.0);
+  return nightMinScore + (dayMinScore - nightMinScore) * t;
 }
 
 /// 辨識性能（v2.0.10，四種）。tiles = 每張推論次數（2 = 左右兩塊、1 = 正中央一塊對準消失點）；
@@ -232,8 +259,34 @@ class ObjectDetectionService {
   static final instance = ObjectDetectionService._();
 
   static const _channel = MethodChannel('org.dragonpilot.opview/detector');
-  /// 顯示門檻（carrot 0.5；opview 0.35，見檔頭）
-  static const minScore = 0.35;
+  /// 顯示門檻：依日夜動態（[dayNightMinScore]，見檔頭）；這一張用的值
+  double minScore = dayMinScore;
+  double _lat = 23.7, _lon = 121.0;
+  bool _hasFix = false;
+  DateTime? _locAt;
+
+  /// 手機最後已知定位（已有權限才讀，不跳權限視窗）；10 分鐘更新一次
+  Future<void> _refreshLocation() async {
+    final now = DateTime.now();
+    if (_locAt != null && now.difference(_locAt!) < const Duration(minutes: 10)) return;
+    _locAt = now;
+    try {
+      final perm = await Geolocator.checkPermission();
+      if (perm != LocationPermission.always && perm != LocationPermission.whileInUse) return;
+      final p = await Geolocator.getLastKnownPosition();
+      if (p != null) {
+        _lat = p.latitude;
+        _lon = p.longitude;
+        _hasFix = true;
+      }
+    } catch (_) {}
+  }
+
+  /// 依目前時間與位置更新 [minScore]
+  void _updateMinScore() {
+    unawaited(_refreshLocation());
+    minScore = dayNightMinScore(solarElevationDeg(DateTime.now(), _lat, _lon));
+  }
 
   // ── 性能不足 → 切回道路畫面（v2.0.9）──
   // 判定（任一成立）：
@@ -362,6 +415,7 @@ class ObjectDetectionService {
       final buf = await track.captureFrame().timeout(const Duration(seconds: 2));
       if (gen != _gen) return;
       detecting = true;
+      _updateMinScore();
       final res = await _channel.invokeMapMethod<String, dynamic>('detect', {
         'jpeg': buf.asUint8List(),
         'minScore': minScore,
@@ -426,7 +480,9 @@ class ObjectDetectionService {
       if (frames == 1 || frames % 300 == 0) {
         debugPrint('[opview] 車型 3D 辨識：第 $frames 張，$backend 推論 ${lastInferMs}ms / 全部 ${lastTotalMs}ms，'
             '${dets.length} 個框、追蹤 ${tracker.alive(now).length} 個，雷達點 '
-            '${st.radarPointsSeen ? '${st.freshRadarPoints.length} 個' : '無（comma 端 webrtcd 未更新）'}');
+            '${st.radarPointsSeen ? '${st.freshRadarPoints.length} 個' : '無（comma 端 webrtcd 未更新）'}，'
+            '分數門檻 ${minScore.toStringAsFixed(2)}（太陽仰角 ${solarElevationDeg(DateTime.now(), _lat, _lon).toStringAsFixed(1)}°，'
+            '${_hasFix ? '手機定位' : '預設台灣中部'}）');
       }
       final (iv, ttl) = detectorTiming(mode, lastTotalMs);
       tracker.ttl = ttl;

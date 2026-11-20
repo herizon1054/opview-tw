@@ -56,6 +56,7 @@ class ObjectDetector private constructor(private val context: Context) {
         private const val NUM_CLASSES = 90
         private const val IOU = 0.5f
         private const val MAX_RESULTS = 24
+        private const val MAX_CANDIDATES = 100
         /// 只取車道上會遇到的類別（COCO 標籤索引：0 person、1 bicycle、2 car、3 motorcycle、5 bus、7 truck）
         private val WANTED = intArrayOf(0, 1, 2, 3, 5, 7)
         private val NAMES = mapOf(0 to "person", 1 to "bicycle", 2 to "car", 3 to "motorcycle", 5 to "bus", 7 to "truck")
@@ -316,6 +317,8 @@ class ObjectDetector private constructor(private val context: Context) {
         }
         decoded.recycle()
         cand.sortByDescending { it[1] }
+        // 門檻低（0.2）時候選框可能上千個：只取分數最高的 100 個再合併，避免合併計算量暴增
+        if (cand.size > MAX_CANDIDATES) cand.subList(MAX_CANDIDATES, cand.size).clear()
 
         // 合併：同一組類別（車輛 / 二輪 / 行人）IoU > 0.5，或小框有 70% 以上在大框裡（切塊邊緣被截半的同一台車）
         val kept = ArrayList<FloatArray>()
