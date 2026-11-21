@@ -6,9 +6,10 @@
 //           → 同樣用框底中心投影到地面 → 追蹤 → 與 radarState.leadOne / leadTwo 融合 → 吉米三線道模型畫面
 //
 // 和 carrot 不同的地方（刻意，已在文件 OBJECT_DETECTION_zh-TW.md 列出）：
-//   ・顯示門檻依日夜動態調整（carrot 固定 0.5；v2.0.9 固定 0.35）：白天（太陽仰角 ≥ 6°）0.5、晚上（≤ −6°，民用曙暮光結束）0.2，
+//   ・顯示門檻依日夜動態調整（carrot 固定 0.5；v2.0.9 固定 0.35）：白天（太陽仰角 ≥ 6°）0.3、晚上（≤ −6°，民用曙暮光結束）0.2，
 //     清晨與黃昏依太陽仰角線性過渡（dayNightMinScore）。實測夜間路口車輛分數只有 0.34–0.39、v2.0.10 夜間實車常常 0 個框；
-//     白天用 0.5 減少誤判。誤判另靠「連續看到 2 次才顯示」與高度修正過濾；原生端只取分數最高的 100 個候選框再合併。
+//     白天原本 0.5（減少誤判），v2.0.11 依使用者需求降到 0.3（白天車輛也常常認不出來）。
+//     誤判另靠「連續看到 2 次才顯示」與高度修正過濾；原生端只取分數最高的 100 個候選框再合併。
 //     位置用手機最後已知定位（已有定位權限時，10 分鐘更新一次；不另外要求權限），沒有時用台灣中部（23.7°N, 121.0°E）
 //   ・雷達點雲只送 40 m（+5 m 容錯）內、10 Hz、每點 [id, d, y, v]（carrot 拿完整 liveTracks）；
 //     comma 端 webrtcd 未更新時只和 leadOne / leadTwo 融合
@@ -35,6 +36,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:opview/common/transformations.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/services/proximity_alert.dart' show radarToCamera;
+import 'package:opview/services/detector_perf.dart';
 
 /// 車種（EfficientDet COCO 標籤裡車道上會遇到的六類；unknown = 雷達 / 模型目標，相機沒認出來）
 enum RoadClass { car, truck, bus, motorcycle, bicycle, person, unknown }
@@ -112,8 +114,9 @@ double solarElevationDeg(DateTime t, double lat, double lon) {
   return math.asin(math.sin(phi) * math.sin(dec) + math.cos(phi) * math.cos(dec) * math.cos(h)) / rad;
 }
 
-/// 顯示門檻依太陽仰角：≥ 6°（白天）0.5、≤ −6°（晚上，民用曙暮光結束）0.2，中間線性過渡（清晨、黃昏）
-const dayMinScore = 0.5, nightMinScore = 0.2;
+/// 顯示門檻依太陽仰角：≥ 6°（白天）0.3、≤ −6°（晚上，民用曙暮光結束）0.2，中間線性過渡（清晨、黃昏）
+/// （白天 v2.0.10 為 0.5，v2.0.11 改 0.3）
+const dayMinScore = 0.3, nightMinScore = 0.2;
 double dayNightMinScore(double elevationDeg) {
   final t = ((elevationDeg + 6) / 12).clamp(0.0, 1.0);
   return nightMinScore + (dayMinScore - nightMinScore) * t;
@@ -253,6 +256,20 @@ class ObjectTracker {
 
 // ───────────────────────── 服務 ─────────────────────────
 
+/// 效能測試進度：running = 測試中（step / steps 段、這段的模式、是否暖機、剩餘時間）；
+/// 結束時 [report]；無法開始或中止時 [error]
+class PerfProgress {
+  final bool running;
+  final int step, steps;
+  final String modeLabel;
+  final bool warmup;
+  final Duration remaining;
+  final PerfReport? report;
+  final String? error;
+  const PerfProgress({this.running = false, this.step = 0, this.steps = 0, this.modeLabel = '', this.warmup = false,
+    this.remaining = Duration.zero, this.report, this.error});
+}
+
 /// 擷取 → 辨識 → 投影 → 追蹤。只在「吉米 + 三線道模型 + 車種辨識」時執行（augmented_road_view 控制）。
 class ObjectDetectionService {
   ObjectDetectionService._();
@@ -312,7 +329,7 @@ class ObjectDetectionService {
   bool get failed => _failed;
   final _recentTotals = <int>[];
   int _detectTimeouts = 0;
-  /// 還沒成功辨識過（第一張要載入模型並比 GPU / CPU 速度，可能超過 8 秒）
+  /// 還沒成功辨識過（第一張要載入模型並比 NPU / GPU / CPU 速度，可能超過 8 秒）
   bool _needLoad = true;
   bool _timingsOn = false;
   int _frameCount = 0;
@@ -323,7 +340,7 @@ class ObjectDetectionService {
   UIState? _state;
   MediaStreamTrack? Function()? _track;
   bool _running = false;
-  /// 推論硬體：auto / gpu / cpu（顯示設定「車種辨識硬體」）
+  /// 推論硬體：auto / npu / gpu / cpu（顯示設定「辨識硬體」）
   String accel = 'auto';
   /// 辨識性能：mid（正中央一塊）/ high（左右兩塊）（顯示設定「辨識性能」）
   String mode = 'mid';
@@ -332,7 +349,7 @@ class ObjectDetectionService {
   int _errors = 0;
 
   /// 狀態（設定說明 / log 用）
-  /// 實際使用的硬體（GPU / CPU）、GPU 沒用上的原因、自動模式的比速結果
+  /// 實際使用的硬體（NPU / GPU / CPU / CPU×4）、NPU / GPU 沒用上的原因、自動模式的比速結果
   String backend = '';
   String gpuNote = '';
   String bench = '';
@@ -341,6 +358,125 @@ class ObjectDetectionService {
   int frames = 0;
   String? lastError;
   DateTime? lastResultAt;
+
+  // ── 效能測試（v2.0.11，見 detector_perf.dart）──
+  /// 測試進度與結果（augmented_road_view 監聽：進度列、結果對話框）
+  final perf = ValueNotifier<PerfProgress?>(null);
+  /// 最近一次的測試報告（設定頁顯示結論）
+  PerfReport? lastPerfReport;
+  /// 測試中：這一段要用的辨識性能（null = 沒在測試，用設定的 [mode]）
+  String? _perfMode;
+  int _perfSeg = 0;
+  DateTime? _perfSegAt, _perfStartAt;
+  Timer? _perfTimer;
+  final _perfSamples = <PerfSample>[];
+  final _perfBySeg = <int, List<PerfSample>>{};
+  final _perfErrors = <String, int>{};
+  final _perfUiSum = <String, double>{}, _perfUiN = <String, int>{};
+  int _perfThermal0 = -1, _perfThermalMax = -1;
+  double? _perfBattery0;
+  String _perfDevice = '';
+
+  bool get perfRunning => _perfMode != null;
+  /// 這一段的暖機時間內（切換模式後 3 秒）不記錄
+  bool get _perfCounting => _perfMode != null && _perfSegAt != null &&
+      DateTime.now().difference(_perfSegAt!) >= perfWarmup;
+
+  /// 現在能不能測（不能時回傳原因）
+  String? get perfBlocker {
+    if (!supported) return '只支援 Android';
+    if (perfRunning) return '測試中';
+    if (!_running || _state?.isConnected != true) return '請先連上 comma，並開啟車型 3D 辨識畫面';
+    if (!_timingsOn) return '請先回到車型 3D 辨識畫面';
+    if (frames < 2 || _needLoad) return '辨識還在啟動（載入模型、比速），稍候再試';
+    return null;
+  }
+
+  Future<Map<String, dynamic>> _thermal() async {
+    try {
+      return await _channel.invokeMapMethod<String, dynamic>('thermal') ?? const {};
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// 開始效能測試：依 [perfPlan] 輪流用四種辨識性能實際辨識（ABBA、每段 15 秒），結束後產生報告
+  Future<void> startPerfTest() async {
+    final block = perfBlocker;
+    if (block != null) {
+      perf.value = PerfProgress(error: block);
+      return;
+    }
+    final th = await _thermal();
+    _perfThermal0 = (th['thermal'] as num?)?.toInt() ?? -1;
+    _perfThermalMax = _perfThermal0;
+    _perfBattery0 = (th['battery'] as num?)?.toDouble();
+    _perfDevice = '${th['model'] ?? 'Android'}（Android API ${th['sdk'] ?? '?'}、${th['cpus'] ?? '?'} 核）';
+    _perfSamples.clear(); _perfBySeg.clear(); _perfErrors.clear(); _perfUiSum.clear(); _perfUiN.clear();
+    _perfSeg = 0;
+    _perfStartAt = _perfSegAt = DateTime.now();
+    _perfMode = perfPlan[0];
+    _recentTotals.clear();
+    debugPrint('[opview] 車型 3D 辨識效能測試開始：$_perfDevice，硬體 $backend（設定 $accel）');
+    _perfTimer?.cancel();
+    _perfTimer = Timer.periodic(const Duration(milliseconds: 250), (_) => _perfStep());
+    _perfStep();
+  }
+
+  void cancelPerfTest([String? reason]) {
+    if (_perfMode == null) return;
+    _perfTimer?.cancel();
+    _perfTimer = null;
+    _perfMode = null;
+    _recentTotals.clear();
+    debugPrint('[opview] 車型 3D 辨識效能測試中止${reason == null ? '' : '：$reason'}');
+    perf.value = PerfProgress(error: reason ?? '已取消效能測試');
+  }
+
+  void _perfStep() {
+    if (_perfMode == null) return;
+    final now = DateTime.now();
+    if (now.difference(_perfSegAt!) >= perfSegment) {
+      unawaited(_thermal().then((t) {
+        final v = (t['thermal'] as num?)?.toInt() ?? -1;
+        if (v > _perfThermalMax) _perfThermalMax = v;
+      }));
+      if (++_perfSeg >= perfPlan.length) {
+        unawaited(_finishPerf());
+        return;
+      }
+      _perfSegAt = now;
+      _perfMode = perfPlan[_perfSeg];
+    }
+    final left = perfSegment * (perfPlan.length - _perfSeg) - now.difference(_perfSegAt!);
+    perf.value = PerfProgress(running: true, step: _perfSeg + 1, steps: perfPlan.length,
+        modeLabel: detectorModeParams(_perfMode!).label, warmup: !_perfCounting, remaining: left);
+  }
+
+  Future<void> _finishPerf() async {
+    _perfTimer?.cancel();
+    _perfTimer = null;
+    _perfMode = null;
+    _recentTotals.clear();
+    final th = await _thermal();
+    final t = (th['thermal'] as num?)?.toInt() ?? -1;
+    final report = buildPerfReport(
+      at: _perfStartAt ?? DateTime.now(), device: _perfDevice, backend: backend, accel: accel,
+      seconds: DateTime.now().difference(_perfStartAt ?? DateTime.now()).inSeconds,
+      samples: [..._perfSamples], bySegment: {for (final e in _perfBySeg.entries) e.key: [...e.value]},
+      errors: {..._perfErrors},
+      uiFrameMs: {for (final m in _perfUiSum.keys) if ((_perfUiN[m] ?? 0) > 0) m: _perfUiSum[m]! / _perfUiN[m]!},
+      thermalStart: _perfThermal0, thermalMax: math.max(_perfThermalMax, t),
+      batteryStart: _perfBattery0, batteryEnd: (th['battery'] as num?)?.toDouble());
+    lastPerfReport = report;
+    debugPrint('[opview] 車型 3D 辨識效能測試結果：\n${report.toText()}');
+    perf.value = PerfProgress(report: report);
+  }
+
+  void _perfError() {
+    final m = _perfMode;
+    if (m != null && _perfCounting) _perfErrors[m] = (_perfErrors[m] ?? 0) + 1;
+  }
 
   bool get running => _running;
   static bool get supported => !kIsWeb && Platform.isAndroid;
@@ -386,6 +522,7 @@ class ObjectDetectionService {
 
   void stop() {
     if (!_running) return;
+    cancelPerfTest('車型 3D 辨識已停止');
     _running = false;
     _gen++;
     _timer?.cancel();
@@ -411,16 +548,21 @@ class ObjectDetectionService {
       return;
     }
     var detecting = false;
+    // 效能測試中用測試這一段的辨識性能；只在擷取前決定，這一張整張都用同一個
+    final runMode = _perfMode ?? mode;
+    final counting = _perfCounting;
+    final t0 = DateTime.now();
     try {
       final buf = await track.captureFrame().timeout(const Duration(seconds: 2));
       if (gen != _gen) return;
+      final t1 = DateTime.now();
       detecting = true;
       _updateMinScore();
       final res = await _channel.invokeMapMethod<String, dynamic>('detect', {
         'jpeg': buf.asUint8List(),
         'minScore': minScore,
         'accel': accel,
-        'mode': mode,
+        'mode': runMode,
         'centerX': vanishingPointX(st),
         'sensorAspect': detectionCamera(st).width / detectionCamera(st).height,
         // 載入模型＋比速的那一張給 30 秒（2026-11-20：實機第一張常超過 8 秒，連兩次逾時就被誤判性能不足）
@@ -448,12 +590,19 @@ class ObjectDetectionService {
       final now = DateTime.now();
       tracker.update(projectDetections(dets, st), now);
       frames++;
+      // 效能測試：記錄這一張（暖機不算；模式在這一張途中換段了也不算）
+      if (counting && _perfMode == runMode) {
+        final smp = PerfSample(mode: runMode, captureMs: t1.difference(t0).inMilliseconds, nativeMs: lastTotalMs,
+            inferMs: lastInferMs, cycleMs: now.difference(t0).inMilliseconds, objects: dets.length, at: now);
+        _perfSamples.add(smp);
+        (_perfBySeg[_perfSeg] ??= []).add(smp);
+      }
       lastResultAt = now;
       _errors = 0;
       _detectTimeouts = 0;
       lastError = null;
-      // 太慢判定（第 1 張含載入模型與 GPU / CPU 比速，不算）
-      if (frames > 1) {
+      // 太慢判定（第 1 張含載入模型與 NPU / GPU / CPU 比速，不算；效能測試中不自動降級，最高也要測完）
+      if (frames > 1 && _perfMode == null) {
         _recentTotals.add(lastTotalMs);
         if (_recentTotals.length > 5) _recentTotals.removeAt(0);
         if (_recentTotals.length >= 3) {
@@ -484,7 +633,7 @@ class ObjectDetectionService {
             '分數門檻 ${minScore.toStringAsFixed(2)}（太陽仰角 ${solarElevationDeg(DateTime.now(), _lat, _lon).toStringAsFixed(1)}°，'
             '${_hasFix ? '手機定位' : '預設台灣中部'}）');
       }
-      final (iv, ttl) = detectorTiming(mode, lastTotalMs);
+      final (iv, ttl) = detectorTiming(runMode, lastTotalMs);
       tracker.ttl = ttl;
       _schedule(gen, iv);
     } on PlatformException catch (e) {
@@ -496,6 +645,7 @@ class ObjectDetectionService {
       _onError(gen, e);
     } on TimeoutException catch (e) {
       if (gen != _gen) return;
+      _perfError();
       if (detecting && ++_detectTimeouts >= 2) {
         _fail('裝置性能不足（辨識逾時）');
         return;
@@ -509,6 +659,7 @@ class ObjectDetectionService {
 
   void _onError(int gen, Object e) {
     _errors++;
+    _perfError();
     lastError = e.toString();
     if (_errors == 1 || _errors % 20 == 0) debugPrint('[opview] 車型 3D 辨識失敗（$_errors）：$e');
     // 其他錯誤（擷取失敗等）一直重試沒有意義：連續 3 次以上改成每 10 秒試一次
@@ -521,6 +672,7 @@ class ObjectDetectionService {
     _failed = true;
     fallbackReason = reason;
     debugPrint('[opview] 車型 3D 辨識自動關閉：$reason');
+    cancelPerfTest('車型 3D 辨識自動關閉（$reason）');
     stop();
     monitor3d(false);
     Future.microtask(() => fallback.value++);
@@ -529,6 +681,7 @@ class ObjectDetectionService {
   /// 3D 畫面是否顯示中：顯示時監看每格 build + raster 時間
   void monitor3d(bool on) {
     if (on == _timingsOn) return;
+    if (!on) cancelPerfTest('離開車型 3D 辨識畫面');
     _timingsOn = on;
     _frameCount = 0;
     _frameSum = 0;
@@ -541,9 +694,12 @@ class ObjectDetectionService {
   }
 
   void _onTimings(List<FrameTiming> timings) {
+    final pm = _perfCounting ? _perfMode : null;
     for (final t in timings) {
-      _frameSum += (t.buildDuration + t.rasterDuration).inMicroseconds / 1000;
+      final ms = (t.buildDuration + t.rasterDuration).inMicroseconds / 1000;
+      _frameSum += ms;
       _frameCount++;
+      if (pm != null) { _perfUiSum[pm] = (_perfUiSum[pm] ?? 0) + ms; _perfUiN[pm] = (_perfUiN[pm] ?? 0) + 1; }
     }
     if (_frameCount < 90) return;
     final avg = _frameSum / _frameCount;

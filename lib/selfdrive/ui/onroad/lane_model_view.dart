@@ -2,7 +2,8 @@
 //
 // 「車型 3D 辨識」開啟時取代所有道路畫面的相機影像：一般畫面（直向 / 橫向）與橫向 HUD 三種樣式的中央。
 //   ・虛擬追車視角：攝影機在本車後方 24 m、高 7 m、俯角 0.27 rad；遠處距離平滑壓縮（約 15 m 起過渡到 0.6 倍），只畫到 50 m，
-//     讓 60–80 m 的目標不會小到看不見（車道線與目標用同一個壓縮，位置關係不變）
+//     讓遠處的前車不會小到看不見（車道線與目標用同一個壓縮，位置關係不變）。
+//     目標顯示距離：前車 L1 90 m、其他周圍目標 35 m（2026-11-22）
 //   ・三條車道：照 modelV2 的 4 條車道線（laneLines[0]–[3]，機率 ≥ 0.3）實際位置畫，跟目標同一個座標（本車為原點、右正），
 //     旁邊車輛在哪條車道就畫在哪條車道。看不到的線用相鄰線 ± 車道寬補（車道寬取 laneLines[1]、[2] 在 10 m 處的間距，
 //     限制 2.8–4.2 m，否則 3.6 m，慢慢平滑）；4 條都看不到才退回「模型路徑 ± 車道寬」。
@@ -10,12 +11,15 @@
 //     （同 openpilot 相機畫面的路緣顏色；路緣標準差 ≥ 1 視為不可靠不用；進出門檻 2.6 / 3.0 m 防閃爍）。
 //     （2026-11-20 修正：原本一律以規劃路徑為中心硬畫三條，變換車道、彎道內切或車子偏離車道中央時整組車道跟著位移，
 //       旁邊的車看起來壓線或在錯的車道；只有前車因為也在路徑上才看起來對）
-//   ・車道線：外側實線、內側虛線（4 m 線 6 m 空白），依本車車速捲動
+//   ・車道線：外側實線、內側虛線（4 m 線 6 m 空白），依本車車速捲動。
+//     柔化（2026-11-22）：整條決定用量到或補的線、路緣平滑取小 / 取大、本車後方沿切線延伸，
+//     最終 4 條線重新擬合成二次曲線並依時間平滑（[_settleLine]），沒有折角、不會一幀跳過去
 //   ・目標：radarState.leadOne / leadTwo、leadsV3（信心度 ≥ 0.4），加上相機車種辨識的目標；
 //     雷達 / 模型目標若和相機目標位置相符（融合），用相機辨識的車種畫。
-//     只有雷達看到、相機沒辨識出來（或分數未達門檻，相機目標本身就不會產生）的目標當作沒有，不畫
-//     （v2.0.9 依使用者需求；原本畫成「未分類」。與 carrot 不同：carrot 會畫未分類的雷達目標）。
-//     模型（leadsV3、沒有雷達的視覺前車）沒配到相機車種時仍畫成「未分類」
+//     沒配到相機車種的目標（v2.0.11 起）：openpilot 視覺信心度（leadOne / leadTwo 的 modelProb、leadsV3 的 prob）
+//     ≥ 0.5 → 「未分類」，一律畫成灰白色小客車（標籤「未分類」）；< 0.5 → 當作沒有、不畫。
+//     與車型辨識的辨識性能無關：「中 / 低」只辨識正中央一塊時，兩側（leadsV3 切入預測、leadTwo）也照樣顯示。
+//     （v2.0.9 是「只有雷達看到就不畫」、leadsV3 未配到一律畫；carrot 會畫所有未分類的雷達目標）
 //   ・雷達點雲（v2.0.9，comma 端 webrtcd 附在 radarState 的 opviewTracks，40 m 內）：相機車輛目標配到雷達點時
 //     改用雷達的距離 / 橫向；只有雷達點、沒有相機目標的不畫
 //   ・車種模型：小車、貨車、大客車、機車、單車、行人（低多邊形方塊，畫家演算法由遠到近）
@@ -58,6 +62,9 @@ bool sceneMatch(double d1, double y1, double d2, double y2) =>
 /// carrot 是 min(2, 0.6+0.03x) / 0.65 m，但 opview 單相機平地投影 30 m 誤差可達 2–4 m，用 carrot 的門檻幾乎配不到
 bool radarPointMatch(double camD, double camY, RadarPoint p) =>
     (camD - p.d).abs() <= math.max(2.0, .12 * camD) && (camY - p.y).abs() <= 1.0;
+
+/// 沒配到相機車種時，openpilot 視覺信心度達這個值才畫成「未分類」小客車（v2.0.11）
+const unclassifiedMinProb = 0.5;
 
 /// 雷達點雲只用 40 m 內（comma 端送 45 m，多 5 m 給配對容錯）
 const radarPointRange = 40.0;
@@ -105,8 +112,8 @@ List<SceneObject> buildLaneScene(UIState s, List<CameraObject> camera, {DateTime
       final cost = (t.d - c.d).abs() / math.max(2.5, .25 * t.d) + (t.y - c.y).abs() / 1.2;
       if (cost < bestCost) { bestCost = cost; best = c; }
     }
-    // 只有雷達看到、相機沒辨識出車種 → 當作沒有（不畫未分類）
-    if (best == null && t.radar) continue;
+    // 相機沒辨識出車種：openpilot 視覺信心度 ≥ 0.5 → 未分類小客車；未達 → 當作沒有
+    if (best == null && t.prob < unclassifiedMinProb) continue;
     if (best != null) used.add(best);
     final a = switch (t.kind) {
       ClusterTargetKind.lead1 => aLead(s.leadOne),
@@ -184,40 +191,93 @@ double laneCompress(double d) {
 /// 車道線平滑：取模型車道線（相機座標 x ≤ 60 m 的點）做二次多項式最小平方擬合 y = a + b·u + c·u²（u = x / 60），
 /// 遠處不會出現模型點之間的折角；[smoothKey] 不為 null 時再對係數做時間平滑（避免每一幀跳動）
 final _polyState = <int, List<double>>{};
-double Function(double)? _fitLine(List<double> xs, List<double> ys, {int? smoothKey}) {
+
+/// 二次最小平方擬合 → [a, b, c]（u = x / 60）；點不夠或退化回傳 null
+List<double>? _fitCoeffs(List<double> xs, List<double> ys) {
   double s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, t0 = 0, t1 = 0, t2 = 0;
   var n = 0;
   for (var k = 0; k < xs.length && k < ys.length; k++) {
     final x = xs[k], y = ys[k];
     if (x < 0 || x > 60 || !y.isFinite) continue;
-    final u = x / 60, x2 = u * u; // 正規化到 0–1，正規方程數值較穩
-    final x0 = u;
-    s0 += 1; s1 += x0; s2 += x2; s3 += x2 * x0; s4 += x2 * x2;
-    t0 += y; t1 += x0 * y; t2 += x2 * y;
+    final u = x / 60, u2 = u * u; // 正規化到 0–1，正規方程數值較穩
+    s0 += 1; s1 += u; s2 += u2; s3 += u2 * u; s4 += u2 * u2;
+    t0 += y; t1 += u * y; t2 += u2 * y;
     n++;
   }
   if (n < 3) return null;
   // 解 3×3 正規方程（Cramer）
   final det = s0 * (s2 * s4 - s3 * s3) - s1 * (s1 * s4 - s3 * s2) + s2 * (s1 * s3 - s2 * s2);
   if (det.abs() < 1e-9) return null;
-  var a = (t0 * (s2 * s4 - s3 * s3) - s1 * (t1 * s4 - s3 * t2) + s2 * (t1 * s3 - s2 * t2)) / det;
-  var b = (s0 * (t1 * s4 - t2 * s3) - t0 * (s1 * s4 - s3 * s2) + s2 * (s1 * t2 - t1 * s2)) / det;
-  var c = (s0 * (s2 * t2 - s3 * t1) - s1 * (s1 * t2 - s2 * t1) + t0 * (s1 * s3 - s2 * s2)) / det;
+  final a = (t0 * (s2 * s4 - s3 * s3) - s1 * (t1 * s4 - s3 * t2) + s2 * (t1 * s3 - s2 * t2)) / det;
+  final b = (s0 * (t1 * s4 - t2 * s3) - t0 * (s1 * s4 - s3 * s2) + s2 * (s1 * t2 - t1 * s2)) / det;
+  final c = (s0 * (s2 * t2 - s3 * t1) - s1 * (s1 * t2 - s2 * t1) + t0 * (s1 * s3 - s2 * s2)) / det;
+  return [a, b, c];
+}
+
+/// 係數 → 車道線函式（d = 前方距離）。本車後方（u < 0）沿車頭處的切線直線延伸
+/// （2026-11-22：原本後方固定成 u = 0 的值，彎道時本車後方水平、前方彎曲，在車尾處折一個角）
+double Function(double) _polyFn(List<double> k) {
+  final a = k[0], b = k[1], c = k[2];
+  return (double d) {
+    final u = (d + radarToCamera) / 60;
+    return u < 0 ? a + b * u : a + b * u + c * u * u;
+  };
+}
+
+double Function(double)? _fitLine(List<double> xs, List<double> ys, {int? smoothKey}) {
+  final k = _fitCoeffs(xs, ys);
+  if (k == null) return null;
   if (smoothKey != null) {
     final prev = _polyState[smoothKey];
-    if (prev != null && (prev[0] - a).abs() < 2.5) { // 換線（例如變換車道）時不平滑，直接跳過去
-      const k = .25;
-      a = prev[0] + (a - prev[0]) * k;
-      b = prev[1] + (b - prev[1]) * k;
-      c = prev[2] + (c - prev[2]) * k;
+    if (prev != null && (prev[0] - k[0]).abs() < 2.5) { // 換線（例如變換車道）時不平滑，直接跳過去
+      const r = .35; // 輸入端輕微平滑；主要的柔化在 [_settleLine]（畫出來的最終車道線）
+      for (var i = 0; i < 3; i++) { k[i] = prev[i] + (k[i] - prev[i]) * r; }
     }
-    _polyState[smoothKey] = [a, b, c];
+    _polyState[smoothKey] = [...k];
   }
-  final ca = a, cb = b, cc = c;
-  return (double d) {
-    final u = math.max(0.0, d + radarToCamera) / 60;
-    return ca + cb * u + cc * u * u;
-  };
+  return _polyFn(k);
+}
+
+/// 平滑取小 / 取大（k = 過渡寬度，m）：兩條曲線相差 k 以內時用二次曲線混合，交會處是圓弧、不會折角；
+/// 相差超過 k 時和 min / max 完全相同（斜率連續的多項式 smooth min）
+double _softMin(double a, double b, [double k = .3]) {
+  final h = math.max(k - (a - b).abs(), 0.0) / k;
+  return math.min(a, b) - h * h * k / 4;
+}
+double _softMax(double a, double b, [double k = .3]) {
+  final h = math.max(k - (a - b).abs(), 0.0) / k;
+  return math.max(a, b) + h * h * k / 4;
+}
+
+/// 兩條線在 0–45 m 的間距都合理（2.5–5 m）→ 整條用量到的線；否則整條用補的線
+/// （2026-11-22：原本每個距離各自判斷，同一條線前段用模型、後段用補的，接縫處折角）
+bool _widthOk(double Function(double) inner, double Function(double) outer, bool outerIsRight) {
+  for (final d in const [0.0, 15.0, 30.0, 45.0]) {
+    final w = outerIsRight ? outer(d) - inner(d) : inner(d) - outer(d);
+    if (!(w > 2.5 && w < 5)) return false;
+  }
+  return true;
+}
+
+/// 畫面用的最終車道線（v2.0.11 柔化）：
+///   ① 把組好的車道線（可能是模型線、補的線、路緣）在 0–50 m 取樣，重新擬合成一條二次曲線 → 整條沒有折角
+///   ② 係數依時間平滑（時間常數 0.3 秒，和更新頻率無關）：車道線機率跨過門檻、路緣判定切換、
+///      補線換成量到的線時，車道線在約 0.5 秒內滑過去，不會一幀跳過去
+///   ③ 換到相鄰車道（差 2.5 m 以上，變換車道時模型的車道線編號換了）直接跳過去，不慢慢滑
+final _settled = <int, List<double>>{};
+DateTime? _settledAt;
+double Function(double) _settleLine(int key, double Function(double) f, double dt) {
+  final xs = <double>[], ys = <double>[];
+  for (var d = 0.0; d <= 50; d += 5) { xs.add(d + radarToCamera); ys.add(f(d)); }
+  final k = _fitCoeffs(xs, ys);
+  if (k == null) return f;
+  final prev = _settled[key];
+  if (prev != null && (prev[0] - k[0]).abs() < 2.5) {
+    final r = 1 - math.exp(-dt / .3);
+    for (var i = 0; i < 3; i++) { k[i] = prev[i] + (k[i] - prev[i]) * r; }
+  }
+  _settled[key] = [...k];
+  return _polyFn(k);
 }
 
 class LaneCamera {
@@ -277,6 +337,17 @@ double _smoothLaneWidth = 3.6;
 
 /// 路緣顏色（同 openpilot 相機畫面的紅色路緣）
 const _roadEdgeColor = Color(0xE6FF4D4D);
+/// 本車車頭方向（v2.0.11）：前輪轉角 = 方向盤角度 ÷ 轉向比（rad，右正；openpilot steeringAngleDeg 左正）。
+/// opview 沒有 carParams，轉向比用一般車常見的 15（Corolla TSS2 約 13.9、RAV4 約 14.3–15.3）；限制 ±35°（前輪最大轉角）
+const egoSteerRatio = 15.0;
+double egoYawFromSteering(double? steeringDeg) {
+  if (steeringDeg == null || !steeringDeg.isFinite) return 0;
+  final wheel = (-steeringDeg / egoSteerRatio).clamp(-35.0, 35.0).toDouble();
+  return wheel * math.pi / 180;
+}
+
+/// 未分類小客車（openpilot 視覺信心度 ≥ 0.5、車型沒認出來）：灰白色
+const unclassifiedColor = Color(0xFFB4BAC2);
 
 /// 車道線位置（相機座標 x = d + 1.52；右正）。i = 0 左外、1 左、2 右、3 右外
 class LaneLines {
@@ -292,14 +363,16 @@ class LaneLines {
 bool _noLeftLane = false, _noRightLane = false;
 
 /// 測試用：重設路緣判定的遲滯
-void resetLaneEdgeState() { _noLeftLane = false; _noRightLane = false; _polyState.clear(); }
+void resetLaneEdgeState() {
+  _noLeftLane = false; _noRightLane = false; _polyState.clear(); _settled.clear(); _settledAt = null;
+}
 
 /// 路緣離本車道線多近就算「旁邊沒車道」（m）：進入 2.6、離開 3.0（防閃爍）
 const _noLaneEnter = 2.6, _noLaneExit = 3.0;
 
 /// 由 modelV2 laneLines 組出 4 條車道線；機率 < 0.3 的線用相鄰線 ± 車道寬補，
-/// 補出來或量到的寬度不合理（< 2.5 或 > 5 m）也改用車道寬，避免外側線亂跳
-/// [smooth]：車道線係數做時間平滑（畫面用；測試不平滑，結果才可預期）
+/// 量到的寬度不合理（0–45 m 任一處 < 2.5 或 > 5 m）整條改用車道寬，避免外側線亂跳
+/// [smooth]：車道線做柔化（[_settleLine]：重新擬合＋時間平滑；畫面用。測試不平滑，結果才可預期）
 LaneLines laneLinesFrom(UIState s, double laneW, double Function(double) center,
     {bool stale = false, bool smooth = false}) {
   bool ok(int i) => !stale && s.laneLineProbs.length > i && s.laneLineProbs[i] >= .3 &&
@@ -312,7 +385,7 @@ LaneLines laneLinesFrom(UIState s, double laneW, double Function(double) center,
   if (m1 != null && m2 != null) {
     l1 = m1;
     // 本車道寬不合理時以左線為準
-    l2 = (d) { final y = m2(d), w = y - m1(d); return w > 2.5 && w < 5 ? y : m1(d) + laneW; };
+    l2 = _widthOk(m1, m2, true) ? m2 : (d) => m1(d) + laneW;
   } else if (m1 != null) {
     l1 = m1; l2 = (d) => m1(d) + laneW;
   } else if (m2 != null) {
@@ -321,18 +394,8 @@ LaneLines laneLinesFrom(UIState s, double laneW, double Function(double) center,
     l1 = (d) => center(d) - laneW / 2; l2 = (d) => center(d) + laneW / 2;
   }
   final m0 = line(0), m3 = line(3);
-  double lane0(double d) {
-    final inner = l1(d);
-    if (m0 == null) return inner - laneW;
-    final y = m0(d), w = inner - y;
-    return w > 2.5 && w < 5 ? y : inner - laneW;
-  }
-  double lane3(double d) {
-    final inner = l2(d);
-    if (m3 == null) return inner + laneW;
-    final y = m3(d), w = y - inner;
-    return w > 2.5 && w < 5 ? y : inner + laneW;
-  }
+  final double Function(double) lane0 = m0 != null && _widthOk(l1, m0, false) ? m0 : (d) => l1(d) - laneW;
+  final double Function(double) lane3 = m3 != null && _widthOk(l2, m3, true) ? m3 : (d) => l2(d) + laneW;
   // 路緣（roadEdges[0] 左、[1] 右；標準差 < 1 才用）：離本車道線不到 2.6 m（容不下一個車道）→ 那一側沒有車道
   bool edgeOk(int i) => !stale && fromModel && s.roadEdgeStds.length > i && s.roadEdgeStds[i] < 1 &&
       s.roadEdgeX[i].length > 2 && s.roadEdgeY[i].length == s.roadEdgeX[i].length;
@@ -343,12 +406,18 @@ LaneLines laneLinesFrom(UIState s, double laneW, double Function(double) center,
   final noLeft = edgeFits[0] != null && l1(ref) - edgeY(0, ref) < (_noLeftLane ? _noLaneExit : _noLaneEnter);
   final noRight = edgeFits[1] != null && edgeY(1, ref) - l2(ref) < (_noRightLane ? _noLaneExit : _noLaneEnter);
   if (!stale) { _noLeftLane = noLeft; _noRightLane = noRight; }
-  // 路緣至少離本車道線 0.3 m
-  return LaneLines(
-    noLeft ? (d) => math.min(edgeY(0, d), l1(d) - .3) : lane0,
-    l1, l2,
-    noRight ? (d) => math.max(edgeY(1, d), l2(d) + .3) : lane3,
-    fromModel, noLeft: noLeft, noRight: noRight);
+  // 路緣至少離本車道線 0.3 m（平滑取小 / 取大，交會處不折角）
+  double Function(double) o0 = noLeft ? (d) => _softMin(edgeY(0, d), l1(d) - .3) : lane0;
+  double Function(double) o3 = noRight ? (d) => _softMax(edgeY(1, d), l2(d) + .3) : lane3;
+  var i1 = l1, i2 = l2;
+  if (smooth && !stale) {
+    final now = DateTime.now();
+    final dt = _settledAt == null ? 1.0 : (now.difference(_settledAt!).inMicroseconds / 1e6).clamp(0.0, 1.0).toDouble();
+    _settledAt = now;
+    o0 = _settleLine(10, o0, dt); i1 = _settleLine(11, i1, dt);
+    i2 = _settleLine(12, i2, dt); o3 = _settleLine(13, o3, dt);
+  }
+  return LaneLines(o0, i1, i2, o3, fromModel, noLeft: noLeft, noRight: noRight);
 }
 
 /// 車道寬（m）：左右車道線 10 m 處的間距，限制 2.8–4.2，平滑
@@ -384,8 +453,10 @@ class LaneModelPainter extends CustomPainter {
   LaneModelPainter({required this.state, required this.scene, required this.odo, required this.stale,
     required this.metric, required this.blinkOn, this.phase = 0});
 
-  /// 畫到 50 m（2026-11-20：原本 90 m；追車視角不需要看太遠，遠處車道線也最不穩）。前車 L1 例外，最遠畫到 80 m
+  /// 車道線畫到 50 m（2026-11-20：原本 90 m；追車視角不需要看太遠，遠處車道線也最不穩）
   static const _far = 50.0;
+  /// 目標顯示距離（2026-11-22 依使用者需求）：前車 L1 最遠 90 m（原本 80），其他周圍目標 35 m（原本 50）
+  static const leadMaxD = 90.0, aroundMaxD = 35.0;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -443,11 +514,11 @@ class LaneModelPainter extends CustomPainter {
     // 目標（由遠到近），再畫本車，最後畫標籤（前車 L1 優先，其他重疊時往上移一格，仍重疊就不畫）
     final labels = <_Label>[];
     for (final o in scene) {
-      if (o.d > (o.kind == SceneKind.lead1 ? 80 : _far) || o.d < -2) continue;
+      if (o.d > (o.kind == SceneKind.lead1 ? leadMaxD : aroundMaxD) || o.d < -2) continue;
       final l = _object(canvas, cam, size, o, accent);
       if (l != null) labels.add(l);
     }
-    _model(canvas, cam, RoadClass.car, -4.4, 0, _egoColor(accent, engaged), ego: true);
+    _egoCar(canvas, cam, stale ? 0 : egoYawFromSteering(state.steeringAngleDeg), _egoColor(accent, engaged));
     _labels(canvas, size, labels);
 
     if (stale) {
@@ -535,7 +606,7 @@ class LaneModelPainter extends CustomPainter {
     RoadClass.motorcycle => const Color(0xFF5FD3FF),
     RoadClass.bicycle => const Color(0xFF6BE38A),
     RoadClass.person => const Color(0xFFFF7AC8),
-    RoadClass.unknown => const Color(0xFF8C9BB0),
+    RoadClass.unknown => unclassifiedColor, // 未分類：灰白色小客車
   };
 
   _Label? _object(Canvas c, LaneCamera cam, Size size, SceneObject o, Color accent) {
@@ -549,8 +620,7 @@ class LaneModelPainter extends CustomPainter {
         c.drawPath(Path()..addPolygon(pts.cast<Offset>(), true), Paint()..color = mark.withAlpha(0xE0));
       }
     }
-    final top = _model(c, cam, o.cls, o.d, o.y, classColor(o.cls), braking: o.braking,
-      dim: o.kind == SceneKind.vision && !o.classified);
+    final top = _model(c, cam, o.cls, o.d, o.y, classColor(o.cls), braking: o.braking);
     if (top == null) return null;
     // 前車鎖定：狙擊鏡（v2.0.10）；距離標籤移到狙擊鏡上方
     var labelAt = top;
@@ -560,7 +630,7 @@ class LaneModelPainter extends CustomPainter {
     }
     // 標籤：距離（+ 相機辨識的車種）
     final dist = metric ? '${o.d.round()} m' : '${(o.d * 3.28084).round()} ft';
-    final cls = o.classified ? roadClassLabel(o.cls) : '';
+    final cls = o.classified ? roadClassLabel(o.cls) : '未分類';
     final color = mark ?? (o.kind == SceneKind.lead2 ? const Color(0xFFFFB547) : const Color(0xFFE6ECF4));
     return _Label(cls.isEmpty ? dist : '$cls $dist', labelAt, color, lead,
       lead ? 0 : o.kind == SceneKind.lead2 ? 1 : 2);
@@ -698,6 +768,60 @@ class LaneModelPainter extends CustomPainter {
         topZ = 1.42;
     }
     return cam.project(d + (cls == RoadClass.person ? .15 : .5), y, topZ + .25);
+  }
+
+  /// 本車（v2.0.11）：小客車造型，車頭依前輪轉角 [yaw]（rad，右正）繞後軸轉向。
+  /// 每一面依外法線是否朝向攝影機決定畫不畫（轉彎時看得到側面）；凸的長方體看得到的面互不重疊，不用排序
+  void _egoCar(Canvas c, LaneCamera cam, double yaw, Color color) {
+    const rear = -4.4, pivot = -3.4; // 車尾、後軸（車尾前 1 m）
+    final cs = math.cos(yaw), sn = math.sin(yaw);
+    // 本車座標（u 沿車身往前、v 往右）→ 畫面
+    (double, double) world(double u, double v) { final du = u - pivot; return (pivot + du * cs - v * sn, du * sn + v * cs); }
+    Offset? p(double u, double v, double z) { final (d, y) = world(u, v); return cam.project(d, y, z); }
+    final camD = -cam.camBack;
+    // 外法線（本車座標 nu, nv）朝向攝影機：法線 · (攝影機 − 面中心) > 0
+    bool facing(double nu, double nv, double cu, double cv) {
+      final (wd, wy) = world(cu, cv);
+      final nd = nu * cs - nv * sn, ny = nu * sn + nv * cs;
+      return nd * (camD - wd) + ny * (0 - wy) > 0;
+    }
+    void face(List<Offset?> pts, Color col) {
+      if (pts.any((e) => e == null)) return;
+      final path = Path()..addPolygon(pts.cast<Offset>(), true);
+      c.drawPath(path, Paint()..color = col);
+      c.drawPath(path, Paint()..color = const Color(0x40000000)..style = PaintingStyle.stroke..strokeWidth = .8);
+    }
+    void box(double u0, double u1, double hw, double z0, double z1, Color col, {Color? glass}) {
+      final um = (u0 + u1) / 2;
+      if (facing(0, -1, um, -hw)) {
+        face([p(u0, -hw, z0), p(u1, -hw, z0), p(u1, -hw, z1), p(u0, -hw, z1)], _shade(glass ?? col, .62));
+      }
+      if (facing(0, 1, um, hw)) {
+        face([p(u0, hw, z0), p(u1, hw, z0), p(u1, hw, z1), p(u0, hw, z1)], _shade(glass ?? col, .62));
+      }
+      if (facing(1, 0, u1, 0)) {
+        face([p(u1, -hw, z0), p(u1, hw, z0), p(u1, hw, z1), p(u1, -hw, z1)], _shade(glass ?? col, .84));
+      }
+      if (z1 < cam.camHeight) {
+        face([p(u0, -hw, z1), p(u0, hw, z1), p(u1, hw, z1), p(u1, -hw, z1)], _shade(col, 1.12));
+      }
+      if (facing(-1, 0, u0, 0)) {
+        face([p(u0, -hw, z0), p(u0, hw, z0), p(u0, hw, z1), p(u0, -hw, z1)], _shade(glass ?? col, .84));
+      }
+    }
+    // 地面陰影
+    final sh = [p(rear - .2, -1.1, 0), p(rear - .2, 1.1, 0), p(rear + 4.6, 1.1, 0), p(rear + 4.6, -1.1, 0)];
+    if (sh.every((e) => e != null)) c.drawPath(Path()..addPolygon(sh.cast<Offset>(), true), Paint()..color = const Color(0x80000000));
+    box(rear + .3, rear + 4.1, .82, 0, .3, const Color(0xFF0B0F14));
+    box(rear, rear + 4.4, .9, .28, .9, color);
+    box(rear + 1.0, rear + 3.2, .74, .9, 1.42, color, glass: const Color(0xFF1B2532));
+    // 尾燈（車尾看得到才畫）
+    if (facing(-1, 0, rear, 0)) {
+      for (final (a, b) in [(-.85, -.52), (.52, .85)]) {
+        face([p(rear - .01, a, .62), p(rear - .01, b, .62), p(rear - .01, b, .8), p(rear - .01, a, .8)],
+            const Color(0xFFB02020));
+      }
+    }
   }
 
   /// 長方體：d0（車尾，靠近攝影機）→ d1，橫向 y ± hw，高度 z0 → z1。看得到的面：車尾、頂、靠攝影機那側

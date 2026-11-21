@@ -1,0 +1,201 @@
+// 車型 3D 辨識：效能測試（v2.0.11，顯示設定 → 畫面 → 辨識性能 → 效能測試）
+//
+// 目的：在使用者自己的手機 / 車機上量出四種辨識性能（最高 / 高 / 中 / 低）的實際耗時，給數據與建議模式。
+//
+// 為什麼這樣測（盡量貼近實際行車）：
+//   ・用實際流程：連著 comma 的即時影像，照平常辨識的同一條路（擷取畫面 → JPEG → 原生 LiteRT → 解碼 → 追蹤 → 3D 畫面），
+//     影像解碼、webrtc、3D 繪製、其他功能都照常在跑，CPU / GPU 的競爭和實際開車時一樣。不用假圖、不另外開執行緒
+//   ・用目前選定的辨識硬體（自動時就是比速選出來的 NPU / GPU / CPU），測的是「這台裝置現在會用的配置」
+//   ・ABBA 輪測：最高 → 高 → 中 → 低 → 低 → 中 → 高 → 最高，每段 15 秒。手機越測越熱、會降頻，
+//     單向輪一次會讓後測的模式吃虧；來回各一次，兩段合併後溫度影響大致抵銷
+//   ・每段前 3 秒不算（切換模式後的第一、二張、排程還沒穩定）
+//   ・判定標準和實際的「太慢自動降級」一致（[detectorModeParams] 的 maxMs，看原生端每張耗時），
+//     再留 20% 餘裕：建議的模式開車時不會因為偶爾變慢就被自動降級
+//   ・同時記錄 3D 畫面每格繪製時間（build + raster），超過門檻的 80%（40 ms）代表畫面會卡，也不建議
+//   ・記錄測試前後的手機熱狀態與電池溫度：測試中過熱（熱狀態 ≥ 3）時提示數據偏慢、冷卻後重測
+//
+// 指標（每個模式）：
+//   原生耗時 = 原生端解 JPEG + 切塊 + 推論 + 解碼框（自動降級判定用的就是這個）
+//   推論 = 只算模型推論；擷取 = captureFrame 取得 JPEG；一輪 = 擷取到拿到結果
+//   更新間隔 = 實際兩次辨識結果的間隔（含排程等待）；每秒更新 = 1000 / 更新間隔
+//   目標存活 = 依該模式與原生耗時算出的追蹤存活時間（[detectorTiming]）
+
+import 'dart:math' as math;
+
+import 'package:opview/services/object_detection.dart' show detectorModeParams, detectorTiming;
+
+/// 測試順序（ABBA）與每段長度
+const perfPlan = ['ultra', 'high', 'mid', 'low', 'low', 'mid', 'high', 'ultra'];
+const perfSegment = Duration(seconds: 15);
+const perfWarmup = Duration(seconds: 3);
+/// 建議條件：原生耗時中位數 ≤ 門檻 × 0.8、P90 ≤ 門檻；3D 畫面每格 ≤ 40 ms；至少 4 張、沒有錯誤
+const perfMargin = .8;
+const perfUiFrameLimitMs = 40.0;
+const perfMinSamples = 4;
+
+/// 一張辨識的量測
+class PerfSample {
+  final String mode;
+  final int captureMs, nativeMs, inferMs, cycleMs, objects;
+  final DateTime at;
+  const PerfSample({required this.mode, required this.captureMs, required this.nativeMs, required this.inferMs,
+    required this.cycleMs, required this.objects, required this.at});
+}
+
+/// 熱狀態（PowerManager.THERMAL_STATUS_*）
+String thermalLabel(int s) => switch (s) {
+  0 => '正常', 1 => '輕微', 2 => '中等', 3 => '嚴重', 4 => '危急', 5 => '緊急', 6 => '關機',
+  _ => '不支援',
+};
+
+class PerfModeStats {
+  final String mode;
+  final int n, errors;
+  final double nativeMedian, nativeP90, inferMedian, captureMedian, cycleMedian, intervalMedian, objectsAvg;
+  /// 3D 畫面每格平均（ms）；沒量到為 null
+  final double? uiFrameMs;
+  final bool pass;
+  /// 不建議的原因（pass 時為空）
+  final String reason;
+  const PerfModeStats({required this.mode, required this.n, required this.errors, required this.nativeMedian,
+    required this.nativeP90, required this.inferMedian, required this.captureMedian, required this.cycleMedian,
+    required this.intervalMedian, required this.objectsAvg, required this.uiFrameMs, required this.pass,
+    required this.reason});
+
+  String get label => detectorModeParams(mode).label;
+  double get updatesPerSec => intervalMedian > 0 ? 1000 / intervalMedian : 0;
+  int get ttlMs => detectorTiming(mode, nativeMedian.round()).$2.inMilliseconds;
+}
+
+double _pct(List<double> v, double p) {
+  if (v.isEmpty) return 0;
+  final s = [...v]..sort();
+  // 最近秩（nearest-rank）：P50 = 中位數、P90 = 90% 的張數不超過
+  final i = (p * s.length).ceil() - 1;
+  return s[i.clamp(0, s.length - 1).toInt()];
+}
+
+double _median(List<double> v) {
+  if (v.isEmpty) return 0;
+  final s = [...v]..sort();
+  final m = s.length ~/ 2;
+  return s.length.isOdd ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+/// 一個模式的統計與判定。[samples] 只放這個模式、已扣掉暖機的；[intervals] 同一段內相鄰兩張結果的間隔（ms）
+PerfModeStats summarizeMode(String mode, List<PerfSample> samples, List<double> intervals,
+    {int errors = 0, double? uiFrameMs}) {
+  final p = detectorModeParams(mode);
+  final native = [for (final s in samples) s.nativeMs.toDouble()];
+  final med = _median(native), p90 = _pct(native, .9);
+  final reasons = <String>[];
+  if (samples.length < perfMinSamples) reasons.add('樣本不足（${samples.length} 張）');
+  if (errors > 0) reasons.add('辨識錯誤 $errors 次');
+  if (samples.isNotEmpty && med > p.maxMs * perfMargin) {
+    reasons.add('每張 ${med.round()} 毫秒，超過 ${(p.maxMs * perfMargin).round()} 毫秒（門檻 ${p.maxMs} 的 80%）');
+  } else if (samples.isNotEmpty && p90 > p.maxMs) {
+    reasons.add('偶爾太慢（P90 ${p90.round()} 毫秒，門檻 ${p.maxMs}）');
+  }
+  if (uiFrameMs != null && uiFrameMs > perfUiFrameLimitMs) reasons.add('3D 畫面每格 ${uiFrameMs.round()} 毫秒，會卡頓');
+  return PerfModeStats(
+    mode: mode, n: samples.length, errors: errors, nativeMedian: med, nativeP90: p90,
+    inferMedian: _median([for (final s in samples) s.inferMs.toDouble()]),
+    captureMedian: _median([for (final s in samples) s.captureMs.toDouble()]),
+    cycleMedian: _median([for (final s in samples) s.cycleMs.toDouble()]),
+    intervalMedian: _median(intervals),
+    objectsAvg: samples.isEmpty ? 0 : samples.map((s) => s.objects).reduce((a, b) => a + b) / samples.length,
+    uiFrameMs: uiFrameMs, pass: reasons.isEmpty, reason: reasons.join('；'));
+}
+
+/// 建議：通過的模式裡最高的一個（最高 > 高 > 中 > 低）；都沒通過回傳 null
+String? recommendMode(List<PerfModeStats> modes) {
+  for (final m in const ['ultra', 'high', 'mid', 'low']) {
+    final s = modes.where((x) => x.mode == m).firstOrNull;
+    if (s != null && s.pass) return m;
+  }
+  return null;
+}
+
+class PerfReport {
+  final DateTime at;
+  final String device, backend, accel;
+  final int seconds;
+  final int thermalStart, thermalMax;
+  final double? batteryStart, batteryEnd;
+  final List<PerfModeStats> modes;
+  final String? recommended;
+  const PerfReport({required this.at, required this.device, required this.backend, required this.accel,
+    required this.seconds, required this.thermalStart, required this.thermalMax, required this.batteryStart,
+    required this.batteryEnd, required this.modes, required this.recommended});
+
+  /// 測試中過熱：熱狀態到「嚴重」以上，或電池升溫 ≥ 5 °C
+  bool get hot => thermalMax >= 3 ||
+      (batteryStart != null && batteryEnd != null && batteryEnd! - batteryStart! >= 5);
+
+  String get recommendedLabel => recommended == null ? '' : detectorModeParams(recommended!).label;
+
+  /// 一句話的結論（設定頁狀態列、SnackBar）
+  String get summary => recommended == null
+      ? '四種辨識性能都太慢，建議關閉車型 3D 辨識或改用其他辨識硬體'
+      : '建議辨識性能「$recommendedLabel」';
+
+  /// 給使用者看 / 複製的完整報告
+  String toText() {
+    String f0(double v) => v.round().toString();
+    String two(int v) => v.toString().padLeft(2, '0');
+    final b = StringBuffer()
+      ..writeln('車型 3D 辨識效能測試　${at.year}/${two(at.month)}/${two(at.day)} ${two(at.hour)}:${two(at.minute)}')
+      ..writeln('裝置：$device')
+      ..writeln('辨識硬體：$backend（設定：${_accelLabel(accel)}）')
+      ..writeln('測試：實際串流、ABBA 輪測 ${perfPlan.length} 段 × ${perfSegment.inSeconds} 秒（每段前 ${perfWarmup.inSeconds} 秒不算），共 $seconds 秒')
+      ..writeln('溫度：熱狀態 ${thermalLabel(thermalStart)} → 最高 ${thermalLabel(thermalMax)}'
+          '${batteryStart != null && batteryEnd != null ? '，電池 ${batteryStart!.toStringAsFixed(1)} → ${batteryEnd!.toStringAsFixed(1)} °C' : ''}')
+      ..writeln();
+    for (final m in modes) {
+      final p = detectorModeParams(m.mode);
+      b
+        ..writeln('【${m.label}】推論 ${p.tiles} 次／張｜${m.pass ? '✓ 可用' : '✗ 不建議'}')
+        ..writeln('  原生每張：中位 ${f0(m.nativeMedian)}、P90 ${f0(m.nativeP90)} 毫秒（門檻 ${p.maxMs}）')
+        ..writeln('  推論 ${f0(m.inferMedian)}｜擷取 ${f0(m.captureMedian)}｜一輪 ${f0(m.cycleMedian)} 毫秒')
+        ..writeln('  更新間隔 ${f0(m.intervalMedian)} 毫秒（每秒 ${m.updatesPerSec.toStringAsFixed(1)} 次）｜目標存活 ${(m.ttlMs / 1000).toStringAsFixed(1)} 秒')
+        ..writeln('  3D 畫面每格 ${m.uiFrameMs == null ? '—' : '${m.uiFrameMs!.toStringAsFixed(1)} 毫秒'}｜平均 ${m.objectsAvg.toStringAsFixed(1)} 個框｜${m.n} 張')
+        ..writeln(m.pass ? '' : '  原因：${m.reason}\n');
+    }
+    b.writeln('建議：${recommended == null ? summary : '辨識性能「$recommendedLabel」'}');
+    if (recommended != null) b.writeln(_why(recommended!));
+    if (hot) b.writeln('注意：測試中手機變熱（降頻），數據偏慢；冷卻後重測或改善散熱，結果會比較好');
+    return b.toString().trimRight();
+  }
+
+  String _why(String m) {
+    final s = modes.firstWhere((x) => x.mode == m);
+    final cover = detectorModeParams(m).tiles == 2 ? '左右兩塊，涵蓋兩側車道' : '只辨識正中央一塊，兩側車道靠 openpilot 視覺目標（未分類）';
+    return '理由：通過的模式中最高的一個；$cover，每秒更新 ${s.updatesPerSec.toStringAsFixed(1)} 次';
+  }
+}
+
+String _accelLabel(String a) => switch (a) { 'npu' => 'NPU', 'gpu' => 'GPU', 'cpu' => 'CPU', _ => '自動' };
+
+/// 由所有樣本組出報告：同一模式兩段合併；更新間隔只取同一段內相鄰兩張（跨段的不算）
+PerfReport buildPerfReport({required DateTime at, required String device, required String backend,
+    required String accel, required int seconds, required List<PerfSample> samples,
+    required Map<int, List<PerfSample>> bySegment, required Map<String, int> errors,
+    required Map<String, double> uiFrameMs, required int thermalStart, required int thermalMax,
+    double? batteryStart, double? batteryEnd}) {
+  final modes = <PerfModeStats>[];
+  for (final m in const ['ultra', 'high', 'mid', 'low']) {
+    final intervals = <double>[];
+    for (final seg in bySegment.entries) {
+      if (perfPlan[seg.key] != m) continue;
+      final list = seg.value;
+      for (var i = 1; i < list.length; i++) {
+        intervals.add(list[i].at.difference(list[i - 1].at).inMilliseconds.toDouble());
+      }
+    }
+    modes.add(summarizeMode(m, samples.where((s) => s.mode == m).toList(), intervals,
+        errors: errors[m] ?? 0, uiFrameMs: uiFrameMs[m]));
+  }
+  return PerfReport(at: at, device: device, backend: backend, accel: accel, seconds: seconds,
+    thermalStart: thermalStart, thermalMax: math.max(thermalStart, thermalMax), batteryStart: batteryStart,
+    batteryEnd: batteryEnd, modes: modes, recommended: recommendMode(modes));
+}

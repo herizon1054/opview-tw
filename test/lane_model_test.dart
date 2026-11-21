@@ -122,7 +122,7 @@ void main() {
     }
   });
 
-  test('score threshold follows the sun: day 0.5, night 0.2, twilight in between', () {
+  test('score threshold follows the sun: day 0.3, night 0.2, twilight in between', () {
     // 台北 2026-11-20：日出約 06:14、日落約 17:05（UTC+8）
     DateTime tpe(int h, int m) => DateTime.utc(2026, 11, 20, h, m).subtract(const Duration(hours: 8));
     double el(int h, int m) => solarElevationDeg(tpe(h, m), 25.04, 121.56);
@@ -135,7 +135,8 @@ void main() {
     final dusk = dayNightMinScore(el(17, 5)); // 黃昏：介於兩者之間
     expect(dusk, greaterThan(nightMinScore));
     expect(dusk, lessThan(dayMinScore));
-    expect(dayNightMinScore(0), closeTo(.35, 1e-9)); // 仰角 0°：正中間
+    expect(dayMinScore, .3);
+    expect(dayNightMinScore(0), closeTo(.25, 1e-9)); // 仰角 0°：正中間
     // 季節：夏至（6/21）台北 18:30 太陽還在地平線上（白天門檻），冬天（11/20）同一時間已是晚上
     final summer = solarElevationDeg(DateTime.utc(2026, 6, 21, 10, 30), 25.04, 121.56); // 台北 18:30
     final winter = solarElevationDeg(DateTime.utc(2026, 11, 20, 10, 30), 25.04, 121.56);
@@ -154,19 +155,19 @@ void main() {
     expect(correctClassByHeight(RoadClass.motorcycle, 1.2), RoadClass.motorcycle);
   });
 
-  test('radar lead takes the camera class when positions match; unmatched radar target is not drawn', () {
+  test('radar lead takes the camera class when positions match; unmatched low-confidence target is not drawn', () {
     final now = DateTime.now();
     final s = UIState()
       ..lastRadarAt = now
       ..lastModelAt = now
       ..leadOne = _lead(40, 0.3, a: -2)       // 雷達前車（煞車中）
-      ..leadTwo = _lead(25, -3.6);            // 右側車道（yRel 左正），沒有相機配對
+      ..leadTwo = _lead(25, -3.6, prob: .45); // 右側車道（yRel 左正），沒有相機配對、視覺信心度 < 0.5
     final cam = [
       CameraObject(1, RoadClass.bus, 43, -0.5, .7, now)..hits = 3,  // 與 leadOne 相符（40 m 門檻 10 m）
       CameraObject(2, RoadClass.person, 12, 4.0, .6, now)..hits = 2, // 行人：不融合，單獨顯示
     ];
     final scene = buildLaneScene(s, cam, now: now);
-    expect(scene.map((o) => o.d).toList(), [40, 12]); // 由遠到近；leadTwo 只有雷達看到、相機沒辨識 → 不畫
+    expect(scene.map((o) => o.d).toList(), [40, 12]); // 由遠到近；leadTwo 相機沒辨識、信心度 < 0.5 → 不畫
     final lead = scene.firstWhere((o) => o.kind == SceneKind.lead1);
     expect(lead.cls, RoadClass.bus);
     expect(lead.classified, isTrue);
@@ -174,6 +175,28 @@ void main() {
     expect(lead.y, -0.3); // 雷達位置（yRel 左正 → 右正）
     expect(scene.where((o) => o.kind == SceneKind.lead2), isEmpty);
     expect(scene.firstWhere((o) => o.kind == SceneKind.camera).cls, RoadClass.person);
+  });
+
+  test('unclassified: openpilot vision prob >= 0.5 without a camera match is drawn as a grey passenger car', () {
+    final now = DateTime.now();
+    final s = UIState()
+      ..lastRadarAt = now
+      ..lastModelAt = now
+      ..leadOne = _lead(22, 0.2, prob: .8)     // 前車：相機沒辨識（例如「中」只辨識正中央、或分數未達門檻）
+      ..leadTwo = _lead(30, -3.5, prob: .55);  // 右側車道
+    s.visionLeads
+      ..add(const VisionLead(41.5, -3.6, .6))  // 切入預測（左側）：信心度 0.6
+      ..add(const VisionLead(60, 3.5, .45));   // 信心度 0.45 → 不畫
+    final scene = buildLaneScene(s, const [], now: now);
+    // 22 m 前車、30 m leadTwo、40 m 切入（41.5 − 1.52）；0.45 的不畫
+    expect(scene.map((o) => o.d.round()).toList(), [40, 30, 22]);
+    expect(scene.every((o) => o.cls == RoadClass.unknown && !o.classified), isTrue);
+    expect(LaneModelPainter.classColor(RoadClass.unknown), unclassifiedColor);
+    // 雷達前車 modelProb < 0.5、相機沒辨識 → 不畫
+    s.leadOne = _lead(22, 0.2, prob: .3);
+    s.leadTwo = null;
+    s.visionLeads.clear();
+    expect(buildLaneScene(s, const [], now: now), isEmpty);
   });
 
   test('camera vehicles snap to radar points within 40 m; radar-only points are not drawn', () {
@@ -303,6 +326,16 @@ void main() {
     double second(double d) => ln.l1(d + 2) - 2 * ln.l1(d) + ln.l1(d - 2);
     final s2 = [for (var d = 10.0; d <= 45; d += 1) second(d)];
     expect(s2.every((v) => (v - s2.first).abs() < 1e-6), isTrue); // 二次曲線：二階差分處處相同
+  });
+
+  test('ego heading follows the steering wheel (wheel angle = steering / 15, right positive)', () {
+    double deg(double rad) => rad * 180 / math.pi;
+    expect(egoYawFromSteering(null), 0);
+    expect(egoYawFromSteering(0), 0);
+    expect(deg(egoYawFromSteering(90)), closeTo(-6, 1e-9));   // 方向盤左轉 90°（openpilot 左正）→ 車頭往左 6°
+    expect(deg(egoYawFromSteering(-45)), closeTo(3, 1e-9));   // 右轉 45° → 往右 3°
+    expect(deg(egoYawFromSteering(-720)), closeTo(35, 1e-9)); // 限制在前輪最大轉角 ±35°
+    expect(egoYawFromSteering(double.nan), 0);
   });
 
   test('lane camera puts the horizon high and the ego car near the bottom', () {

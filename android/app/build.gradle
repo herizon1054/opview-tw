@@ -81,7 +81,8 @@ dependencies {
     // 吉米 HUD 車種辨識（EfficientDet-Lite0）：LiteRT 1.x = TensorFlow Lite 改名，Interpreter API、
     // 套件名 org.tensorflow.lite 不變；1.4.x 最低 Android 5.0（minSdk 21）。
     // 不用 2.x：2.x 的 Interpreter API 只剩 CPU（GPU 要改用 CompiledModel API），且需要 minSdk 23
-    // litert-gpu / litert-gpu-api：GPU delegate（設定「車種辨識硬體」= 自動 / GPU）
+    // litert-gpu / litert-gpu-api：GPU delegate（設定「辨識硬體」= 自動 / GPU）
+    // NPU（v2.0.11）：用 litert 內建的 NNAPI delegate（org.tensorflow.lite.nnapi），不用另外加套件
     implementation "com.google.ai.edge.litert:litert:1.4.0"
     implementation "com.google.ai.edge.litert:litert-gpu:1.4.0"
     implementation "com.google.ai.edge.litert:litert-gpu-api:1.4.0"

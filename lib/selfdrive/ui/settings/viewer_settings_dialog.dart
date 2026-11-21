@@ -89,35 +89,79 @@ const _helpDetectorMode = '選擇車型 3D 辨識的辨識範圍與更新速度�
     '・車機較慢（例如 UIS7862、全志 A537）建議用中或低\n'
     '・「車型 3D 辨識」狀態的每張毫秒數是這張影像全部推論的總和\n'
     '・切換後下一張辨識生效';
-const _helpDetectorAccel = '選擇車型 3D 辨識的模型用手機的 GPU 還是 CPU 執行。\n\n'
+const _helpDetectorAccel = '選擇車型 3D 辨識的模型用手機的 NPU、GPU 還是 CPU 執行。\n\n'
     '【選項】\n'
-    '・自動（預設）：開始辨識時 GPU、CPU 各試跑 3 次，用比較快的\n'
-    '・GPU：一律用 GPU；裝置不支援或建立失敗時自動改用 CPU\n'
+    '・自動（預設）：第一次辨識時用當下的畫面把可用的硬體都試跑一遍，選最佳配置並記住\n'
+    '・NPU：一律用 NPU（經 Android NNAPI 交給晶片廠的 AI 加速器）；不支援或建立失敗時改用 CPU\n'
+    '・GPU：一律用 GPU；裝置不支援或建立失敗時改用 CPU\n'
     '・CPU：一律用 CPU（2 個執行緒）\n\n'
+    '【自動怎麼選】\n'
+    '・試跑：CPU 2 執行緒、CPU 4 執行緒（6 核以上）、GPU、NPU，各暖機 2 次再跑 7 次，取中位數比速度\n'
+    '・NPU、GPU 只要不比最快的慢 10% 就優先用（依序 NPU → GPU），把 CPU 留給影像解碼\n'
+    '・NPU 還要比 CPU 快 10% 以上才算有加速；沒有時改用其他硬體\n'
+    '・NPU、GPU 的結果先和 CPU 比對（同一張畫面裡會被認成車的框），算錯（驅動問題）就不用\n'
+    '・結果會記住，App 或系統更新後才重測；切到其他選項再切回自動可以馬上重測\n\n'
+    '【執行中出錯】\n'
+    '・NPU 或 GPU 辨識到一半出錯時，自動改用下一個硬體（自動：NPU → GPU → CPU；指定 NPU / GPU：改用 CPU），辨識不中斷\n'
+    '・出錯的硬體會記住，之後自動比速不再試；切到其他選項再切回自動會清除紀錄\n'
+    '・驅動直接讓 App 閃退的情況無法自動處理，請改選其他硬體\n\n'
     '【顯示位置】\n'
     '・「車型 3D 辨識」狀態顯示目前使用的硬體與每張毫秒數\n'
-    '・自動模式這裡顯示比速結果；GPU 沒用上時顯示原因\n\n'
+    '・這裡顯示比速結果；NPU 或 GPU 沒用上時顯示原因\n\n'
     '【注意】\n'
+    '・NPU 需要 Android 8.1 以上，而且晶片廠有提供驅動；很多車機沒有 NPU，自動會略過\n'
     '・GPU 不一定比較快：入門車機（例如 UIS7862 的 Mali-G52）可能比 CPU 慢，用自動最保險\n'
-    '・GPU 用半精度運算，框的位置差異可忽略\n'
-    '・GPU 會分擔 CPU 負擔，但和導航、影像解碼共用 GPU，畫面不順時改回 CPU\n'
-    '・切換後下一張辨識生效（會重新載入模型，約 1–2 秒）';
+    '・GPU 用半精度運算，框的位置差異可忽略；NPU 直接用 8 位元整數運算\n'
+    '・GPU 會分擔 CPU 負擔，但和導航、影像解碼共用 GPU，畫面不順時改用 NPU 或 CPU\n'
+    '・第一次自動比速時第一張辨識會多等約 3–10 秒（車機較久）；切換後下一張辨識生效（會重新載入模型）';
+const _helpDetectorPerf = '在這台手機 / 車機上實際測四種辨識性能，給每種的耗時數據和建議的模式。\n\n'
+    '【怎麼測】\n'
+    '・連著 comma 的即時畫面，照平常開車時的流程辨識（影像解碼、3D 畫面、其他功能都照常在跑）\n'
+    '・用目前的辨識硬體；自動時就是比速選出來的 NPU / GPU / CPU\n'
+    '・依序測：最高 → 高 → 中 → 低 → 低 → 中 → 高 → 最高，每段 15 秒、共約 2 分鐘\n'
+    '・來回各測一次：手機越測越熱會變慢，來回測可以抵銷，對每個模式比較公平\n'
+    '・每段前 3 秒不算（剛切換模式還不穩定）\n'
+    '・測試中不會自動降級；按「取消」或離開 3D 畫面就停止\n\n'
+    '【數據】\n'
+    '・原生每張：解碼影像＋推論＋解框的毫秒數（中位數、P90），自動降級看的就是這個\n'
+    '・推論、擷取、一輪：模型推論、取得畫面、從取畫面到拿到結果的毫秒數\n'
+    '・更新間隔、每秒更新：實際兩次辨識結果相隔多久\n'
+    '・目標存活：沒再看到時車子還顯示多久\n'
+    '・3D 畫面每格：繪製一格畫面的毫秒數\n'
+    '・溫度：測試前後的手機熱狀態與電池溫度\n\n'
+    '【建議怎麼選】\n'
+    '・每張中位數不超過該模式門檻的 80%，P90 不超過門檻（最高 0.45 秒、高與中 0.9 秒、低 1.5 秒）\n'
+    '・3D 畫面每格不超過 40 毫秒，至少 4 張、沒有錯誤\n'
+    '・符合的模式裡選最高的；結果可以一鍵套用，也可以複製報告\n\n'
+    '【注意】\n'
+    '・建議在接近實際使用的情況測：車子發動、手機裝在車上充電中，最好是行駛中或停等路口\n'
+    '・測試中手機變熱時報告會提示，冷卻後重測結果會比較好\n'
+    '・要先開啟車型 3D 辨識、連上 comma，並等第一張辨識完成（載入模型、比速）';
+
+/// 辨識硬體狀態：比速結果＋NPU / GPU 沒用上的原因（都沒有回傳 null）
+String? _accelStatus() {
+  final d = ObjectDetectionService.instance;
+  final t = [d.bench, d.gpuNote].where((s) => s.isNotEmpty).join('；');
+  return t.isEmpty ? null : t;
+}
+
 const _helpObjectDetection = '道路畫面改成三線道 3D 模型，並在手機上辨識車型，周圍車輛用對應的車型模型顯示。\n\n'
     '【樣式】\n'
     '・追車視角：本車在下方中央，三條車道照模型偵測到的車道線位置畫，車道線依車速捲動\n'
+    '・本車車頭隨方向盤角度轉向（方向盤 90° 約轉 6°）\n'
     '・旁邊沒有車道（路緣離本車道線不到 2.6 公尺）：那一側不畫相鄰車道，外側改畫紅色路緣\n'
     '・車型：小車（白）、貨車（橘）、大客車（黃）、機車（藍）、單車（綠）、行人（粉紅）\n'
-    '・相機沒認出來的模型目標：灰藍色「未分類」小車\n\n'
+    '・車型沒認出來、但 openpilot 視覺信心度 50% 以上的車：灰白色「未分類」小客車\n\n'
     '【顯示位置】\n'
     '・所有道路畫面：一般畫面（直向 / 橫向）與四種橫向 HUD 的中央\n'
     '・前車 L1：狙擊鏡標示（圓框、十字線、外圈旋轉）＋車尾地面鎖定條＋距離，20 公尺內紅色\n'
     '・打方向燈：目標車道出現黃色箭頭\n'
     '・盲點有車：相鄰車道本車旁染紅\n\n'
     '【出現條件】\n'
-    '・車型辨識分數：白天 50% 以上、晚上 20% 以上，清晨與黃昏依太陽高度漸變；連續看到 2 次、相機前方 1–75 公尺\n'
-    '・前車 L1 / L2：相機辨識出車型、位置相符才顯示，並改用辨識到的車型\n'
-    '・只有雷達看到、相機沒辨識出來（或分數未達門檻）的目標不畫\n'
-    '・模型目標：信心度 40% 以上\n\n'
+    '・車型辨識分數：白天 30% 以上、晚上 20% 以上，清晨與黃昏依太陽高度漸變；連續看到 2 次、相機前方 1–75 公尺\n'
+    '・前車 L1 / L2、模型目標：位置和辨識到的車型相符時，改用那個車型\n'
+    '・車型沒認出來時：openpilot 視覺信心度 50% 以上畫成灰白色「未分類」小客車，未達 50% 不畫\n'
+    '・未分類小客車和辨識性能無關：「中 / 低」只辨識正中央時，兩側的目標也照樣顯示\n\n'
     '【需要】\n'
     '・車型辨識：Android 手機（模型 EfficientDet-Lite0，在手機上執行，不上傳影像）\n'
     '・雷達點雲：comma 端 webrtcd 更新（openpilot-test、openpilot-dp0111pre），舊版只用前車資料\n\n'
@@ -138,12 +182,12 @@ const _helpObjectDetection = '道路畫面改成三線道 3D 模型，並在手�
     '・移植自 carrot 的網頁車種辨識\n'
     '・每 0.25–1.5 秒辨識一張（依手機速度與辨識性能）\n'
     '・日出日落依手機定位計算（已允許定位才用，不會另外要求權限），沒有定位時以台灣中部計算\n'
-    '・畫面只畫到 50 公尺（前車 80 公尺），約 15 公尺以外距離平滑壓縮顯示\n'
+    '・車道畫到 50 公尺；前車 L1 顯示到 90 公尺，其他周圍車輛 35 公尺；約 15 公尺以外距離平滑壓縮顯示\n'
     '・車道線用模型車道線擬合成平滑曲線，不會出現折角\n'
     '・看不清楚的車道線用相鄰車道線加車道寬補上（車道寬取自左右車道線，看不清楚時用 3.6 公尺）\n'
     '・沒對到雷達點的車輛，距離是平地投影估算，坡道與遠方誤差較大\n'
     '・夜間、逆光、被遮住的車輛可能認不出來\n'
-    '・會增加手機耗電與發熱，可在「辨識硬體」改用 GPU 分擔\n'
+    '・會增加手機耗電與發熱，可在「辨識硬體」改用 NPU 或 GPU 分擔\n'
     '・裝置性能不足時自動關閉並切回道路畫面，狀態列顯示原因（條件見【自動關閉】）';
 const _helpHudCard = '顯示儀表卡片（MAX｜車速｜前車）。\n\n'
     '【注意】\n'
@@ -518,7 +562,7 @@ class ViewerSettingsDialog extends StatelessWidget {
             ],
             _switch(icon: const Icon(Icons.battery_saver_outlined), title: '降低儀表板\n更新頻率', help: _helpHudEvery,
               value: settings.hudEvery == 4, onChanged: (v) => settings.setHudEvery(v ? 4 : 1)),
-            // 車型 3D 辨識（v2.0.10 起從「性能模式」分組搬到「畫面」，預設關閉）
+            // 車型 3D 辨識（v2.0.11 起從「性能模式」分組搬到「畫面」，預設關閉）
             _switch(icon: const Icon(Icons.view_in_ar_outlined), title: '車型 3D 辨識', help: _helpObjectDetection,
               status: !settings.objectDetection
                   ? (ObjectDetectionService.instance.fallbackReason != null
@@ -531,11 +575,12 @@ class ViewerSettingsDialog extends StatelessWidget {
               value: settings.objectDetection, onChanged: settings.setObjectDetection),
             if (settings.objectDetection || test)
               _Opt(icon: const Icon(Icons.memory), indent: true, title: '辨識硬體', help: _helpDetectorAccel,
-                status: ObjectDetectionService.instance.gpuNote.isNotEmpty ? ObjectDetectionService.instance.gpuNote
-                    : ObjectDetectionService.instance.bench.isNotEmpty ? ObjectDetectionService.instance.bench : null,
+                // 比速結果＋沒用上 NPU / GPU 的原因
+                status: _accelStatus(),
                 below: DropdownButton<String>(value: settings.detectorAccel, underline: const SizedBox.shrink(),
                   items: const [
-                    DropdownMenuItem(value: 'auto', child: Text('自動（比速度）')),
+                    DropdownMenuItem(value: 'auto', child: Text('自動（最佳配置）')),
+                    DropdownMenuItem(value: 'npu', child: Text('NPU')),
                     DropdownMenuItem(value: 'gpu', child: Text('GPU')),
                     DropdownMenuItem(value: 'cpu', child: Text('CPU')),
                   ], onChanged: (v) { if (v != null) settings.setDetectorAccel(v); })),
@@ -548,6 +593,19 @@ class ViewerSettingsDialog extends StatelessWidget {
                     DropdownMenuItem(value: 'mid', child: Text('中（推論 1 次）')),
                     DropdownMenuItem(value: 'low', child: Text('低（推論 1 次）')),
                   ], onChanged: (v) { if (v != null) settings.setDetectorMode(v); })),
+            if (settings.objectDetection || test)
+              _Opt(icon: const Icon(Icons.timer_outlined), indent: true, title: '效能測試', help: _helpDetectorPerf,
+                status: ObjectDetectionService.instance.perfRunning ? '測試中'
+                    : ObjectDetectionService.instance.lastPerfReport?.summary
+                        ?? ObjectDetectionService.instance.perfBlocker ?? '約 2 分鐘，用實際畫面測四種辨識性能',
+                below: Align(alignment: Alignment.centerLeft, child: TextButton.icon(
+                  icon: const Icon(Icons.play_arrow_rounded),
+                  label: const Text('開始測試'),
+                  // 關掉設定再開始：測的是實際的 3D 畫面（設定視窗蓋著時繪製量不同）
+                  onPressed: ObjectDetectionService.instance.perfBlocker != null ? null : () {
+                    Navigator.of(context).pop();
+                    ObjectDetectionService.instance.startPerfTest();
+                  }))),
 
             // ── 行車提醒（行駛中）──
             const _Section('行車提醒'),

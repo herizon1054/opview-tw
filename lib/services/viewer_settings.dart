@@ -39,7 +39,7 @@ class ViewerSettings extends ChangeNotifier {
   /// 「車型 3D 辨識」（v2.0.9，預設關閉）：開啟後所有道路畫面（一般畫面、吉米、BMW、賓士）改成
   /// 三線道 3D 模型，並在手機上辨識車型（EfficientDet-Lite0；辨識只有 Android）
   bool objectDetection = false;
-  String detectorAccel = 'auto'; // 車種辨識硬體：auto（GPU / CPU 比速度取快的）、gpu、cpu
+  String detectorAccel = 'auto'; // 辨識硬體：auto（NPU / GPU / CPU 比速選最佳配置，v2.0.11）、npu、gpu、cpu
   /// 辨識性能（v2.0.10）：ultra 最高 / high 高（左右兩塊，推論 2 次）、mid 中 / low 低（正中央一塊，推論 1 次）；見 detectorModeParams
   String detectorMode = 'mid';
   bool metric = true;
@@ -79,7 +79,7 @@ class ViewerSettings extends ChangeNotifier {
     landscapeHud = LandscapeHud.values.firstWhere((e) => e.name == hud, orElse: () => LandscapeHud.off);
     objectDetection = prefs.getBool('viewer_object_detection') ?? false;
     final accel = prefs.getString('viewer_detector_accel');
-    detectorAccel = const ['auto', 'gpu', 'cpu'].contains(accel) ? accel! : 'auto';
+    detectorAccel = const ['auto', 'npu', 'gpu', 'cpu'].contains(accel) ? accel! : 'auto';
     final mode = prefs.getString('viewer_detector_mode');
     detectorMode = const ['ultra', 'high', 'mid', 'low'].contains(mode) ? mode! : 'mid';
     metric = prefs.getBool('viewer_metric') ?? true;
