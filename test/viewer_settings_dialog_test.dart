@@ -80,7 +80,7 @@ void main() {
     await tester.pump();
     expect(find.text('自動煞車\n維持按鈕'), findsNothing);
     expect(find.text('自動煞車\n維持提示音'), findsNothing);
-    expect(find.text('國道車速驟降嗶聲'), findsNothing); // TDX 關閉時平常不顯示
+    expect(find.text('國道車速驟降提醒'), findsNothing); // TDX 關閉時平常不顯示
     settings.setAutoHoldSupported(true);
     await tester.pump();
     expect(find.text('自動煞車\n維持按鈕'), findsOneWidget);
@@ -89,7 +89,7 @@ void main() {
     settings.setTestMode(true);
     await tester.pump();
     expect(find.text('自動煞車\n維持按鈕'), findsOneWidget);
-    expect(find.text('國道車速驟降嗶聲'), findsOneWidget);
+    expect(find.text('國道車速驟降提醒'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     settings.dispose();

@@ -56,7 +56,7 @@ class ViewerSettings extends ChangeNotifier {
   bool lineNotify = false; // 直向下方顯示 LINE 通知（需通知存取權）
   bool rainbowPath = false; // 彩虹模式：儀表介面的行駛路徑改為流動彩虹色
   bool hideHudCard = false; // 儀表介面不顯示儀表卡片（直向空間讓給 LINE / 停車）
-  bool tdxDropBeep = true; // 國道車速驟降嗶聲（TDX：前方 2 公里內回堵，且比本車慢 40 km/h 以上）
+  bool tdxDropBeep = true; // 國道車速驟降提醒（TDX：前方 2 公里內回堵，且比本車慢 40 km/h 以上）
   bool tdxVoice = false; // TDX 語音播報（v2.0.11）：路況事件、回堵；開啟時車速驟降也改用語音
   bool disengageAlert = false; // 巡航解除提示（預設關閉，2026-11-14）：行駛中 openpilot 從啟用變成未啟用 → 滴滴兩聲 + 警示列「巡航解除」2 秒
   String palette = 'teal'; // 介面配色（lib/selfdrive/ui/ui_palette.dart 的 id；預設青綠 = 改版前配色）
