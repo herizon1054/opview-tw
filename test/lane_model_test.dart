@@ -192,10 +192,19 @@ void main() {
     expect(scene.map((o) => o.d.round()).toList(), [40, 30, 22]);
     expect(scene.every((o) => o.cls == RoadClass.unknown && !o.classified), isTrue);
     expect(LaneModelPainter.classColor(RoadClass.unknown), unclassifiedColor);
-    // 雷達前車 modelProb < 0.5、相機沒辨識 → 不畫
-    s.leadOne = _lead(22, 0.2, prob: .3);
+    // 雷達前車 modelProb < 0.5、相機沒辨識：20 m 內不畫（v2.0.13）
+    s.leadOne = _lead(18, 0.2, prob: .3);
     s.leadTwo = null;
     s.visionLeads.clear();
+    expect(buildLaneScene(s, const [], now: now), isEmpty);
+    // 20 m 外、雷達確認 → 照樣畫成未分類（遠處視覺信心度常偏低，v2.0.13）
+    s.leadOne = _lead(35, 0.2, prob: .3);
+    final far = buildLaneScene(s, const [], now: now);
+    expect(far.length, 1);
+    expect(far.single.kind, SceneKind.lead1);
+    expect(far.single.classified, isFalse);
+    // 20 m 外但不是雷達確認（純視覺）→ 不畫
+    s.leadOne = {..._lead(35, 0.2, prob: .3), 'radar': false};
     expect(buildLaneScene(s, const [], now: now), isEmpty);
   });
 

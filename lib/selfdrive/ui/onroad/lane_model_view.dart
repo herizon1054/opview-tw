@@ -24,6 +24,18 @@
 //     改用雷達的距離 / 橫向；只有雷達點、沒有相機目標的不畫
 //   ・車種模型：小車、貨車、大客車、機車、單車、行人（低多邊形方塊，畫家演算法由遠到近）
 //   ・方向燈：目標車道畫箭頭；盲點：相鄰車道本車旁邊染紅
+//   ・（v2.0.13，2026-11-23 依使用者回報與錄影）
+//     ① 前車 L1：20 m 內維持「視覺信心度 ≥ 0.5 或相機辨識出車種」才畫（近處雷達雜訊、路面物）；
+//        20 m 外雷達確認（radar）的前車即使視覺信心度 < 0.5、相機沒辨識也畫（未分類）——遠處視覺信心度常偏低，
+//        原本整台消失、狙擊鏡也不見
+//     ② 車頭方向：雷達絕對速度、相機距離 / 橫向變化率、辨識框地面寬度判斷同向 / 對向 / 橫放（estimateHeading），
+//        對向車畫車頭（頭燈）朝本車、橫放的車畫側面；判斷不出來維持同向
+//     ③ 路口 / 轉彎：打方向燈、低速，而且本車道線看不到或模型路徑往該方向急轉 → 本車道線畫到停止線為止，
+//        後面改畫橫向道路、沿模型路徑的轉彎車道與箭頭。T 字 / 十字用路緣判定（依使用者建議）：路口範圍內另一側的
+//        模型路緣一直貼著本方向道路 → 那一側是連續路緣（T 字），路緣離開或不可靠 → 有路（十字），持續 0.8 秒才改；
+//        沒打方向燈但模型路徑急轉（≥ 45°）→ 只畫沿路徑的轉彎車道。0.5 秒漸變，方向燈關掉後保留 1.5 秒。
+//        原本車道線是 y = f(x) 的二次曲線，急轉時被擬合成一條橫躺的細帶（錄影 0:33）。
+//        直行方向路口後有沒有路模型看不出來，一律畫（淡一點）；之後 OSM 路口資料可以取代
 
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -50,9 +62,14 @@ class SceneObject {
   final bool braking;
   /// 相機辨識有配到（車種來自相機）
   final bool classified;
+  /// 車頭方向（v2.0.13）
+  final VehicleHeading heading;
   const SceneObject({required this.cls, required this.kind, required this.d, required this.y,
-    this.radar = false, this.braking = false, this.classified = false});
+    this.radar = false, this.braking = false, this.classified = false, this.heading = VehicleHeading.same});
 }
+
+/// 前車 L1 在這個距離外、雷達確認時，視覺信心度不足也畫（v2.0.13）
+const leadFarRadarD = 20.0;
 
 /// 雷達 / 模型目標與相機目標的配對門檻（opview 放寬，見 object_detection.dart 檔頭）
 bool sceneMatch(double d1, double y1, double d2, double y2) =>
@@ -73,8 +90,14 @@ class _CamView {
   final CameraObject obj;
   final double d, y;
   final bool radar;
-  const _CamView(this.obj, this.d, this.y, this.radar);
+  /// 配到的雷達點（有的話用它的相對速度判斷對向）
+  final RadarPoint? point;
+  const _CamView(this.obj, this.d, this.y, this.radar, [this.point]);
 }
+
+/// 本車在轉彎（方向盤 > 40° 或打方向燈且低速）：相機看到的橫向 / 前後移動混了本車轉向，不拿來判斷車頭方向
+bool _egoTurning(UIState s) =>
+    (s.steeringAngleDeg?.abs() ?? 0) > 40 || (s.leftBlinker || s.rightBlinker) && s.vEgo < 8;
 
 List<SceneObject> buildLaneScene(UIState s, List<CameraObject> camera, {DateTime? now}) {
   final out = <SceneObject>[];
@@ -98,7 +121,20 @@ List<SceneObject> buildLaneScene(UIState s, List<CameraObject> camera, {DateTime
       }
     }
     if (best != null) usedPoints.add(best);
-    views.add(best != null ? _CamView(c, best.d, best.y, true) : _CamView(c, c.d, c.y, false));
+    views.add(best != null ? _CamView(c, best.d, best.y, true, best) : _CamView(c, c.d, c.y, false));
+  }
+
+  // 車頭方向（v2.0.13）：雷達點的相對速度優先，其次相機的距離 / 橫向變化率（要量到 2 次以上、本車沒在轉彎）、框寬
+  final turning = _egoTurning(s);
+  final t0 = now ?? DateTime.now();
+  VehicleHeading camHeading(_CamView v) {
+    final o = v.obj;
+    final moving = o.velN >= 2 && !turning;
+    final vAbs = v.point != null ? s.vEgo + v.point!.v : moving ? s.vEgo + o.vd : null;
+    final h = estimateHeading(cls: o.cls, d: v.d, y: v.y, widthM: o.widthM, vAbs: vAbs,
+        vy: moving ? o.vy : null, turning: turning);
+    if (h != null) o.settleHeading(h, t0);
+    return o.heading;
   }
 
   // 2) 雷達前車 / 模型目標套用相機車種
@@ -112,9 +148,21 @@ List<SceneObject> buildLaneScene(UIState s, List<CameraObject> camera, {DateTime
       final cost = (t.d - c.d).abs() / math.max(2.5, .25 * t.d) + (t.y - c.y).abs() / 1.2;
       if (cost < bestCost) { bestCost = cost; best = c; }
     }
-    // 相機沒辨識出車種：openpilot 視覺信心度 ≥ 0.5 → 未分類小客車；未達 → 當作沒有
-    if (best == null && t.prob < unclassifiedMinProb) continue;
+    // 相機沒辨識出車種：openpilot 視覺信心度 ≥ 0.5 → 未分類小客車；未達 → 當作沒有。
+    // 例外（v2.0.13）：前車 L1 在 20 m 外、雷達確認 → 照樣畫（遠處視覺信心度常偏低）
+    final farRadarLead = t.kind == ClusterTargetKind.lead1 && t.radar && t.d > leadFarRadarD;
+    if (best == null && t.prob < unclassifiedMinProb && !farRadarLead) continue;
     if (best != null) used.add(best);
+    // 車頭方向：相機目標的判斷，雷達前車的絕對速度可以改判對向 / 同向
+    var heading = best != null ? camHeading(best) : VehicleHeading.same;
+    final vl = t.vLead;
+    if (t.radar && vl != null) {
+      if (vl < -4) {
+        heading = VehicleHeading.oncoming;
+      } else if (heading == VehicleHeading.oncoming && vl > 1) {
+        heading = VehicleHeading.same;
+      }
+    }
     final a = switch (t.kind) {
       ClusterTargetKind.lead1 => aLead(s.leadOne),
       ClusterTargetKind.lead2 => aLead(s.leadTwo),
@@ -127,7 +175,7 @@ List<SceneObject> buildLaneScene(UIState s, List<CameraObject> camera, {DateTime
         ClusterTargetKind.lead2 => SceneKind.lead2,
         ClusterTargetKind.vision => SceneKind.vision,
       },
-      d: t.d, y: t.y, radar: t.radar, braking: a != null && a < -1.5, classified: best != null));
+      d: t.d, y: t.y, radar: t.radar, braking: a != null && a < -1.5, classified: best != null, heading: heading));
   }
 
   // 3) 其他相機目標（配到雷達點的用雷達位置）
@@ -135,7 +183,8 @@ List<SceneObject> buildLaneScene(UIState s, List<CameraObject> camera, {DateTime
     if (used.contains(c)) continue;
     // 行人一律單獨畫；車輛若和已畫的雷達 / 模型目標同一位置（被別的相機目標配走了）就不重複畫
     if (!roadClassIsVehicle(c.obj.cls) || !out.any((o) => sceneMatch(o.d, o.y, c.d, c.y))) {
-      out.add(SceneObject(cls: c.obj.cls, kind: SceneKind.camera, d: c.d, y: c.y, radar: c.radar, classified: true));
+      out.add(SceneObject(cls: c.obj.cls, kind: SceneKind.camera, d: c.d, y: c.y, radar: c.radar, classified: true,
+          heading: camHeading(c)));
     }
   }
 
@@ -358,8 +407,10 @@ class LaneLines {
   final bool noLeft, noRight;
   /// 外側線的路緣比例 0–1（0 = 白色車道線、1 = 紅色路緣；切換時 0.4 秒漸變，見 [_LaneStability]）
   final double edgeMixL, edgeMixR;
+  /// 模型路緣（標準差夠小才有；v2.0.13 路口 T 字 / 十字判斷用）
+  final double Function(double)? edgeL, edgeR;
   const LaneLines(this.l0, this.l1, this.l2, this.l3, this.fromModel, {this.noLeft = false, this.noRight = false,
-    double? edgeMixL, double? edgeMixR})
+    double? edgeMixL, double? edgeMixR, this.edgeL, this.edgeR})
       : edgeMixL = edgeMixL ?? (noLeft ? 1 : 0), edgeMixR = edgeMixR ?? (noRight ? 1 : 0);
 }
 
@@ -395,6 +446,7 @@ bool _noLeftLane = false, _noRightLane = false;
 void resetLaneEdgeState() {
   _noLeftLane = false; _noRightLane = false; _polyState.clear(); _settled.clear(); _settledAt = null;
   _stab = _LaneStability();
+  _junc = _JunctionState();
 }
 
 /// 防跳動用的常數（見 [_LaneStability]）
@@ -497,7 +549,162 @@ LaneLines laneLinesFrom(UIState s, double laneW, double Function(double) center,
     i2 = _settleLine(12, i2, dt); o3 = _settleLine(13, o3, dt);
   }
   return LaneLines(o0, i1, i2, o3, fromModel, noLeft: noLeft, noRight: noRight,
-      edgeMixL: live ? _stab.mix[0] : null, edgeMixR: live ? _stab.mix[1] : null);
+      edgeMixL: live ? _stab.mix[0] : null, edgeMixR: live ? _stab.mix[1] : null,
+      edgeL: edgeFits[0], edgeR: edgeFits[1]);
+}
+
+// ───────────────────────── 路口 / 轉彎（v2.0.13） ─────────────────────────
+
+/// 路口顯示的車速上限（m/s，約 43 km/h）：高速時打方向燈是變換車道，不是轉彎
+const junctionMaxSpeed = 12.0;
+/// 方向燈關掉（或觸發條件消失）後保留多久、淡入淡出時間（秒）
+const junctionHold = Duration(milliseconds: 1500);
+const junctionFade = .5;
+
+/// 模型路徑（相機座標 x 前、y 右）→ (d, y) 折線（d = x − 1.52，radarState 基準），只取沿路徑 [maxLen] 公尺內。
+/// 急轉時 x 不再增加、y 一直變大，所以用折線而不是 y = f(x)
+List<(double, double)> pathPolyline(List<double> xs, List<double> ys, {double maxLen = 60}) {
+  final out = <(double, double)>[];
+  var len = 0.0;
+  for (var i = 0; i < xs.length && i < ys.length; i++) {
+    if (!xs[i].isFinite || !ys[i].isFinite) break;
+    final p = (xs[i] - radarToCamera, ys[i]);
+    if (out.isNotEmpty) {
+      len += math.sqrt(math.pow(p.$1 - out.last.$1, 2) + math.pow(p.$2 - out.last.$2, 2));
+      if (len > maxLen) break;
+    }
+    out.add(p);
+  }
+  return out;
+}
+
+/// 路徑方向（相對本車正前方，rad，右正）第一次達到 [deg] 度的位置（前方距離 d）；沒有回傳 null。
+/// [right]：true 只看右轉、false 只看左轉、null 兩邊都看。路徑點太密時（低速）每 1.5 m 取一段，避免雜訊
+double? pathTurnPoint(List<(double, double)> pl, double deg, {bool? right, double maxD = 40}) {
+  if (pl.length < 2) return null;
+  final lim = deg * math.pi / 180;
+  var a = pl.first;
+  for (var i = 1; i < pl.length; i++) {
+    final b = pl[i];
+    final dd = b.$1 - a.$1, dy = b.$2 - a.$2;
+    if (dd * dd + dy * dy < 1.5 * 1.5) continue;
+    if (a.$1 > maxD) return null;
+    final h = math.atan2(dy, dd);
+    if ((right != false && h >= lim) || (right != true && h <= -lim)) return a.$1;
+    a = b;
+  }
+  return null;
+}
+
+/// 路口中心距離：模型路徑轉 30° 的位置 [turnD] 推算（右側通行：右轉切進橫向道路近側車道、左轉切進遠側）。
+/// 沒有轉彎點回傳 null
+double? junctionCenter({required double? turnD, required bool right, required double width}) {
+  if (turnD == null) return null;
+  final c = right ? turnD + width / 2 - 3 : turnD + 1;
+  return c.clamp(0.0, 40.0).toDouble();
+}
+
+/// 路口畫面資料
+class JunctionView {
+  /// 0–1 漸變
+  final double alpha;
+  /// true = 有橫向道路（打方向燈的路口）；false = 只有沿路徑的轉彎車道
+  final bool cross;
+  /// 轉彎方向（右轉）
+  final bool right;
+  /// 轉彎另一側也有道路（十字）；false = T 字
+  final bool otherSide;
+  /// 路口中心距離、橫向道路寬（m）、停止線距離（本車道線畫到這裡）
+  final double dist, width, dStop;
+  /// 模型路徑折線 (d, y)
+  final List<(double, double)> path;
+  const JunctionView({required this.alpha, required this.cross, required this.right, required this.otherSide,
+    required this.dist, required this.width, required this.dStop, required this.path});
+}
+
+class _JunctionState {
+  double alpha = 0;
+  double? dist;
+  bool cross = false, right = false, otherSide = true;
+  DateTime? last, lastTrigger;
+  /// 另一側路緣判斷和目前相反持續了多久（秒）
+  double flipT = 0;
+}
+
+/// 路口另一側有沒有路（v2.0.13，依使用者建議用路緣判定）：在路口範圍（[d0]–[d1]）取樣模型路緣，
+/// 路緣都貼著本方向道路（離本車道線不到一個車道寬 + 1 m）→ 那一側是連續的路緣，沒有路（T 字）；
+/// 路緣離開、或標準差太大不可靠（路口處路緣通常會散開）→ 有路（十字）。[left]：判斷左側
+bool junctionSideOpen(LaneLines ln, double laneW, double d0, double d1, {required bool left}) {
+  final e = left ? ln.edgeL : ln.edgeR;
+  if (e == null) return true;
+  final a = math.max(d0, 3.0), b = math.max(d1, a + 4);
+  var hug = 0, n = 0;
+  for (var i = 0; i <= 4; i++) {
+    final d = a + (b - a) * i / 4;
+    final gap = left ? ln.l1(d) - e(d) : e(d) - ln.l2(d);
+    if (!gap.isFinite) continue;
+    n++;
+    if (gap < laneW + 1.0) hug++;
+  }
+  return n == 0 || hug < n - 1; // 5 點裡至少 4 點貼著才算沒有路
+}
+var _junc = _JunctionState();
+
+/// 路口 / 轉彎判斷（每次畫面更新呼叫一次；依實際經過時間漸變）。不用顯示時回傳 null。
+///   ・打方向燈、車速 < 43 km/h，而且「本車道兩條線都看不到」或「模型路徑往方向燈那邊轉 30° 以上（35 m 內）」→ 路口
+///     另一側：剛進入時那一側判斷「旁邊沒車道」（路緣貼著本車道）→ 沒有路（T 字），否則十字
+///   ・沒打方向燈但模型路徑急轉 45° 以上（30 m 內）、低速 → 只畫沿路徑的轉彎車道（停車場、彎道）
+JunctionView? updateJunction(UIState s, LaneLines ln, double laneW, {bool stale = false, DateTime? now}) {
+  final t = now ?? DateTime.now();
+  final dt = _junc.last == null ? 0.0 : (t.difference(_junc.last!).inMicroseconds / 1e6).clamp(0.0, .5).toDouble();
+  _junc.last = t;
+  final pl = !stale && s.pathX.length > 2 && s.pathY.length == s.pathX.length
+      ? pathPolyline(s.pathX, s.pathY) : const <(double, double)>[];
+  final blink = s.leftBlinker == s.rightBlinker ? 0 : s.rightBlinker ? 1 : -1; // 雙黃燈不算
+  final slow = s.vEgo < junctionMaxSpeed;
+  final turn30 = blink == 0 ? null : pathTurnPoint(pl, 30, right: blink > 0, maxD: 35);
+  final trigCross = !stale && slow && blink != 0 && (!ln.fromModel || turn30 != null);
+  final sharpR = pathTurnPoint(pl, 45, right: true, maxD: 30), sharpL = pathTurnPoint(pl, 45, right: false, maxD: 30);
+  final trigTurn = !stale && slow && !trigCross && (sharpR != null || sharpL != null);
+  if (trigCross) {
+    if (!_junc.cross || _junc.alpha <= 0) {
+      _junc.otherSide = !(blink > 0 ? ln.noLeft : ln.noRight); // 剛進入：先用「旁邊沒車道」的判斷
+      _junc.flipT = 0;
+    }
+    _junc.cross = true;
+    _junc.right = blink > 0;
+    _junc.lastTrigger = t;
+  } else if (trigTurn) {
+    if (_junc.alpha <= 0) {
+      _junc.cross = false;
+      _junc.right = sharpR != null && (sharpL == null || sharpR <= sharpL);
+    }
+    _junc.lastTrigger = t;
+  }
+  final active = _junc.lastTrigger != null && t.difference(_junc.lastTrigger!) < junctionHold;
+  _junc.alpha = (_junc.alpha + (active ? dt : -dt) / junctionFade).clamp(0.0, 1.0).toDouble();
+  if (active && _junc.alpha <= 0 && dt == 0) _junc.alpha = .01; // 第一幀（沒有 dt）也開始淡入
+  if (_junc.alpha <= 0) {
+    _junc.dist = null;
+    _junc.cross = false;
+    return null;
+  }
+  final w = (laneW * 4).clamp(10.0, 16.0).toDouble(); // 橫向道路：雙向各兩車道
+  final tp = pathTurnPoint(pl, 30, right: _junc.right, maxD: 40);
+  final est = _junc.cross ? junctionCenter(turnD: tp, right: _junc.right, width: w) : tp;
+  final prev = _junc.dist;
+  _junc.dist = prev == null ? (est ?? (_junc.cross ? 14.0 : 6.0))
+      : est != null ? prev + (est - prev) * (1 - math.exp(-dt / .6))
+      : prev - s.vEgo * dt; // 看不到轉彎點：照本車車速往前移
+  final dist = _junc.dist = _junc.dist!.clamp(-10.0, 45.0).toDouble();
+  // T 字 / 十字：路口範圍的另一側路緣（持續 0.8 秒才改，避免路緣抖動時來回跳）
+  if (_junc.cross && !stale) {
+    final open = junctionSideOpen(ln, laneW, dist - w / 2, dist + w / 2, left: _junc.right);
+    _junc.flipT = open == _junc.otherSide ? 0 : _junc.flipT + dt;
+    if (_junc.flipT >= .8) { _junc.otherSide = open; _junc.flipT = 0; }
+  }
+  return JunctionView(alpha: _junc.alpha, cross: _junc.cross, right: _junc.right, otherSide: _junc.otherSide,
+      dist: dist, width: w, dStop: _junc.cross ? dist - w / 2 - 4.5 : dist - 2, path: pl);
 }
 
 /// 車道寬（m）：左右車道線 10 m 處的間距，限制 2.8–4.2，平滑
@@ -561,36 +768,62 @@ class LaneModelPainter extends CustomPainter {
     List<Offset> edge(double Function(double) y, [double off = 0]) => [
       for (final d in ds) cam.project(d, y(d) + off, 0) ?? Offset.zero];
 
-    // 路面（外側車道線再往外 0.8 m；沒車道那一側到路緣為止）
-    final left = edge(ln.l0, ln.noLeft ? 0 : -.8), right = edge(ln.l3, ln.noRight ? 0 : .8);
-    final road = Path()..addPolygon([...left, ...right.reversed], true);
-    canvas.drawPath(road, Paint()..shader = ui.Gradient.linear(
-      Offset(0, cam.horizonY), Offset(0, size.height),
-      [const Color(0xFF141B26), const Color(0xFF26303E)]));
-
-    // 本車道（啟用時主色，未啟用灰色）
-    final egoL = edge(ln.l1), egoR = edge(ln.l2);
     final egoColor = stale ? const Color(0xFF3A4350) : engaged ? accent : const Color(0xFF8A96A8);
-    final lanePath = Path()..addPolygon([...egoL, ...egoR.reversed], true);
-    canvas.drawPath(lanePath, Paint()..shader = ui.Gradient.linear(
-      Offset(0, size.height), Offset(0, cam.horizonY),
-      [egoColor.withAlpha(0x66), egoColor.withAlpha(0x18), egoColor.withAlpha(0)], [0, .55, 1]));
+    // 一般的車道畫法（路面、本車道、盲點、車道線、變換車道箭頭）
+    void drawLanes(bool laneChangeArrows) {
+      // 路面（外側車道線再往外 0.8 m；沒車道那一側到路緣為止）
+      final left = edge(ln.l0, ln.noLeft ? 0 : -.8), right = edge(ln.l3, ln.noRight ? 0 : .8);
+      final road = Path()..addPolygon([...left, ...right.reversed], true);
+      canvas.drawPath(road, Paint()..shader = ui.Gradient.linear(
+        Offset(0, cam.horizonY), Offset(0, size.height),
+        [const Color(0xFF141B26), const Color(0xFF26303E)]));
 
-    // 盲點（相鄰車道本車旁）
-    if (!stale && state.leftBlindspot && !ln.noLeft) _laneTint(canvas, cam, ln.l0, ln.l1, const Color(0x70FF3B30));
-    if (!stale && state.rightBlindspot && !ln.noRight) _laneTint(canvas, cam, ln.l2, ln.l3, const Color(0x70FF3B30));
+      // 本車道（啟用時主色，未啟用灰色）
+      final egoL = edge(ln.l1), egoR = edge(ln.l2);
+      final lanePath = Path()..addPolygon([...egoL, ...egoR.reversed], true);
+      canvas.drawPath(lanePath, Paint()..shader = ui.Gradient.linear(
+        Offset(0, size.height), Offset(0, cam.horizonY),
+        [egoColor.withAlpha(0x66), egoColor.withAlpha(0x18), egoColor.withAlpha(0)], [0, .55, 1]));
 
-    // 車道線：外側實線、內側虛線（捲動）；旁邊沒車道時外側是紅色路緣，本車道那條線改實線
-    // 外側：白色車道線 ↔ 紅色路緣漸變；內側：虛線 ↔ 實線漸變（旁邊沒車道時本車道線是實線）
-    _outerLine(canvas, cam, ln.l0, ln.edgeMixL);
-    _outerLine(canvas, cam, ln.l3, ln.edgeMixR);
-    _innerLine(canvas, cam, ln.l1, ln.edgeMixL);
-    _innerLine(canvas, cam, ln.l2, ln.edgeMixR);
+      // 盲點（相鄰車道本車旁）
+      if (!stale && state.leftBlindspot && !ln.noLeft) _laneTint(canvas, cam, ln.l0, ln.l1, const Color(0x70FF3B30));
+      if (!stale && state.rightBlindspot && !ln.noRight) _laneTint(canvas, cam, ln.l2, ln.l3, const Color(0x70FF3B30));
 
-    // 方向燈：目標車道（相鄰車道中央）箭頭；那一側沒車道就不畫
-    if (!stale && blinkOn) {
-      if (state.leftBlinker && !ln.noLeft) _chevrons(canvas, cam, (d) => (ln.l0(d) + ln.l1(d)) / 2);
-      if (state.rightBlinker && !ln.noRight) _chevrons(canvas, cam, (d) => (ln.l2(d) + ln.l3(d)) / 2);
+      // 車道線：外側實線、內側虛線（捲動）；旁邊沒車道時外側是紅色路緣，本車道那條線改實線
+      // 外側：白色車道線 ↔ 紅色路緣漸變；內側：虛線 ↔ 實線漸變（旁邊沒車道時本車道線是實線）
+      _outerLine(canvas, cam, ln.l0, ln.edgeMixL);
+      _outerLine(canvas, cam, ln.l3, ln.edgeMixR);
+      _innerLine(canvas, cam, ln.l1, ln.edgeMixL);
+      _innerLine(canvas, cam, ln.l2, ln.edgeMixR);
+
+      // 方向燈：目標車道（相鄰車道中央）箭頭；那一側沒車道就不畫
+      if (!stale && blinkOn && laneChangeArrows) {
+        if (state.leftBlinker && !ln.noLeft) _chevrons(canvas, cam, (d) => (ln.l0(d) + ln.l1(d)) / 2);
+        if (state.rightBlinker && !ln.noRight) _chevrons(canvas, cam, (d) => (ln.l2(d) + ln.l3(d)) / 2);
+      }
+    }
+
+    // 路口 / 轉彎（v2.0.13）：停止線以內照常畫車道，以外淡出，改畫路口與沿模型路徑的轉彎車道
+    final jn = updateJunction(state, ln, laneW, stale: stale);
+    if (jn == null) {
+      drawLanes(true);
+    } else {
+      final yStop = (cam.project(jn.dStop, 0, 0)?.dy ?? size.height).clamp(0.0, size.height).toDouble();
+      canvas.save();
+      canvas.clipRect(Rect.fromLTRB(0, yStop, size.width, size.height));
+      drawLanes(false);
+      canvas.restore();
+      if (jn.alpha < 1) {
+        canvas.save();
+        canvas.clipRect(Rect.fromLTRB(0, 0, size.width, yStop));
+        canvas.saveLayer(Offset.zero & size, Paint()..color = Color.fromRGBO(0, 0, 0, 1 - jn.alpha));
+        drawLanes(false);
+        canvas.restore();
+        canvas.restore();
+        canvas.saveLayer(Offset.zero & size, Paint()..color = Color.fromRGBO(0, 0, 0, jn.alpha));
+      }
+      _junction(canvas, cam, jn, ln, laneW, egoColor);
+      if (jn.alpha < 1) canvas.restore();
     }
 
     // 目標（由遠到近），再畫本車，最後畫標籤（前車 L1 優先，其他重疊時往上移一格，仍重疊就不畫）
@@ -694,6 +927,144 @@ class LaneModelPainter extends CustomPainter {
     }
   }
 
+  // ── 路口 / 轉彎（v2.0.13） ──
+
+  static const _roadSurface = Color(0xFF222B39);
+  static const _centerYellow = Color(0xE6FFC83D);
+
+  /// 地面上的長方形（d0–d1 × y0–y1）
+  void _groundQuad(Canvas c, LaneCamera cam, double d0, double d1, double y0, double y1, Color color) {
+    final a = math.max(d0, cam.near);
+    if (d1 <= a) return;
+    final pts = [cam.project(a, y0, 0), cam.project(a, y1, 0), cam.project(d1, y1, 0), cam.project(d1, y0, 0)];
+    if (pts.any((e) => e == null)) return;
+    c.drawPath(Path()..addPolygon(pts.cast<Offset>(), true), Paint()..color = color);
+  }
+
+  /// 橫向的線（固定距離 [d]，y0–y1），寬 [width]
+  void _crossLine(Canvas c, LaneCamera cam, double d, double y0, double y1, double width, Color color) =>
+      _groundQuad(c, cam, d - width / 2, d + width / 2, math.min(y0, y1), math.max(y0, y1), color);
+
+  /// 兩條曲線中間的路面（d0–d1）
+  void _roadBand(Canvas c, LaneCamera cam, double Function(double) yl, double Function(double) yr,
+      double d0, double d1, Color color) {
+    final a = math.max(d0, cam.near);
+    if (d1 <= a) return;
+    final l = <Offset>[], r = <Offset>[];
+    for (var i = 0; i <= 12; i++) {
+      final d = a + (d1 - a) * i / 12;
+      final p = cam.project(d, yl(d), 0), q = cam.project(d, yr(d), 0);
+      if (p == null || q == null) continue;
+      l.add(p);
+      r.add(q);
+    }
+    if (l.length < 2) return;
+    c.drawPath(Path()..addPolygon([...l, ...r.reversed], true), Paint()..color = color);
+  }
+
+  /// 折線上沿路徑長 [at] 的位置與單位切線
+  static ((double, double), (double, double))? _alongPath(List<(double, double)> pl, double at) {
+    var acc = 0.0;
+    for (var i = 1; i < pl.length; i++) {
+      final a = pl[i - 1], b = pl[i];
+      final seg = math.sqrt(math.pow(b.$1 - a.$1, 2) + math.pow(b.$2 - a.$2, 2));
+      if (seg < 1e-6) continue;
+      if (acc + seg >= at) {
+        final k = (at - acc) / seg;
+        return ((a.$1 + (b.$1 - a.$1) * k, a.$2 + (b.$2 - a.$2) * k), ((b.$1 - a.$1) / seg, (b.$2 - a.$2) / seg));
+      }
+      acc += seg;
+    }
+    return null;
+  }
+
+  /// 沿模型路徑的帶狀區域（半寬 [hw]），從前方距離 [from] 起畫
+  void _pathBand(Canvas c, LaneCamera cam, List<(double, double)> pl, double from, double hw, Color color) {
+    final l = <Offset>[], r = <Offset>[];
+    for (var at = 0.0; at <= 45; at += 1.5) {
+      final p = _alongPath(pl, at);
+      if (p == null) break;
+      final ((d, y), (td, ty)) = p;
+      if (d < from && td > .3) continue; // 停止線之前照一般車道畫
+      // 右法線 = 切線順時針轉 90°：(−ty, td)
+      final a = cam.project(d + ty * hw, y - td * hw, 0), b = cam.project(d - ty * hw, y + td * hw, 0);
+      if (a == null || b == null) continue;
+      l.add(a);
+      r.add(b);
+    }
+    if (l.length < 2) return;
+    c.drawPath(Path()..addPolygon([...l, ...r.reversed], true), Paint()..color = color);
+  }
+
+  /// 沿模型路徑的轉彎箭頭（方向依路徑切線）
+  void _pathChevrons(Canvas c, LaneCamera cam, List<(double, double)> pl, double from, double to) {
+    const amber = Color(0xFFFFB547);
+    for (var at = 2.0; at <= 45; at += 5) {
+      final p = _alongPath(pl, at);
+      if (p == null) break;
+      final ((d, y), (td, ty)) = p;
+      if (d < from && td > .3) continue;
+      if (d > to) break;
+      // 箭頭在路徑座標（u 沿切線、v 沿右法線）的頂點 → 地面 (d, y)
+      Offset? q(double u, double v) => cam.project(d + u * td - v * ty, y + u * ty + v * td, 0);
+      final pts = [q(0, -.9), q(1.4, 0), q(0, .9), q(.6, .9), q(2.0, 0), q(.6, -.9)];
+      if (pts.any((e) => e == null)) continue;
+      c.drawPath(Path()..addPolygon(pts.cast<Offset>(), true), Paint()..color = amber.withAlpha(0xD0));
+    }
+  }
+
+  /// 路口（v2.0.13）：橫向道路（十字或 T 字）、斑馬線、停止線、路口後的直行道路，再畫沿模型路徑的轉彎車道與箭頭
+  void _junction(Canvas c, LaneCamera cam, JunctionView j, LaneLines ln, double laneW, Color egoColor) {
+    // 本方向道路的左右緣（外側車道線再往外 0.8 m；沒車道那一側到路緣）
+    double yl(double d) => ln.l0(d) - (ln.noLeft ? 0 : .8);
+    double yr(double d) => ln.l3(d) + (ln.noRight ? 0 : .8);
+    if (j.cross) {
+      final d0 = j.dist - j.width / 2, d1 = j.dist + j.width / 2;
+      final leftOpen = j.right ? j.otherSide : true, rightOpen = j.right ? true : j.otherSide;
+      const far = 80.0;
+      final yL = yl(d0), yR = yr(d0);
+      final ya = leftOpen ? -far : yL, yb = rightOpen ? far : yR;
+      // 停止線到路口之間的本方向路面、橫向道路、路口後的直行道路
+      _roadBand(c, cam, yl, yr, j.dStop, d0, _roadSurface);
+      _groundQuad(c, cam, d0, d1, ya, yb, _roadSurface);
+      _roadBand(c, cam, yl, yr, d1, _far, const Color(0xCC1C2431));
+      // 橫向道路兩側的路緣（本方向道路的開口留空）
+      for (final d in [d0, d1]) {
+        if (leftOpen) _crossLine(c, cam, d, -far, yL, .16, _laneLineColor);
+        if (rightOpen) _crossLine(c, cam, d, yR, far, .16, _laneLineColor);
+      }
+      // 沒有路的那一側（T 字）：路緣直直接過去
+      if (!leftOpen) _strip(c, cam, (_) => yL, d0, d1, .16, _laneLineColor);
+      if (!rightOpen) _strip(c, cam, (_) => yR, d0, d1, .16, _laneLineColor);
+      // 中央雙黃線與車道分隔虛線（路口範圍外才有）
+      for (final (y0, y1, open) in [(-far, yL, leftOpen), (yR, far, rightOpen)]) {
+        if (!open) continue;
+        _crossLine(c, cam, j.dist - .12, y0, y1, .1, _centerYellow);
+        _crossLine(c, cam, j.dist + .12, y0, y1, .1, _centerYellow);
+        for (final dl in [j.dist - j.width / 4, j.dist + j.width / 4]) {
+          for (var y = y0; y < y1; y += 6) {
+            _crossLine(c, cam, dl, y, math.min(y + 3, y1), .12, const Color(0xB3E9EEF5));
+          }
+        }
+      }
+      // 斑馬線（停止線和橫向道路之間）、停止線（橫跨本車道）
+      final z0 = j.dStop + .8, z1 = d0 - .5;
+      if (z1 > z0) {
+        final zl = yl(z0) + .4, zr = yr(z0) - .4;
+        for (var y = zl; y + .45 <= zr; y += .9) {
+          _groundQuad(c, cam, z0, z1, y, y + .45, const Color(0xB3E9EEF5));
+        }
+      }
+      _crossLine(c, cam, j.dStop + .25, ln.l1(j.dStop), ln.l2(j.dStop), .4, _laneLineColor);
+    } else {
+      // 只有轉彎：沿路徑的路面（本車道 ± 一個車道寬）
+      _pathBand(c, cam, j.path, j.dStop, laneW * 1.5, _roadSurface);
+    }
+    // 沿模型路徑的轉彎車道與箭頭
+    _pathBand(c, cam, j.path, j.dStop, laneW / 2, egoColor.withAlpha(0x55));
+    if (!stale && blinkOn) _pathChevrons(c, cam, j.path, j.dStop + 1, j.cross ? j.dist + j.width / 2 + 4 : j.dStop + 25);
+  }
+
   // ── 目標 ──
 
   static Color classColor(RoadClass c) => switch (c) {
@@ -717,7 +1088,7 @@ class LaneModelPainter extends CustomPainter {
         c.drawPath(Path()..addPolygon(pts.cast<Offset>(), true), Paint()..color = mark.withAlpha(0xE0));
       }
     }
-    final top = _model(c, cam, o.cls, o.d, o.y, classColor(o.cls), braking: o.braking);
+    final top = _model(c, cam, o.cls, o.d, o.y, classColor(o.cls), braking: o.braking, heading: o.heading);
     if (top == null) return null;
     // 前車鎖定：狙擊鏡（v2.0.10）；距離標籤移到狙擊鏡上方
     var labelAt = top;
@@ -808,46 +1179,93 @@ class LaneModelPainter extends CustomPainter {
     }
   }
 
-  /// 畫一個車種模型，回傳頂部中心的畫面座標（放標籤）
+  /// 畫一個車種模型，回傳頂部中心的畫面座標（放標籤）。
+  /// [heading]（v2.0.13）：同向＝車尾朝本車（原本的畫法）；對向＝車頭朝本車（近端畫頭燈、車頭 / 車斗前後對調）；
+  /// 橫放＝車身沿橫向（近端是側面，車尾 / 車頭在左右兩端，看得到的那一端畫尾燈 / 頭燈）。
+  /// 車身各部分用「沿車身的位置 u（0 = 車尾）」描述，依方向換成畫面座標的長方體；[d] 一律是最靠近本車那一面的距離
   Offset? _model(Canvas c, LaneCamera cam, RoadClass cls, double d, double y, Color color,
-      {bool braking = false, bool dim = false, bool ego = false}) {
+      {bool braking = false, bool dim = false, bool ego = false, VehicleHeading heading = VehicleHeading.same}) {
     final base = dim ? color.withAlpha(0xB0) : color;
     final shadow = Paint()..color = const Color(0x80000000);
     const dark = Color(0xFF0B0F14);
     const glass = Color(0xFF1B2532);
+    const headLight = Color(0xFFFFF1C2);
     final tail = braking ? const Color(0xFFFF3030) : const Color(0xFF9C1A1A);
+    if (cls == RoadClass.person) heading = VehicleHeading.same; // 行人不分方向
+    final (len, wid) = vehicleSize(cls);
+    final cross = heading == VehicleHeading.crossLeft || heading == VehicleHeading.crossRight;
+    final onc = heading == VehicleHeading.oncoming;
+    final toRight = heading == VehicleHeading.crossRight;
+    final dc = d + wid / 2; // 橫放時車身中心線的距離
+    /// 沿車身 u → 橫放時的橫向位置
+    double crossY(double u) => toRight ? y - len / 2 + u : y + len / 2 - u;
     double topZ;
-    void footprint(double len, double hw) {
-      final p = [cam.project(d - .2, y - hw - .2, 0), cam.project(d - .2, y + hw + .2, 0),
-        cam.project(d + len + .2, y + hw + .2, 0), cam.project(d + len + .2, y - hw - .2, 0)];
+    void footprint(double l, double hw) {
+      final (d0, d1, y0, y1) = cross
+          ? (dc - hw - .2, dc + hw + .2, y - l / 2 - .2, y + l / 2 + .2)
+          : (d - .2, d + l + .2, y - hw - .2, y + hw + .2);
+      final p = [cam.project(d0, y0, 0), cam.project(d0, y1, 0), cam.project(d1, y1, 0), cam.project(d1, y0, 0)];
       if (p.every((e) => e != null)) c.drawPath(Path()..addPolygon(p.cast<Offset>(), true), shadow);
+    }
+    /// 車身的一部分：u0–u1 沿車身、半寬 hw、高 z0–z1。[end] = 前後端面（車尾 / 車頭）的顏色，[side] = 側面
+    void part(double u0, double u1, double hw, double z0, double z1, Color col,
+        {Color? end, Color? side, (double, double)? sideBand, (double, double)? endBand}) {
+      if (!cross) {
+        final a = onc ? d + len - u1 : d + u0, b = onc ? d + len - u0 : d + u1;
+        _box(c, cam, a, b, y, hw, z0, z1, col, rear: end, side: side, sideBand: sideBand, rearBand: endBand);
+      } else {
+        // 橫放：近端面（_box 的 rear）是車的側面、左右兩面（_box 的 side）是車頭 / 車尾
+        _box(c, cam, dc - hw, dc + hw, (crossY(u0) + crossY(u1)) / 2, (u1 - u0) / 2, z0, z1, col,
+            rear: side, side: end, sideBand: endBand, rearBand: sideBand);
+      }
+    }
+    /// 燈：同向畫尾燈（煞車亮）、對向畫頭燈；橫放畫在看得到的那一端
+    void lights(double hw, double z0, double z1, {bool single = false}) {
+      if (!cross) {
+        _tailLights(c, cam, d, y, hw, z0, z1, onc ? headLight : ego ? const Color(0xFFB02020) : tail,
+            braking && !onc, single: single);
+        return;
+      }
+      final rearY = crossY(0), frontY = crossY(len);
+      // 攝影機在 y = 0：往右開的車尾端朝 −y，車尾在右側（rearY > 0）才看得到；往左開相反
+      if (toRight ? rearY > 0 : rearY < 0) _endLights(c, cam, rearY, dc, hw, z0, z1, tail, braking, single: single);
+      if (toRight ? frontY < 0 : frontY > 0) _endLights(c, cam, frontY, dc, hw, z0, z1, headLight, false, single: single);
     }
     switch (cls) {
       case RoadClass.truck:
         footprint(6, 1.1);
-        _box(c, cam, d + 4.3, d + 6.0, y, 1.05, .4, 2.1, base.withAlpha(0xFF), rear: glass);
-        _box(c, cam, d + .3, d + 5.7, y, 1.0, 0, .45, dark);
-        _box(c, cam, d, d + 4.2, y, 1.1, .5, 2.45, base);
-        _tailLights(c, cam, d, y, 1.1, .6, .82, tail, braking);
+        void cab() => part(4.3, 6.0, 1.05, .4, 2.1, base.withAlpha(0xFF), end: glass);
+        void chassis() => part(.3, 5.7, 1.0, 0, .45, dark);
+        void box() => part(0, 4.2, 1.1, .5, 2.45, base);
+        // 畫家演算法：離攝影機遠的先畫（對向時車頭在近端；橫放時離本車橫向遠的那一端先畫）
+        if (onc) {
+          box(); chassis(); cab();
+        } else if (cross) {
+          chassis();
+          if (crossY(5.15).abs() > crossY(2.1).abs()) { cab(); box(); } else { box(); cab(); }
+        } else {
+          cab(); chassis(); box();
+        }
+        lights(1.1, .6, .82);
         topZ = 2.45;
       case RoadClass.bus:
         footprint(8, 1.1);
-        _box(c, cam, d + .4, d + 7.6, y, 1.0, 0, .32, dark);
-        _box(c, cam, d, d + 8, y, 1.1, .3, 2.75, base, sideBand: (1.55, 2.35), rearBand: (1.5, 2.4));
-        _tailLights(c, cam, d, y, 1.1, .55, .85, tail, braking);
+        part(.4, 7.6, 1.0, 0, .32, dark);
+        part(0, 8, 1.1, .3, 2.75, base, sideBand: (1.55, 2.35), endBand: (1.5, 2.4));
+        lights(1.1, .55, .85);
         topZ = 2.75;
       case RoadClass.motorcycle:
         footprint(1.9, .35);
-        _box(c, cam, d, d + 1.9, y, .2, .2, .85, const Color(0xFF2A3340));
-        _box(c, cam, d + .65, d + 1.25, y, .25, .85, 1.5, base);
-        _box(c, cam, d + .8, d + 1.12, y, .15, 1.5, 1.78, base);
-        _tailLights(c, cam, d, y, .12, .6, .74, tail, braking, single: true);
+        part(0, 1.9, .2, .2, .85, const Color(0xFF2A3340));
+        part(.65, 1.25, .25, .85, 1.5, base);
+        part(.8, 1.12, .15, 1.5, 1.78, base);
+        lights(.12, .6, .74, single: true);
         topZ = 1.78;
       case RoadClass.bicycle:
         footprint(1.7, .3);
-        _box(c, cam, d, d + 1.7, y, .06, .3, .9, const Color(0xFF3A4452));
-        _box(c, cam, d + .55, d + 1.05, y, .2, .9, 1.55, base);
-        _box(c, cam, d + .68, d + .92, y, .12, 1.55, 1.8, base);
+        part(0, 1.7, .06, .3, .9, const Color(0xFF3A4452));
+        part(.55, 1.05, .2, .9, 1.55, base);
+        part(.68, .92, .12, 1.55, 1.8, base);
         topZ = 1.8;
       case RoadClass.person:
         footprint(.35, .25);
@@ -858,13 +1276,30 @@ class LaneModelPainter extends CustomPainter {
       case RoadClass.car:
       case RoadClass.unknown:
         footprint(4.4, .9);
-        _box(c, cam, d + .3, d + 4.1, y, .82, 0, .3, dark);
-        _box(c, cam, d, d + 4.4, y, .9, .28, .9, base);
-        _box(c, cam, d + 1.0, d + 3.2, y, .74, .9, 1.42, base, rear: glass, side: glass);
-        _tailLights(c, cam, d, y, .9, .62, .8, ego ? const Color(0xFFB02020) : tail, braking);
+        part(.3, 4.1, .82, 0, .3, dark);
+        part(0, 4.4, .9, .28, .9, base);
+        part(1.0, 3.2, .74, .9, 1.42, base, end: glass, side: glass);
+        lights(.9, .62, .8);
         topZ = 1.42;
     }
+    if (cross) return cam.project(dc, y, topZ + .25);
     return cam.project(d + (cls == RoadClass.person ? .15 : .5), y, topZ + .25);
+  }
+
+  /// 橫放車輛的端面燈（v2.0.13）：在 y = [yFace] 的端面上，沿距離方向 [dc] ± [hw]
+  void _endLights(Canvas c, LaneCamera cam, double yFace, double dc, double hw, double z0, double z1, Color color,
+      bool braking, {bool single = false}) {
+    final spans = single ? [(dc - .08, dc + .08)] : [(dc - hw + .05, dc - hw + .38), (dc + hw - .38, dc + hw - .05)];
+    for (final (a, b) in spans) {
+      final pts = [cam.project(a, yFace, z0), cam.project(b, yFace, z0), cam.project(b, yFace, z1),
+        cam.project(a, yFace, z1)];
+      if (pts.any((e) => e == null)) continue;
+      final path = Path()..addPolygon(pts.cast<Offset>(), true);
+      if (braking) {
+        c.drawPath(path, Paint()..color = const Color(0x99FF2020)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6));
+      }
+      c.drawPath(path, Paint()..color = color);
+    }
   }
 
   /// 本車（v2.0.11）：小客車造型，車頭依前輪轉角 [yaw]（rad，右正）繞後軸轉向。

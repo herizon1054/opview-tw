@@ -75,6 +75,12 @@ class Detection {
 }
 
 /// 追蹤中的相機目標。d = 前方距離（m，同 radarState.dRel：從雷達 / 車頭算）、y = 橫向（m，右正）
+/// 車頭方向（v2.0.13，3D 畫面用）：同向（車尾朝本車）、對向（車頭朝本車）、橫放往左 / 往右開
+enum VehicleHeading { same, oncoming, crossLeft, crossRight }
+
+/// 車頭方向新判斷要持續這麼久才換（防止一兩張誤判就翻來翻去）
+const headingHold = Duration(milliseconds: 800);
+
 class CameraObject {
   final int id;
   /// 顯示的類別：各類別累積分數（每次衰減 0.85）最高者，要多 20% 才換。同一台車偶爾被認成別的車種不會跟著跳
@@ -84,6 +90,22 @@ class CameraObject {
   DateTime lastSeen;
   final Map<RoadClass, double> votes;
   CameraObject(this.id, this.cls, this.d, this.y, this.score, this.lastSeen) : hits = 1, votes = {cls: score};
+  /// 地面寬度（m，v2.0.13）：辨識框寬投影到框底距離，時間平滑；框被畫面左右邊緣截斷時不更新。null = 還沒量到
+  double? widthM;
+  /// 前方距離 / 橫向的變化率（m/s，相對本車，時間平滑）與量到的次數（v2.0.13，判斷對向 / 橫向用）
+  double vd = 0, vy = 0;
+  int velN = 0;
+  /// 車頭方向（v2.0.13）：新判斷持續 [headingHold] 才換
+  VehicleHeading heading = VehicleHeading.same;
+  VehicleHeading? _headingCand;
+  DateTime? _headingCandAt;
+
+  /// 套用一次車頭方向判斷（同一個新方向持續 [headingHold] 才換）
+  void settleHeading(VehicleHeading h, DateTime now) {
+    if (h == heading) { _headingCand = null; return; }
+    if (_headingCand != h) { _headingCand = h; _headingCandAt = now; return; }
+    if (now.difference(_headingCandAt!) >= headingHold) { heading = h; _headingCand = null; }
+  }
   /// 連續看到 2 次以上才顯示（carrot：confirmed）
   bool get confirmed => hits >= 2;
 
@@ -215,13 +237,16 @@ class ObjectTracker {
   final List<CameraObject> tracks = [];
   int _nextId = 1;
 
-  /// [points]：(類別, 分數, 前方距離 d, 橫向 y)
-  void update(List<(RoadClass, double, double, double)> points, DateTime now) {
+  /// [points]：(類別, 分數, 前方距離 d, 橫向 y)；[widths]：和 [points] 同順序的地面寬度（m，null = 框被截斷，v2.0.13）
+  void update(List<(RoadClass, double, double, double)> points, DateTime now, {List<double?>? widths}) {
     tracks.removeWhere((t) => now.difference(t.lastSeen) > ttl);
     final used = <CameraObject>{};
     // 分數高的先配
-    final sorted = [...points]..sort((a, b) => b.$2.compareTo(a.$2));
-    for (final (cls, score, d, y) in sorted) {
+    final order = List<int>.generate(points.length, (i) => i)
+      ..sort((a, b) => points[b].$2.compareTo(points[a].$2));
+    for (final i in order) {
+      final (cls, score, d, y) = points[i];
+      final w = widths != null && i < widths.length ? widths[i] : null;
       CameraObject? best;
       var bestCost = double.infinity;
       for (final t in tracks) {
@@ -235,6 +260,15 @@ class ObjectTracker {
       }
       if (best != null) {
         used.add(best);
+        // 移動速度（相對本車）：和上一次位置比，時間平滑（v2.0.13）
+        final dt = now.difference(best.lastSeen).inMicroseconds / 1e6;
+        if (dt > .05 && dt < 2.5) {
+          final ivd = (d - best.d) / dt, ivy = (y - best.y) / dt;
+          best.vd = best.velN == 0 ? ivd : best.vd * .6 + ivd * .4;
+          best.vy = best.velN == 0 ? ivy : best.vy * .6 + ivy * .4;
+          best.velN++;
+        }
+        if (w != null) best.widthM = best.widthM == null ? w : best.widthM! * .6 + w * .4;
         best.d = best.d * .5 + d * .5;
         best.y = best.y * .5 + y * .5;
         best.score = math.max(score, best.score * .8);
@@ -242,7 +276,7 @@ class ObjectTracker {
         best.hits++;
         best.lastSeen = now;
       } else {
-        final t = CameraObject(_nextId++, cls, d, y, score, now);
+        final t = CameraObject(_nextId++, cls, d, y, score, now)..widthM = w;
         tracks.add(t);
         used.add(t);
       }
@@ -631,7 +665,8 @@ class ObjectDetectionService {
                 (o['x1'] as num).toDouble(), (o['y1'] as num).toDouble()),
       ];
       final now = DateTime.now();
-      tracker.update(projectDetections(dets, st), now);
+      final widths = <double?>[];
+      tracker.update(projectDetections(dets, st, widthsOut: widths), now, widths: widths);
       frames++;
       _sessionFrames++;
       // 效能測試：記錄這一張（暖機不算；模式在這一張途中換段了也不算）
@@ -775,8 +810,10 @@ double vanishingPointX(UIState s) {
   return u.isFinite ? u.clamp(0.0, 1.0).toDouble() : .5;
 }
 
-/// 辨識框 → 地面點（框底中心；carrot groundPoint），轉成 (類別, 分數, d, y)
-List<(RoadClass, double, double, double)> projectDetections(List<Detection> dets, UIState s) {
+/// 辨識框 → 地面點（框底中心；carrot groundPoint），轉成 (類別, 分數, d, y)。
+/// [widthsOut]（v2.0.13）：同順序加入每個目標的地面寬度（m）；框碰到畫面左右邊緣（被截斷）時加入 null
+List<(RoadClass, double, double, double)> projectDetections(List<Detection> dets, UIState s,
+    {List<double?>? widthsOut}) {
   final cam = detectionCamera(s);
   final view = detectionViewFromCalib(s);
   final h = s.calibHeight.isNotEmpty && s.calibHeight.first > 0.5 ? s.calibHeight.first : heightInit;
@@ -792,6 +829,48 @@ List<(RoadClass, double, double, double)> projectDetections(List<Detection> dets
     final cls = correctClassByHeight(d.cls, heightM, truncated: d.y0 < .01);
     // 框底是車尾的地面接觸點；d 換成 radarState.dRel 的基準（雷達在相機前 1.52 m）
     out.add((cls, d.score, x - radarToCamera, y));
+    // 地面寬度：框寬（影像像素）÷ 焦距 × 前方距離（針孔近似，同上面的高度）
+    widthsOut?.add(d.x0 < .01 || d.x1 > .99 ? null : (d.x1 - d.x0) * cam.width / cam.focalLength * x);
   }
   return out;
+}
+
+/// 車身長 / 寬（m；和 3D 畫面的車種模型同尺寸）
+(double, double) vehicleSize(RoadClass c) => switch (c) {
+  RoadClass.truck => (6.0, 2.2),
+  RoadClass.bus => (8.0, 2.2),
+  RoadClass.motorcycle => (1.9, .7),
+  RoadClass.bicycle => (1.7, .6),
+  _ => (4.4, 1.8),
+};
+
+/// 車頭方向估計（v2.0.13，依使用者回報：橫放的車、對向來車也畫成車尾朝本車）。判斷不出來回傳 null（維持原本的方向）。
+///   ① 對向：絕對速度（雷達 vRel 或相機距離變化率 ＋ 本車車速）往本車方向超過 4 m/s
+///   ② 橫向移動：橫向速度 > 3 m/s 且大於前後速度 → 往那一邊開（本車轉彎時視角在轉，[turning] 時不用）
+///   ③ 框寬：比「同向車的車尾寬＋斜看到的側面」寬很多，而且至少有車寬＋半個車身長 → 橫放
+///      （同向車在相鄰車道近處，框會包到側面，所以門檻依橫向位置加寬）；方向看橫向速度，看不出來當作往右開
+///      （右側通行：橫向道路靠近本車那半邊的車往右開）
+/// [d]：前方距離（radarState 基準）、[y]：橫向（右正）、[widthM]：地面寬度、[vAbs]：前後絕對速度、[vy]：橫向速度（相對本車）
+VehicleHeading? estimateHeading({required RoadClass cls, required double d, required double y,
+    double? widthM, double? vAbs, double? vy, bool turning = false}) {
+  if (cls == RoadClass.person) return VehicleHeading.same; // 行人不分方向
+  final (len, wid) = vehicleSize(cls);
+  if (vAbs != null && vAbs < -4) return VehicleHeading.oncoming;
+  if (!turning && vy != null && vy.abs() > 3 && (vAbs == null || vy.abs() > vAbs.abs())) {
+    return vy > 0 ? VehicleHeading.crossRight : VehicleHeading.crossLeft;
+  }
+  if (widthM != null) {
+    final x = math.max(1.0, d + radarToCamera); // 相機前方距離
+    final side = math.max(0.0, y.abs() - wid / 2);
+    final expectSame = wid + len * side / (x + len);
+    final limit = math.max(expectSame + math.max(wid * .6, .5), wid + len * .45);
+    if (widthM > limit) {
+      if (!turning && vy != null && vy.abs() > 1) {
+        return vy > 0 ? VehicleHeading.crossRight : VehicleHeading.crossLeft;
+      }
+      return VehicleHeading.crossRight;
+    }
+  }
+  if (vAbs != null && vAbs > 1) return VehicleHeading.same;
+  return widthM != null ? VehicleHeading.same : null;
 }
