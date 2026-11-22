@@ -6,7 +6,7 @@
 
 **繁體中文** | [English（原版說明）](README_en.md)
 
-目前版本：**v2.0.11**（[更新內容](#更新紀錄)）
+目前版本：**v2.0.12**（[更新內容](#更新紀錄)）
 
 opview 在手機上即時顯示 [openpilot](https://github.com/commaai/openpilot) 的行車畫面，包括道路影像、預測路徑、車道線、前車和警示，並加上儀表介面與台灣用路資訊。
 
@@ -308,7 +308,7 @@ scripts/release.sh 0.3.0      # 指定版本
 - 更新 `pubspec.yaml`、commit，再推送分支與標籤。
 - 在 `main` 以外的分支，標籤自動加上分支名稱，同一個 repo 的兩個分支不會撞標籤。
 - 標籤推送後，Release workflow 會自動建置 APK 並建立 Release。
-- 在 GitHub 網頁版用 Releases 建立標籤時，如果 Actions 沒有出現 Release 的執行，可以到 Actions → Release → Run workflow，輸入標籤（例如 `v2.0.11`）手動執行。
+- 在 GitHub 網頁版用 Releases 建立標籤時，如果 Actions 沒有出現 Release 的執行，可以到 Actions → Release → Run workflow，輸入標籤（例如 `v2.0.12`）手動執行。
 
 **固定簽章（建議設定）：**
 
@@ -391,6 +391,9 @@ scripts/release.sh 0.3.0      # 指定版本
 | sunnypilot `e2e_alerts_helper.py`、`circular_alerts.py` | 前車起步、綠燈起步偵測與停等計時 |
 
 ## 更新紀錄
+
+### v2.0.12（2026-11-22）
+- 版本號更新為 v2.0.12（versionCode 212），功能與 v2.0.11 相同。
 
 ### v2.0.11（2026-11-22）
 - **車型 3D 辨識：加入 NPU 與自動最佳配置**：「辨識硬體」新增 NPU（Android NNAPI，交給晶片廠的 AI 加速器，Android 8.1 以上）。「自動」改成 CPU 2 / 4 執行緒、GPU、NPU 全部試跑，NPU / GPU 先和 CPU 比對結果（驅動算錯就淘汰），再選最佳配置：NPU、GPU 不慢於最快 10% 就優先（把 CPU 留給影像解碼），NPU 還要比 CPU 快 10% 以上才算真的有加速。比速改用第一張真實畫面（暖機 2 次、計時 7 次取中位數），比對看會變成辨識結果的高分框。NPU / GPU 執行中出錯會自動改用下一個硬體（NPU → GPU → CPU）並記住，辨識不中斷。結果記住，App 或系統更新才重測；切到其他選項再切回自動可馬上重測。

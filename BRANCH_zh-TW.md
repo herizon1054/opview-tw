@@ -123,3 +123,6 @@
 - **說明統一**：所有設定說明（ⓘ）改為同一種格式；公制、亮度補上說明；停車設定改成 ⓘ 方式，並修正路況額度說明（每輪最多 3 次）。見 [HELP_LAYOUT_REVIEW_zh-TW.md](HELP_LAYOUT_REVIEW_zh-TW.md)。
 
 完整功能說明見 [README.md](README.md)。
+
+## v2.0.12（2026-11-22）
+- 版本號更新為 v2.0.12（versionCode 212），功能與 v2.0.11 相同。
