@@ -94,6 +94,11 @@ RTCVideoRenderer.srcObject 的 video track
 - 入門車機（UIS7862：Mali-G52 MC2）的 GPU 不保證比 2 顆 A75 快，所以預設用自動比速
 - 不用 LiteRT 2.x 的 `CompiledModel` NPU 路徑：需要 minSdk 31，廠商 runtime 要透過 Google Play AI Pack / Feature Delivery 發佈，側載 APK 與舊車機無法使用
 - NNAPI 在 Android 15 起標示為 deprecated，但仍可使用；若日後失效，自動模式會在比速時淘汰它
+- （v2.0.13）NPU 指定加速器：Redmi Note 17（Snapdragon 6s 4G Gen 2）實測 NPU 96 ms = CPU 96 ms（NNAPI 不指定裝置時運算全留在 CPU）。
+  改成先用 `setAcceleratorName` 探測常見 NNAPI 裝置名稱（qti-dsp / qti-hta / qti-npu / qti-default、MediaTek、Samsung、Google 等；不存在時建立失敗），
+  每個找到的專用加速器各當一個候選（`NPU(qti-dsp)` 等）和「NPU（不指定）」一起比速；SoC 型號與探測結果寫進比速文字（log 看得到）；
+  指定「NPU」時用自動比速選出的加速器（`npuName`）；快取鍵加 `npu2`，舊比速結果作廢
+- 不加 Qualcomm QNN delegate：它走 HTP（Hexagon Tensor Processor），Google 文件列的是 8 Gen 1 以上旗艦；入門晶片沒有 HTP，runtime 函式庫又大
 
 （夜間路口 rlog 截圖）
 
@@ -104,6 +109,36 @@ RTCVideoRenderer.srcObject 的 video track
 | 加黑邊（letterbox） | 0.57–0.64 | 位置相同，但多一個長椅誤判 |
 
 框位置與 MediaPipe 一致，分數因縮放方式略有差異；採用拉伸（無誤判）。夜間車輛分數只有 0.34–0.48 → v2.0.9 門檻用 0.35；v2.0.10 實車夜間仍常常 0 個框 → 依使用者需求改成依日夜動態：白天（太陽仰角 ≥ 6°）0.3（v2.0.10 為 0.5，v2.0.11 改 0.3）、晚上（≤ −6°）0.2，清晨黃昏依仰角線性過渡（誤判靠連續 2 次確認與高度修正過濾；原生端只取分數最高的 100 個候選框再合併）。
+
+### 3.1.2 辨識模型（顯示設定「辨識模型」；v2.0.13）
+
+| 選項 | 檔案 | 輸入 | anchors | 大小 | 官方 COCO AP | 官方延遲（Pixel 4、CPU 4 執行緒） |
+|---|---|---|---|---|---|---|
+| Lite0（預設） | `efficientdet_lite0.tflite`（原本的 MediaPipe int8，不變） | 320×320 | `anchors.f32`（19206） | 4.6 MB | 25.69% | 37 ms |
+| Lite1 | `efficientdet_lite1.tflite` | 384×384 | `anchors_lite1.f32`（27621） | 6.1 MB | 30.55% | 49 ms |
+
+- 來源：MediaPipe 只提供 Lite0 / Lite2，沒有 Lite1 → Lite1 用 Google Coral `google-coral/test_data`（Apache-2.0）的
+  `efficientdet_lite1_384_ptq.tflite`（int8 PTQ，COCO 90 類，輸入 uint8、scale 0.0078125 / zp 127，與 MediaPipe Lite0 相同）
+- 原檔最後一個運算是 `TFLite_Detection_PostProcess`（只輸出 25 個框、每框只留最高分類別，無法做行人打折、跨類別合併）→
+  用 `scripts/strip_detector_postprocess.py` 移除，輸出改成與 MediaPipe Lite0 相同的原始框 [1,N,4] 與分數 [1,N,90]（後處理的輸入：Sigmoid 後的機率、反量化後的框）
+- anchors 直接取自後處理的 anchors 常數（yc,xc,h,w float32）；Coral Lite0 取出來和原本的 `anchors.f32` 逐位元組相同 → 格式確認一致
+- 後處理參數 `x/y/h/w_scale` 皆為 1.0，與 ObjectDetector 的解碼公式一致
+- 驗證（離線，`assets/perf_test/frames` 12 張）：Lite0 / Lite1 分數 ≥ 0.1 的框各 43 / 39 個（當時一併驗證的 Lite2 為 34 個），App 解碼結果與原後處理 100% 一致（同類別、分數差 < 0.01、IoU > 0.95）
+- Coral Lite0 與 MediaPipe Lite0 分數平均差約 0.0002（同一模型的不同量化匯出）；預設仍用原本的 MediaPipe Lite0，行為不變
+- 原生端：輸入邊長由輸入張量讀取（320 / 384）；換模型 → 下一張重新載入；比速快取 `auto`、失敗紀錄 `failed`、指定 NPU 的加速器 `npuName` 的鍵加上模型（不同模型分開記）
+- Flutter：`viewer_detector_model`（lite0 / lite1，預設 lite0；舊的 lite2 設定值退回 lite0）→ `detect` 的 `model` 參數；log「車型 3D 辨識硬體」與效能測試報告會寫出模型
+- 實測（2026-11-22，Redmi Note 17 / QTI SM6225，CPU，離線效能測試）：
+
+  | 模型 | 每次推論 | 最高（2 次） | 高（2 次） | 中（1 次） | 平均框數（最高 / 中） |
+  |---|---|---|---|---|---|
+  | Lite0 | 97–99 ms | 214 ms、1.9 次/秒 ✓ | 214 ms、1.5 次/秒 ✓ | 110 ms、2.7 次/秒 ✓ | 0.8 / 0.8–0.9 |
+  | Lite1 | 213–214 ms | 451 ms ✗（> 315） | 451 ms、0.7 次/秒 ✓ | 228 ms、1.5 次/秒 ✓ | 1.8 / 1.1 |
+
+  Lite1 實際慢約 2.1 倍（官方 Pixel 4 數字只有 1.3 倍）；x86 上 MediaPipe Lite0 與 Coral Lite0 同速（6.6 / 6.7 ms），Lite1 13.3、Lite2 18.8 ms → 慢是模型本身，不是 Coral 匯出的問題；Lite2 在這支手機推估約 280 ms／次 → 同日取消 Lite2（APK 少 8.2 MB）。
+  框數是合成畫面的結果，只能看出 Lite1 在同門檻下框比較多，不代表實車辨識率
+- 同次測試：NNAPI 加速器全部找不到（NPU 209 ≈ CPU 208 ms）；CPU×4 與 CPU 2 執行緒同為 208 ms → v2.0.13 改成 CPU×4 要快 10% 以上才選；
+  指定「NPU」但沒有加速器 → 改用 CPU 並在狀態說明（原本仍顯示「NPU」但實際在 CPU 上跑）
+- APK 增加約 13.7 MB（兩個模型＋anchors）
 
 ### 3.3 地面投影
 
@@ -219,6 +254,8 @@ point     = ray_calib · (height / ray_calib.z)     // z 向下；height = liveC
 | `android/app/build.gradle` | litert 1.4.2、`noCompress "tflite","f32"`、proguard |
 | `android/app/proguard-rules.pro` | 新增：保留 `org.tensorflow.lite.**` |
 | `android/app/src/main/assets/detector/` | 新增：模型、anchors.f32、labels.txt、LICENSE |
+| `android/app/src/main/assets/detector/efficientdet_lite1.tflite`、`anchors_lite1.f32`、`LICENSE-efficientdet_lite1.txt` | 新增（v2.0.13）：可選辨識模型（見 3.1.2） |
+| `scripts/strip_detector_postprocess.py` | 新增（v2.0.13）：移除 Coral 模型的後處理、取出 anchors（重現 Lite1 檔案用；Lite2 也能用同一支腳本轉） |
 | `lib/services/object_detection.dart` | 新增：擷取、投影、追蹤、服務；效能測試排程與量測（v2.0.11） |
 | `lib/services/detector_perf.dart` | 新增（v2.0.11）：效能測試的計畫、統計、判定、建議、報告 |
 | `test/detector_perf_test.dart` | 新增（v2.0.11）：ABBA 計畫、判定門檻（70%）、建議、報告 |
@@ -228,7 +265,7 @@ point     = ray_calib · (height / ray_calib.z)     // z 向下；height = liveC
 | `lib/selfdrive/ui/onroad/lane_model_view.dart` | 新增：融合、三線道模型 |
 | `lib/selfdrive/ui/onroad/cluster_hud.dart` | ClusterHudView 新增 laneModel / cameraObjects（三種樣式都套用） |
 | `lib/selfdrive/ui/onroad/augmented_road_view.dart` | 一般畫面改 3D、啟停辨識（車型 3D 辨識開啟且有畫面時） |
-| `lib/services/viewer_settings.dart` | `viewer_object_detection`（車型 3D 辨識，預設關）、`viewer_detector_accel` |
+| `lib/services/viewer_settings.dart` | `viewer_object_detection`（車型 3D 辨識，預設關）、`viewer_detector_accel`、`viewer_detector_model`（v2.0.13） |
 | `lib/selfdrive/ui/settings/viewer_settings_dialog.dart` | 「畫面」分組：車型 3D 辨識、辨識硬體、辨識性能與說明（v2.0.9 原為「性能模式」分組） |
 | `test/lane_model_test.dart` | 新增：投影反算、追蹤、融合、攝影機、畫面 |
 | `openpilot-test/openpilot/system/webrtc/webrtcd.py` | comma 端：OpviewTracksReader（radarTracks） |

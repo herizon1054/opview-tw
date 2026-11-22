@@ -122,12 +122,15 @@ String? recommendMode(List<PerfModeStats> modes) {
 class PerfReport {
   final DateTime at;
   final String device, backend, accel;
+  /// 辨識模型（lite0 / lite1，v2.0.13）
+  final String model;
   final int seconds;
   final int thermalStart, thermalMax;
   final double? batteryStart, batteryEnd;
   final List<PerfModeStats> modes;
   final String? recommended;
   const PerfReport({required this.at, required this.device, required this.backend, required this.accel,
+    this.model = 'lite0',
     required this.seconds, required this.thermalStart, required this.thermalMax, required this.batteryStart,
     required this.batteryEnd, required this.modes, required this.recommended});
 
@@ -149,6 +152,7 @@ class PerfReport {
     final b = StringBuffer()
       ..writeln('車型 3D 辨識效能測試　${at.year}/${two(at.month)}/${two(at.day)} ${two(at.hour)}:${two(at.minute)}')
       ..writeln('裝置：$device')
+      ..writeln('辨識模型：${detectorModelLabel(model)}')
       ..writeln('辨識硬體：$backend（設定：${_accelLabel(accel)}）')
       ..writeln('測試：離線（內建實車畫面資料＋合成影像，不連 comma）、'
           'ABBA 輪測 ${perfPlan.length} 段 × ${perfSegment.inSeconds} 秒（每段前 ${perfWarmup.inSeconds} 秒不算），共 $seconds 秒')
@@ -182,9 +186,15 @@ class PerfReport {
 
 String _accelLabel(String a) => switch (a) { 'npu' => 'NPU', 'gpu' => 'GPU', 'cpu' => 'CPU', _ => '自動' };
 
+/// 辨識模型名稱（v2.0.13；設定、log、效能測試報告共用）
+String detectorModelLabel(String m) => switch (m) {
+  'lite1' => 'EfficientDet-Lite1',
+  _ => 'EfficientDet-Lite0',
+};
+
 /// 由所有樣本組出報告：同一模式兩段合併；更新間隔只取同一段內相鄰兩張（跨段的不算）
 PerfReport buildPerfReport({required DateTime at, required String device, required String backend,
-    required String accel, required int seconds, required List<PerfSample> samples,
+    required String accel, String model = 'lite0', required int seconds, required List<PerfSample> samples,
     required Map<int, List<PerfSample>> bySegment, required Map<String, int> errors,
     required Map<String, double> uiFrameMs, required int thermalStart, required int thermalMax,
     double? batteryStart, double? batteryEnd}) {
@@ -201,7 +211,7 @@ PerfReport buildPerfReport({required DateTime at, required String device, requir
     modes.add(summarizeMode(m, samples.where((s) => s.mode == m).toList(), intervals,
         errors: errors[m] ?? 0, uiFrameMs: uiFrameMs[m]));
   }
-  return PerfReport(at: at, device: device, backend: backend, accel: accel, seconds: seconds,
+  return PerfReport(at: at, device: device, backend: backend, accel: accel, model: model, seconds: seconds,
     thermalStart: thermalStart, thermalMax: math.max(thermalStart, thermalMax), batteryStart: batteryStart,
     batteryEnd: batteryEnd, modes: modes, recommended: recommendMode(modes));
 }

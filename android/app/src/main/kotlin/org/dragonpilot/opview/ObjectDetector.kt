@@ -31,6 +31,25 @@ package org.dragonpilot.opview
 //   GPU / NNAPI delegate 必須在建立它的執行緒上使用 → 全部在單一背景執行緒 worker 上
 //   不用 LiteRT 2.x 的 CompiledModel NPU：要 minSdk 31、廠商 runtime 要透過 Google Play AI Pack 發佈，側載 APK 與舊車機不能用
 //   NNAPI 在 Android 15 起標示為 deprecated，但仍可使用；之後若失效，自動模式會比速淘汰它
+//   ・（2026-11-22，v2.0.13）NPU 指定加速器：實測 Redmi Note 17（Snapdragon 6s 4G Gen 2）NPU 96 ms = CPU 96 ms，
+//       NNAPI 不指定裝置時由驅動自己分配，運算全留在 CPU（等於沒加速）。改成先探測 NNAPI 裝置名稱
+//       （setAcceleratorName：Qualcomm qti-dsp / qti-hta / qti-npu、MediaTek、Samsung、Google 等常見名稱；不存在時建立會失敗），
+//       每個專用加速器各當一個候選（名稱 NPU(qti-dsp) 等）和「NPU（不指定）」一起比速，選最快且結果一致的。
+//       探測結果、SoC 型號（Build.SOC_MODEL，Android 12+）寫進比速說明 → log「車型 3D 辨識硬體」那行看得到。
+//       指定「NPU」時用自動比速選過的那個加速器（存在 opview_detector 的 npuName），沒有就用不指定。
+//       不加 Qualcomm QNN delegate：它走 HTP（Hexagon Tensor Processor），Snapdragon 6s 4G Gen 2 這類入門晶片沒有 HTP，
+//       而且 runtime 函式庫很大
+//   ・（2026-11-22，v2.0.13）辨識模型可選：EfficientDet-Lite0（預設，原本的 MediaPipe 模型）/ Lite1
+//       Lite1 來源：google-coral/test_data 的 efficientdet_lite1_384_ptq.tflite
+//       （Lite2 曾一併加入，同日依使用者決定取消：這支手機推估每次約 280 ms，太慢；舊設定值 lite2 會退回 lite0）
+//       （Apache-2.0，int8 PTQ，COCO 90 類，與 Lite0 同一套 AutoML EfficientDet 匯出）。原檔帶 TFLite_Detection_PostProcess
+//       （只輸出 25 個框、每框只留最高分類別）→ 移除該運算，輸出改成和 MediaPipe Lite0 相同的原始框 [1,N,4] 與分數 [1,N,90]
+//       （已是 Sigmoid 後的機率），anchors 直接取自原後處理的 anchors 常數（Lite0 取出來和原本 anchors.f32 完全相同），
+//       解碼參數 x/y/h/w_scale 都是 1（與這裡的解碼公式一致）。12 張內建實車畫面驗證：解碼結果與原後處理 100% 一致
+//       輸入大小依模型（320 / 384），由輸入張量讀取；比速快取、失敗紀錄依模型分開記
+//   ・（v2.0.13 實測 Redmi Note 17：SoC QTI SM6225，NNAPI 加速器全部找不到；Lite0 96–99 ms、Lite1 208–214 ms／次，
+//       Lite1 約慢 2.1 倍，不是官方 Pixel 4 的 1.3 倍；CPU×4 與 CPU 2 執行緒一樣快）
+//       → CPU 4 執行緒要快 10% 以上才選；指定「NPU」但手機沒有加速器時改用 CPU 並說明，不再顯示成 NPU
 //
 // Flutter 端（lib/services/object_detection.dart）用 MediaStreamTrack.captureFrame() 取得 JPEG，
 // 透過 MethodChannel org.dragonpilot.opview/detector 的 detect 傳進來；推論在背景執行緒，不卡畫面。
@@ -71,9 +90,11 @@ class ObjectDetector private constructor(private val context: Context) {
     companion object {
         const val CHANNEL = "org.dragonpilot.opview/detector"
         private const val TAG = "opview-detector"
-        private const val MODEL = "detector/efficientdet_lite0.tflite"
-        private const val ANCHORS = "detector/anchors.f32"
-        private const val SIZE = 320
+        /// 辨識模型（v2.0.13）：設定值 → 模型檔、anchors 檔。lite0 = 原本的 MediaPipe 模型（預設）
+        private val MODELS = mapOf(
+            "lite0" to ("detector/efficientdet_lite0.tflite" to "detector/anchors.f32"),
+            "lite1" to ("detector/efficientdet_lite1.tflite" to "detector/anchors_lite1.f32"))
+        private const val DEFAULT_MODEL = "lite0"
         private const val NUM_CLASSES = 90
         private const val IOU = 0.5f
         private const val MAX_RESULTS = 24
@@ -84,6 +105,14 @@ class ObjectDetector private constructor(private val context: Context) {
         /// 行人分數權重（v2.0.11 依使用者需求：機車太容易被認成行人 → 行人分數打五折再和其他類別比、再過門檻）。
         /// 同一框機車 0.35、行人 0.5 → 行人算 0.25，改判機車；真正的行人原始分數要到門檻的 2 倍才顯示
         private const val PERSON_WEIGHT = 0.5f
+        /// NNAPI 專用加速器的常見裝置名稱（v2.0.13）。Java 沒有列舉 NNAPI 裝置的 API → 逐一指定，建立失敗就是沒有。
+        /// 不含 GPU 類（qti-gpu、mali 等：GPU 已有 GpuDelegate）和 nnapi-reference（CPU 參考實作，很慢）
+        private val NPU_NAMES = listOf(
+            "qti-dsp", "qti-hta", "qti-npu", "qti-default",          // Qualcomm Hexagon
+            "mtk-neuron", "mtk-mdla", "mtk-apu", "neuron-ann",       // MediaTek APU
+            "eden-drv", "samsung-npu",                               // Samsung Exynos
+            "google-edgetpu", "paintbox",                            // Google Tensor / Pixel
+            "unisoc-npu", "armnn")                                   // Unisoc、Arm NN
 
         private var instance: ObjectDetector? = null
 
@@ -95,13 +124,14 @@ class ObjectDetector private constructor(private val context: Context) {
                         val bytes = call.argument<ByteArray>("jpeg")
                         val minScore = (call.argument<Double>("minScore") ?: 0.35).toFloat()
                         val accel = call.argument<String>("accel") ?: "auto"
+                        val model = call.argument<String>("model")?.takeIf { it in MODELS } ?: DEFAULT_MODEL
                         // 辨識性能：ultra 最高 / high 高 = 左右兩塊；mid 中 / low 低 = 正中央一塊（中心對準消失點 centerX）
                         val high = call.argument<String>("mode").let { it == "high" || it == "ultra" }
                         val centerX = (call.argument<Double>("centerX") ?: 0.5).toFloat()
                         // 相機感光元件寬 / 高（1928 / 1208）：串流常是 1280×720，切塊要在「感光元件座標」是正方形
                         val sensorAspect = (call.argument<Double>("sensorAspect") ?: 0.0).toFloat()
                         if (bytes == null) { result.error("args", "jpeg missing", null); return@setMethodCallHandler }
-                        detector.detectAsync(bytes, minScore, accel, high, centerX, sensorAspect) { map, err ->
+                        detector.detectAsync(bytes, minScore, accel, model, high, centerX, sensorAspect) { map, err ->
                             when {
                                 err == null -> result.success(map)
                                 // 模型無法載入 / 建立（記憶體不足、不支援的指令集等）→ Flutter 端切回道路畫面
@@ -143,6 +173,10 @@ class ObjectDetector private constructor(private val context: Context) {
     private var npuDelegate: NnApiDelegate? = null
     /// 目前載入時要求的硬體（auto / npu / gpu / cpu）；設定改了就重新載入
     private var loadedAccel: String? = null
+    /// 目前載入的辨識模型（lite0 / lite1）；設定改了就重新載入
+    private var loadedModel: String? = null
+    /// 模型輸入邊長（320 / 384，由輸入張量讀取）
+    private var inSize = 320
     /// 實際使用：NPU / GPU / CPU / CPU×4；gpuNote = 加速器沒用上的原因（不支援、建立失敗、比較慢、結果不一致）
     private var backend = "CPU"
     private var gpuNote: String? = null
@@ -154,7 +188,7 @@ class ObjectDetector private constructor(private val context: Context) {
     private var scoreIndex = 1
     private var boxOut: ByteBuffer? = null
     private var scoreOut: ByteBuffer? = null
-    private var pixels = IntArray(SIZE * SIZE)
+    private var pixels = IntArray(inSize * inSize)
     private var loadError: String? = null
     /// 模型檔（mmap）：自動比速、執行中降級時要用它建立其他配置
     private var modelBuf: MappedByteBuffer? = null
@@ -170,40 +204,46 @@ class ObjectDetector private constructor(private val context: Context) {
     private val prefs by lazy { context.getSharedPreferences("opview_detector", Context.MODE_PRIVATE) }
 
     /// 自動比速結果的快取鍵：App 版本 + 系統版本（任一改變就重測）
-    private val cacheKey: String by lazy {
+    private val baseKey: String by lazy {
         val ver = try {
             val pi = context.packageManager.getPackageInfo(context.packageName, 0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
         } catch (_: Throwable) { 0L }
-        "$ver|${Build.FINGERPRINT}"
+        "$ver|${Build.FINGERPRINT}|npu3" // npu3：v2.0.13 改了 NPU 候選（指定加速器）與 CPU×4 選法，舊的比速結果作廢
     }
+    /// 比速 / 失敗紀錄的快取鍵：App 版本 + 系統版本 + 辨識模型（v2.0.13：不同模型速度不同，分開記）
+    private val cacheKey: String get() = "$baseKey|${loadedModel ?: DEFAULT_MODEL}"
 
-    private fun ensureLoaded(accel: String): Boolean {
-        if (interpreter != null && loadedAccel == accel) return true
+    private fun ensureLoaded(accel: String, modelName: String): Boolean {
+        if (interpreter != null && loadedAccel == accel && loadedModel == modelName) return true
         // 從其他選項切回「自動」：清掉比速快取，重新測一次
         if (accel == "auto" && loadedAccel != null && loadedAccel != "auto") prefs.edit().remove("auto").remove("failed").apply()
         if (interpreter != null) closeInterpreter() // 設定改了：重新載入
-        if (loadError != null && loadedAccel == accel) return false
+        if (loadError != null && loadedAccel == accel && loadedModel == modelName) return false
         loadedAccel = accel
+        loadedModel = modelName
         loadError = null
         try {
-            val model = mapAsset(MODEL)
+            val (modelFile, anchorFile) = MODELS[modelName] ?: MODELS.getValue(DEFAULT_MODEL)
+            val model = mapAsset(modelFile)
             modelBuf = model
             pendingCpu = null
             // 先用 CPU 建一個，確定輸入輸出格式（加速器失敗時也用它，也是比對結果的基準）
             val cpu = Candidate("CPU", Interpreter(model, Interpreter.Options().apply { setNumThreads(2) }))
             val inT = cpu.itp.getInputTensor(0)
             floatInput = inT.dataType() == DataType.FLOAT32
+            inSize = inT.shape()[1] // [1, inSize, inSize, 3]
+            if (pixels.size != inSize * inSize) pixels = IntArray(inSize * inSize)
             // 兩個輸出：最後一維 4 = 框、90 = 分數（不依賴輸出順序）
             for (i in 0 until cpu.itp.outputTensorCount) {
                 val shape = cpu.itp.getOutputTensor(i).shape()
                 if (shape.last() == 4) boxIndex = i else if (shape.last() == NUM_CLASSES) scoreIndex = i
             }
             val n = cpu.itp.getOutputTensor(boxIndex).shape()[1]
-            val a = readAnchors()
+            val a = readAnchors(anchorFile)
             if (a.size != n * 4) throw IllegalStateException("anchors ${a.size / 4} != model $n")
             anchors = a
-            input = ByteBuffer.allocateDirect(SIZE * SIZE * 3 * (if (floatInput) 4 else 1)).order(ByteOrder.nativeOrder())
+            input = ByteBuffer.allocateDirect(inSize * inSize * 3 * (if (floatInput) 4 else 1)).order(ByteOrder.nativeOrder())
             boxOut = ByteBuffer.allocateDirect(n * 4 * 4).order(ByteOrder.nativeOrder())
             scoreOut = ByteBuffer.allocateDirect(n * NUM_CLASSES * 4).order(ByteOrder.nativeOrder())
 
@@ -212,12 +252,12 @@ class ObjectDetector private constructor(private val context: Context) {
             val chosen = when (accel) {
                 "cpu" -> cpu
                 "gpu" -> createGpu(model)?.also { cpu.close() } ?: cpu
-                "npu" -> createNpu(model)?.also { cpu.close() } ?: cpu
+                "npu" -> explicitNpu(model)?.also { cpu.close() } ?: cpu
                 else -> cachedAuto(model, cpu) ?: cpu.also { pendingCpu = it } // 沒快取：第一張畫面再比速
             }
             interpreter = chosen.itp; gpuDelegate = chosen.gpu; npuDelegate = chosen.npu
             backend = chosen.name
-            Log.i(TAG, "model loaded: anchors=$n floatInput=$floatInput accel=$accel backend=$backend " +
+            Log.i(TAG, "model loaded: $modelName ${inSize}px anchors=$n floatInput=$floatInput accel=$accel backend=$backend " +
                 (if (pendingCpu != null) "(auto: benchmark on first frame) " else "") +
                 "${benchMs ?: ""} ${gpuNote ?: ""}")
             return true
@@ -247,8 +287,7 @@ class ObjectDetector private constructor(private val context: Context) {
             "CPU" -> cpu
             "CPU×4" -> createCpu(model, 4)
             "GPU" -> createGpu(model)
-            "NPU" -> createNpu(model)
-            else -> null
+            else -> npuAccel(name)?.let { createNpu(model, it.ifEmpty { null }) }
         }
         if (c == null) { Log.w(TAG, "cached backend $name failed to create, re-benchmarking"); return null }
         if (c !== cpu) cpu.close()
@@ -278,9 +317,17 @@ class ObjectDetector private constructor(private val context: Context) {
         if (g == null) { if ("GPU" !in failed) gpuNote?.let { notes.add(it) } }
         else if (agrees(g, ref)) cands.add(g) else { notes.add("GPU 結果與 CPU 不一致"); g.close() }
         gpuNote = null
-        val p = if ("NPU" in failed) null.also { notes.add("NPU 先前執行失敗") } else createNpu(model)
-        if (p == null) { if ("NPU" !in failed) gpuNote?.let { notes.add(it) } }
-        else if (agrees(p, ref)) cands.add(p) else { notes.add("NPU 結果與 CPU 不一致"); p.close() }
+        // NPU（v2.0.13）：「不指定」＋探測到的每個專用加速器各一個候選
+        val probe = probeNpuNames(model)
+        val probeText = socText() + "NNAPI 加速器：" +
+            (if (probe.isEmpty()) "找不到（NPU 只能退回 CPU）" else probe.joinToString("、"))
+        for (accName in listOf<String?>(null) + probe) {
+            val label = npuLabel(accName)
+            if (label in failed) { notes.add("$label 先前執行失敗"); continue }
+            val p = createNpu(model, accName)
+            if (p == null) { gpuNote?.let { notes.add(it) }; gpuNote = null; continue }
+            if (agrees(p, ref)) cands.add(p) else { notes.add("$label 結果與 CPU 不一致"); p.close() }
+        }
         gpuNote = null
 
         for (c in cands) c.ms = try { bench(c) } catch (t: Throwable) {
@@ -291,22 +338,31 @@ class ObjectDetector private constructor(private val context: Context) {
         val fastest = cands.minOf { it.ms }
         val bestCpu = cands.filter { it.npu == null && it.gpu == null }.minOf { it.ms }
         // 依序 NPU → GPU：不慢於最快 10% 就用（NPU 還要比 CPU 快 10% 以上，證明真的有加速）；都不符合就用最快的
-        val npu = cands.firstOrNull { it.npu != null }
+        val npu = cands.filter { it.npu != null }.minByOrNull { it.ms } // 多個 NPU 候選：取最快的
         val gpu = cands.firstOrNull { it.gpu != null }
         val chosen = when {
             npu != null && npu.ms <= fastest * 1.1 && npu.ms < bestCpu * 0.9 -> npu
             gpu != null && gpu.ms <= fastest * 1.1 -> gpu
-            else -> cands.filter { it.npu == null && it.gpu == null }.minByOrNull { it.ms }!!
+            // CPU：4 執行緒要比 2 執行緒快 10% 以上才用（v2.0.13：Redmi Note 17 實測 208 / 208 ms 一樣快，
+            // 多開 2 執行緒只會搶 webrtc 影像解碼的 CPU）
+            else -> {
+                val c2 = cands.first { it.name == "CPU" }
+                val c4 = cands.firstOrNull { it.name == "CPU×4" }
+                if (c4 != null && c4.ms < c2.ms * 0.9) c4 else c2
+            }
         }
         if (npu != null && chosen !== npu) notes.add(if (npu.ms >= bestCpu * 0.9) "NPU 沒有比 CPU 快" else "NPU 比 GPU 慢")
         if (gpu != null && chosen !== gpu && chosen !== npu) notes.add("GPU 比 CPU 慢")
         for (c in cands) if (c !== chosen) c.close()
 
         val text = "比速（中位數）：" + cands.filter { it.ms < Double.MAX_VALUE }
-            .joinToString("／") { "${it.name} %.0f".format(it.ms) } + " 毫秒"
+            .joinToString("／") { "${it.name} %.0f".format(it.ms) } + " 毫秒｜" + probeText
         benchMs = text
         gpuNote = notes.distinct().joinToString("，").ifEmpty { null }
-        prefs.edit().putString("auto", "$cacheKey\t${chosen.name}\t$text").apply()
+        prefs.edit().putString("auto", "$cacheKey\t${chosen.name}\t$text")
+            // 指定「NPU」時用的加速器：最快的 NPU 候選（"" = 不指定）
+            .apply { if (npu != null) putString("npuName", "$cacheKey\t${npuAccel(npu.name) ?: ""}") }
+            .apply()
         return chosen
     }
 
@@ -339,31 +395,88 @@ class ObjectDetector private constructor(private val context: Context) {
         }
     }
 
-    /// NNAPI delegate 版（NPU / DSP）；Android 8.1 以前、建立失敗或 NNAPI 回報錯誤回傳 null（原因記在 gpuNote）
-    private fun createNpu(model: MappedByteBuffer): Candidate? {
+    /// NNAPI delegate 版（NPU / DSP）；Android 8.1 以前、建立失敗或 NNAPI 回報錯誤回傳 null（原因記在 gpuNote）。
+    /// [accelName] = 指定 NNAPI 裝置（v2.0.13，例如 qti-dsp）；null = 不指定，由驅動分配
+    private fun createNpu(model: MappedByteBuffer, accelName: String? = null): Candidate? {
+        val label = npuLabel(accelName)
         if (Build.VERSION.SDK_INT < 27) { gpuNote = "NPU 需要 Android 8.1 以上"; return null }
         var delegate: NnApiDelegate? = null
         return try {
-            val opts = NnApiDelegate.Options()
-                .setAllowFp16(true)
-                .setUseNnapiCpu(false) // NNAPI 的 CPU 參考實作很慢；不支援的運算留給 LiteRT CPU
-                .setExecutionPreference(NnApiDelegate.Options.EXECUTION_PREFERENCE_SUSTAINED_SPEED)
-            val d = NnApiDelegate(opts)
+            val d = NnApiDelegate(npuOptions(accelName))
             delegate = d
             val itp = Interpreter(model, Interpreter.Options().apply { addDelegate(d); setNumThreads(2) })
             if (d.hasErrors()) {
                 val errno = d.nnapiErrno
                 itp.close(); d.close()
-                gpuNote = "NPU 驅動錯誤（errno $errno）"
+                gpuNote = "$label 驅動錯誤（errno $errno）"
                 null
-            } else Candidate("NPU", itp, npu = d)
+            } else Candidate(label, itp, npu = d)
         } catch (t: Throwable) {
-            Log.w(TAG, "NNAPI delegate failed, falling back to CPU", t)
+            Log.w(TAG, "NNAPI delegate $label failed", t)
             delegate?.close()
-            gpuNote = "NPU 建立失敗"
+            gpuNote = "$label 建立失敗"
             null
         }
     }
+
+    private fun npuOptions(accelName: String?): NnApiDelegate.Options = NnApiDelegate.Options()
+        .setAllowFp16(true)
+        .setUseNnapiCpu(false) // NNAPI 的 CPU 參考實作很慢；不支援的運算留給 LiteRT CPU
+        .setExecutionPreference(NnApiDelegate.Options.EXECUTION_PREFERENCE_SUSTAINED_SPEED)
+        .apply { if (accelName != null) setAcceleratorName(accelName) }
+
+    /// 候選名稱：NPU（不指定）、NPU(qti-dsp) …；也是失敗紀錄、比速快取用的名稱
+    private fun npuLabel(accelName: String?) = if (accelName == null) "NPU" else "NPU($accelName)"
+
+    /// 候選名稱 → 指定的加速器："NPU" → ""（不指定）、"NPU(qti-dsp)" → "qti-dsp"、不是 NPU → null
+    private fun npuAccel(label: String): String? = when {
+        label == "NPU" -> ""
+        label.startsWith("NPU(") && label.endsWith(")") -> label.substring(4, label.length - 1)
+        else -> null
+    }
+
+    /// 設定指定「NPU」（v2.0.13）：用自動比速選過的加速器；沒比速過就先探測，手機沒有任何 NNAPI 加速器 → 回傳 null
+    /// 改用 CPU（不再顯示成「NPU」但其實在 CPU 上跑），原因寫在 gpuNote
+    private fun explicitNpu(model: MappedByteBuffer): Candidate? {
+        val name = preferredNpuName()
+        if (name == null && probeNpuNames(model).isEmpty()) {
+            gpuNote = socText() + "沒有 NNAPI 加速器，NPU 改用 CPU"
+            return null
+        }
+        return createNpu(model, name)
+    }
+
+    /// 指定「NPU」時用的加速器：自動比速選過的（同 App / 系統版本）；沒有 = 不指定
+    private fun preferredNpuName(): String? =
+        prefs.getString("npuName", null)?.split('\t')?.takeIf { it.size == 2 && it[0] == cacheKey }
+            ?.get(1)?.ifEmpty { null }
+
+    /// 探測這支手機有哪些 NNAPI 專用加速器（v2.0.13）：逐一指定名稱建立，NNAPI 找不到該裝置時建立會失敗。
+    /// 只建立、不推論；每個名稱建完立刻關閉
+    private fun probeNpuNames(model: MappedByteBuffer): List<String> {
+        if (Build.VERSION.SDK_INT < 29) return emptyList() // 指定裝置要 NNAPI 1.2（Android 10）
+        val found = ArrayList<String>()
+        for (name in NPU_NAMES) {
+            var d: NnApiDelegate? = null
+            try {
+                d = NnApiDelegate(npuOptions(name))
+                Interpreter(model, Interpreter.Options().apply { addDelegate(d); setNumThreads(1) }).close()
+                if (!d.hasErrors()) found.add(name)
+            } catch (_: Throwable) {
+                // 沒有這個裝置（或驅動拒絕）→ 不列入
+            } finally {
+                d?.close()
+            }
+        }
+        Log.i(TAG, "NNAPI accelerators found: $found")
+        return found
+    }
+
+    /// SoC 型號（Android 12+ 才有；例如 "QTI SM6225 · "），比速說明開頭用
+    private fun socText(): String = if (Build.VERSION.SDK_INT >= 31) {
+        val s = listOf(Build.SOC_MANUFACTURER, Build.SOC_MODEL).filter { it.isNotBlank() && it != Build.UNKNOWN }
+        if (s.isEmpty()) "" else s.joinToString(" ") + " · "
+    } else ""
 
     /// CPU 跑目前畫面（[pixels]），取 6 個車道類別的分數當基準
     private fun referenceScores(itp: Interpreter): FloatArray {
@@ -424,7 +537,7 @@ class ObjectDetector private constructor(private val context: Context) {
         markFailed(from)
         closeInterpreter()
         val model = modelBuf ?: return false
-        val next = (if (loadedAccel == "auto" && from == "NPU" && "GPU" !in failedSet()) createGpu(model) else null)
+        val next = (if (loadedAccel == "auto" && from.startsWith("NPU") && "GPU" !in failedSet()) createGpu(model) else null)
             ?: createCpu(model, 2) ?: return false
         interpreter = next.itp; gpuDelegate = next.gpu; npuDelegate = next.npu
         backend = next.name
@@ -451,16 +564,16 @@ class ObjectDetector private constructor(private val context: Context) {
             }
         }
 
-    private fun readAnchors(): FloatArray {
-        val bytes = context.assets.open(ANCHORS).use { it.readBytes() }
+    private fun readAnchors(name: String): FloatArray {
+        val bytes = context.assets.open(name).use { it.readBytes() }
         val fb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
         return FloatArray(fb.remaining()).also { fb.get(it) }
     }
 
-    fun detectAsync(jpeg: ByteArray, minScore: Float, accel: String, high: Boolean, centerX: Float,
+    fun detectAsync(jpeg: ByteArray, minScore: Float, accel: String, model: String, high: Boolean, centerX: Float,
                     sensorAspect: Float, done: (Map<String, Any>?, String?) -> Unit) {
         worker.execute {
-            val out = try { detect(jpeg, minScore, accel, high, centerX, sensorAspect) } catch (t: Throwable) {
+            val out = try { detect(jpeg, minScore, accel, model, high, centerX, sensorAspect) } catch (t: Throwable) {
                 Log.w(TAG, "detect failed", t); null
             }
             main.post {
@@ -473,6 +586,7 @@ class ObjectDetector private constructor(private val context: Context) {
         worker.execute {
             closeInterpreter()
             loadedAccel = null
+            loadedModel = null
             input = null; boxOut = null; scoreOut = null; anchors = null; modelBuf = null
             loadError = null
         }
@@ -486,9 +600,9 @@ class ObjectDetector private constructor(private val context: Context) {
     //      兩側近距離（相鄰車道約 16 m 內）看不到。「高」切左右兩塊，推論 2 次。
     //   2. 車輛類（小車 / 貨車 / 大客車）跨類別合併：同一台車同時被認成小車和貨車時只留分數高的；機車 / 單車同理
     //   3. 機車 / 單車上的騎士（行人框大半疊在機車框上）不另外當行人
-    private fun detect(jpeg: ByteArray, minScore: Float, accel: String, high: Boolean, centerX: Float,
+    private fun detect(jpeg: ByteArray, minScore: Float, accel: String, model: String, high: Boolean, centerX: Float,
                        sensorAspect: Float): Map<String, Any>? {
-        if (!ensureLoaded(accel)) return null
+        if (!ensureLoaded(accel, model)) return null
         val t0 = SystemClock.elapsedRealtime()
 
         // 解碼：先讀尺寸，再用 inSampleSize 降到 ≥ 640 寬（carrot 擷取上限 640），省記憶體
@@ -522,12 +636,12 @@ class ObjectDetector private constructor(private val context: Context) {
         val cand = ArrayList<FloatArray>() // [cls, score, x0, y0, x1, y1]（整張畫面 0–1 正規化）
         var inferMs = 0L
         for ((tx, ty) in tiles) {
-            val m = Matrix().apply { setScale(SIZE.toFloat() / tw, SIZE.toFloat() / th) }
+            val m = Matrix().apply { setScale(inSize.toFloat() / tw, inSize.toFloat() / th) }
             val tile = Bitmap.createBitmap(decoded, tx, ty, tw, th, m, true)
             // createBitmap 在「整張、不縮放」時會直接回傳原圖，不能回收（下一塊還要用）
-            val sq = if (tile.width == SIZE && tile.height == SIZE) tile
-                     else Bitmap.createScaledBitmap(tile, SIZE, SIZE, true).also { if (it !== tile && tile !== decoded) tile.recycle() }
-            sq.getPixels(pixels, 0, SIZE, 0, 0, SIZE, SIZE)
+            val sq = if (tile.width == inSize && tile.height == inSize) tile
+                     else Bitmap.createScaledBitmap(tile, inSize, inSize, true).also { if (it !== tile && tile !== decoded) tile.recycle() }
+            sq.getPixels(pixels, 0, inSize, 0, 0, inSize, inSize)
             if (sq !== decoded) sq.recycle()
             if (pendingCpu != null) finishAuto() // 自動模式：用這一塊真實畫面比速（不算進這張的推論時間）
             val ti = SystemClock.elapsedRealtime()
@@ -562,6 +676,7 @@ class ObjectDetector private constructor(private val context: Context) {
             "totalMs" to (t2 - t0).toInt(),
             "tiles" to tiles.size,
             "backend" to backend,
+            "model" to (loadedModel ?: DEFAULT_MODEL),
             "gpuNote" to (gpuNote ?: ""),
             "bench" to (benchMs ?: ""),
             "objects" to result.map {

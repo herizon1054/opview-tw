@@ -6,7 +6,7 @@
 
 **繁體中文** | [English（原版說明）](README_en.md)
 
-目前版本：**v2.0.12**（[更新內容](#更新紀錄)）
+目前版本：**v2.0.13**（[更新內容](#更新紀錄)）
 
 opview 在手機上即時顯示 [openpilot](https://github.com/commaai/openpilot) 的行車畫面，包括道路影像、預測路徑、車道線、前車和警示，並加上儀表介面與台灣用路資訊。
 
@@ -391,6 +391,12 @@ scripts/release.sh 0.3.0      # 指定版本
 | sunnypilot `e2e_alerts_helper.py`、`circular_alerts.py` | 前車起步、綠燈起步偵測與停等計時 |
 
 ## 更新紀錄
+
+### v2.0.13（2026-11-22）
+- 版本號更新為 v2.0.13（versionCode 213）。
+- **車型 3D 辨識：辨識模型可選**（顯示設定「辨識模型」）：內建 EfficientDet-Lite0（預設，原本的模型）與 Lite1（輸入 384×384，較準、較慢）。Lite1 來自 Google Coral 公開模型（Apache-2.0），移除內建後處理、改成與 Lite0 相同的輸出格式（`scripts/strip_detector_postprocess.py`）；換模型後重新比速，比速結果依模型分開記住；log 與效能測試報告寫出模型。入門手機（Redmi Note 17）實測 Lite1 每次約 213 ms、Lite0 約 98 ms（慢約 2.1 倍）。Lite2 同日評估後取消（太慢）。見 `OBJECT_DETECTION_zh-TW.md` 3.1.2。
+- **NPU 探測**：NNAPI 改成逐一指定常見加速器名稱（qti-dsp 等）各自比速，SoC 型號與找到的加速器寫進 log；手機沒有加速器時指定「NPU」改用 CPU 並說明（原本顯示 NPU 但實際在 CPU 上跑）。Redmi Note 17（SM6225）實測沒有可用的 NNAPI 加速器。
+- **CPU 執行緒**：4 執行緒要比 2 執行緒快 10% 以上才選（實測兩者一樣快，多開只會搶影像解碼的 CPU）。
 
 ### v2.0.12（2026-11-22）
 - 版本號更新為 v2.0.12（versionCode 212）。

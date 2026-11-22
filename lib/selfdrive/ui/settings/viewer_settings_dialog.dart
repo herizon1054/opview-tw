@@ -97,6 +97,22 @@ const _helpDetectorMode = '選擇車型 3D 辨識的辨識範圍與更新速度�
     '・車機較慢（例如 UIS7862、全志 A537）建議用中或低\n'
     '・「車型 3D 辨識」狀態的每張毫秒數是這張影像全部推論的總和\n'
     '・切換後下一張辨識生效';
+const _helpDetectorModel = '選擇車型 3D 辨識用的模型：越大越準、看得越遠，但每張越慢。\n\n'
+    '【選項】\n'
+    '・Lite0（預設）：輸入 320×320，最快；原本的模型\n'
+    '・Lite1：輸入 384×384，約慢 2 倍；遠處小車比較認得出來\n\n'
+    '【準確度（官方 COCO 資料集，越高越準）】\n'
+    '・Lite0 25.7%、Lite1 30.6%\n'
+    '・慢的倍數是入門手機（Snapdragon 6s 4G Gen 2）的實測；官方 Pixel 4 只慢 1.3 倍，各手機不同，實際請用「效能測試」量\n\n'
+    '【怎麼選】\n'
+    '・換模型後先跑一次「效能測試」，看哪個辨識性能還能用\n'
+    '・模型越大，同一個辨識性能每秒更新次數越少；太慢時會自動降低辨識性能\n'
+    '・入門手機：Lite0＋「最高」（左右兩塊、每秒約 2 次）或 Lite1＋「中」（正中央一塊、看得較遠、每秒約 1.5 次）二選一\n'
+    '・Lite1＋「高」每秒不到 1 次，車子移動快時框會跟不上，不建議\n\n'
+    '【注意】\n'
+    '・換模型後第一張會重新載入模型並重新比較辨識硬體速度（幾秒）；比速結果依模型分開記住\n'
+    '・三個模型都辨識同樣的車種，只差準確度與速度\n'
+    '・Lite1 來自 Google Coral 公開的 EfficientDet-Lite 模型（Apache-2.0），已改成與 Lite0 相同的輸出格式';
 const _helpDetectorAccel = '選擇車型 3D 辨識的模型用手機的 NPU、GPU 還是 CPU 執行。\n\n'
     '【選項】\n'
     '・自動（預設）：第一次辨識時用當下的畫面把可用的硬體都試跑一遍，選最佳配置並記住\n'
@@ -175,7 +191,7 @@ const _helpObjectDetection = '道路畫面改成三線道 3D 模型，並在手�
     '・車型沒認出來時：openpilot 視覺信心度 50% 以上畫成灰白色「未分類」小客車，未達 50% 不畫\n'
     '・未分類小客車和辨識性能無關：「中 / 低」只辨識正中央時，兩側的目標也照樣顯示\n\n'
     '【需要】\n'
-    '・車型辨識：Android 手機（模型 EfficientDet-Lite0，在手機上執行，不上傳影像）\n'
+    '・車型辨識：Android 手機（模型 EfficientDet-Lite0 / Lite1，見「辨識模型」；在手機上執行，不上傳影像）\n'
     '・雷達點雲：comma 端 webrtcd 更新（openpilot-test、openpilot-dp0111pre），舊版只用前車資料\n\n'
     '【辨識方式】\n'
     '・影像保持比例辨識，車子不會被壓扁；範圍與耗時見「辨識性能」\n'
@@ -403,7 +419,7 @@ const _helpAbout = 'opview 是 openpilot 的手機顯示 App，原始碼公開�
     '・opview：非商業用途授權；可使用、複製、修改、散布，但必須保留版權聲明與授權條款，未經書面同意不得商業使用\n'
     '・openpilot（設計參考）：MIT License，Copyright (c) 2018 comma.ai\n'
     '・flutter_webrtc 1.3.0：MIT License\n'
-    '・車型辨識模型 EfficientDet-Lite0（Google MediaPipe）、LiteRT（Google）：Apache License 2.0\n'
+    '・車型辨識模型 EfficientDet-Lite0（Google MediaPipe）、EfficientDet-Lite1（Google Coral test_data，移除後處理）、LiteRT（Google）：Apache License 2.0\n'
     '・停車資料：交通部 TDX；新北市、新竹市政府開放資料（政府資料開放授權條款第 1 版）\n\n'
     '【注意】\n'
     '・按「開源授權」查看全部套件的授權全文\n'
@@ -647,6 +663,13 @@ class ViewerSettingsDialog extends StatelessWidget {
                       ? '辨識中｜${ObjectDetectionService.instance.backend}｜每張 ${ObjectDetectionService.instance.lastTotalMs} 毫秒'
                       : null,
               value: settings.objectDetection, onChanged: settings.setObjectDetection),
+            if (settings.objectDetection || test)
+              _Opt(icon: const Icon(Icons.model_training), indent: true, title: '辨識模型', help: _helpDetectorModel,
+                below: DropdownButton<String>(value: settings.detectorModel, underline: const SizedBox.shrink(),
+                  items: const [
+                    DropdownMenuItem(value: 'lite0', child: Text('Lite0（預設，最快）')),
+                    DropdownMenuItem(value: 'lite1', child: Text('Lite1（較準、較慢）')),
+                  ], onChanged: (v) { if (v != null) settings.setDetectorModel(v); })),
             if (settings.objectDetection || test)
               _Opt(icon: const Icon(Icons.memory), indent: true, title: '辨識硬體', help: _helpDetectorAccel,
                 // 比速結果＋沒用上 NPU / GPU 的原因

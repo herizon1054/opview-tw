@@ -78,7 +78,8 @@ class _OfflinePerfTestPageState extends State<OfflinePerfTestPage> {
     if (!mounted || _frames.isEmpty) return;
     _feedOne();
     _feed = Timer.periodic(const Duration(milliseconds: 50), (_) => _feedOne()); // 20 Hz，同 comma 的 modelV2
-    _svc.beginOffline(_st, () async => _jpegs[_j++ % _jpegs.length]);
+    _svc.beginOffline(_st, () async => _jpegs[_j++ % _jpegs.length],
+        accel: widget.settings?.detectorAccel, model: widget.settings?.detectorModel);
     setState(() => _status = '載入模型、比較辨識硬體速度中…');
     // 第一張含載入模型與比速；有 2 張結果後才開始輪測
     _wait = Timer.periodic(const Duration(milliseconds: 300), (t) {

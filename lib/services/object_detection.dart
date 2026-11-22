@@ -343,6 +343,10 @@ class ObjectDetectionService {
   bool _running = false;
   /// 推論硬體：auto / npu / gpu / cpu（顯示設定「辨識硬體」）
   String accel = 'auto';
+  /// 辨識模型：lite0 / lite1（顯示設定「辨識模型」，v2.0.13）
+  String model = 'lite0';
+  /// 上次寫進 log 的模型（換模型時就算硬體沒變也記一行）
+  String _loggedModel = '';
   /// 辨識性能：mid（正中央一塊）/ high（左右兩塊）（顯示設定「辨識性能」）
   String mode = 'mid';
   int _gen = 0;
@@ -390,9 +394,12 @@ class ObjectDetectionService {
       DateTime.now().difference(_perfSegAt!) >= perfWarmup;
 
   /// 開始離線測試：[state] = 重播用的 UIState（由測試畫面餵資料），[frame] = 每次辨識要用的 JPEG
-  void beginOffline(UIState state, Future<Uint8List> Function() frame) {
+  /// [accel] / [model]：顯示設定目前的值（離線測試期間不接收 ensure，沒先開過道路畫面時也要用設定的模型測）
+  void beginOffline(UIState state, Future<Uint8List> Function() frame, {String? accel, String? model}) {
     cancelPerfTest('改做離線測試');
     if (_running) stop();
+    if (accel != null) this.accel = accel;
+    if (model != null) this.model = model;
     _offline = true;
     _offlineFrame = frame;
     _state = state;
@@ -444,7 +451,7 @@ class ObjectDetectionService {
     _perfStartAt = _perfSegAt = DateTime.now();
     _perfMode = perfPlan[0];
     _recentTotals.clear();
-    debugPrint('[opview] 車型 3D 辨識效能測試開始（離線）：$_perfDevice，硬體 $backend（設定 $accel）');
+    debugPrint('[opview] 車型 3D 辨識效能測試開始（離線）：$_perfDevice，${detectorModelLabel(model)}，硬體 $backend（設定 $accel）');
     _perfTimer?.cancel();
     _perfTimer = Timer.periodic(const Duration(milliseconds: 250), (_) => _perfStep());
     _perfStep();
@@ -488,7 +495,7 @@ class ObjectDetectionService {
     final th = await _thermal();
     final t = (th['thermal'] as num?)?.toInt() ?? -1;
     final report = buildPerfReport(
-      at: _perfStartAt ?? DateTime.now(), device: _perfDevice, backend: backend, accel: accel,
+      at: _perfStartAt ?? DateTime.now(), device: _perfDevice, backend: backend, accel: accel, model: model,
       seconds: DateTime.now().difference(_perfStartAt ?? DateTime.now()).inSeconds,
       samples: [..._perfSamples], bySegment: {for (final e in _perfBySeg.entries) e.key: [...e.value]},
       errors: {..._perfErrors},
@@ -513,10 +520,12 @@ class ObjectDetectionService {
 
   /// [want]：現在要不要辨識（設定開啟且有畫面）；[enabled]：設定「車型 3D 辨識」是否開啟
   void ensure(bool want, {bool? enabled, UIState? state, MediaStreamTrack? Function()? track, String? accel,
-      String? mode}) {
+      String? mode, String? model}) {
     if (_offline) return; // 離線測試中：道路畫面的請求先不管（結束後由 endOffline 交還）
     if (accel != null && accel != this.accel) _needLoad = true; // 改了會在下一張由原生端重新載入
     if (accel != null) this.accel = accel;
+    if (model != null && model != this.model) _needLoad = true; // 換模型：下一張由原生端重新載入（含比速）
+    if (model != null) this.model = model;
     if (mode != null && (_forcedMode == null || mode == _forcedMode)) { // 下一張生效
       this.mode = mode;
       _forcedMode = null; // 設定已跟上
@@ -594,6 +603,7 @@ class ObjectDetectionService {
         'jpeg': jpeg,
         'minScore': minScore,
         'accel': accel,
+        'model': model,
         'mode': runMode,
         'centerX': vanishingPointX(st),
         'sensorAspect': detectionCamera(st).width / detectionCamera(st).height,
@@ -604,8 +614,9 @@ class ObjectDetectionService {
       lastInferMs = (res['inferMs'] as num?)?.toInt() ?? 0;
       lastTotalMs = (res['totalMs'] as num?)?.toInt() ?? 0;
       final newBackend = res['backend'] as String? ?? '';
-      if (newBackend != backend) {
-        debugPrint('[opview] 車型 3D 辨識硬體：$newBackend（設定 $accel）'
+      if (newBackend != backend || _loggedModel != model) {
+        _loggedModel = model;
+        debugPrint('[opview] 車型 3D 辨識硬體：$newBackend（設定 $accel，${detectorModelLabel(model)}）'
             '${(res['bench'] as String?)?.isNotEmpty == true ? '，${res['bench']}' : ''}'
             '${(res['gpuNote'] as String?)?.isNotEmpty == true ? '，${res['gpuNote']}' : ''}');
       }
@@ -660,7 +671,7 @@ class ObjectDetectionService {
         }
       }
       if (frames == 1 || frames % 300 == 0) {
-        debugPrint('[opview] 車型 3D 辨識：第 $frames 張，$backend 推論 ${lastInferMs}ms / 全部 ${lastTotalMs}ms，'
+        debugPrint('[opview] 車型 3D 辨識：第 $frames 張，${detectorModelLabel(model)}，$backend 推論 ${lastInferMs}ms / 全部 ${lastTotalMs}ms，'
             '${dets.length} 個框、追蹤 ${tracker.alive(now).length} 個，雷達點 '
             '${st.radarPointsSeen ? '${st.freshRadarPoints.length} 個' : '無（comma 端 webrtcd 未更新）'}，'
             '分數門檻 ${minScore.toStringAsFixed(2)}（太陽仰角 ${solarElevationDeg(DateTime.now(), _lat, _lon).toStringAsFixed(1)}°，'

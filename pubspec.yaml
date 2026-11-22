@@ -1,7 +1,7 @@
 name: opview
 description: openpilot onroad UI over WebRTC
 publish_to: 'none'
-version: 2.0.12+212  # v2.0.12（Android versionName 2.0.12、versionCode 212；結尾為 .0 的版本會省略，見 android/app/build.gradle）
+version: 2.0.13+213  # v2.0.13（Android versionName 2.0.13、versionCode 213；結尾為 .0 的版本會省略，見 android/app/build.gradle）
 
 environment:
   sdk: ^3.6.2

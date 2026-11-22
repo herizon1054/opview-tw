@@ -40,6 +40,8 @@ class ViewerSettings extends ChangeNotifier {
   /// 三線道 3D 模型，並在手機上辨識車型（EfficientDet-Lite0；辨識只有 Android）
   bool objectDetection = false;
   String detectorAccel = 'auto'; // 辨識硬體：auto（NPU / GPU / CPU 比速選最佳配置，v2.0.11）、npu、gpu、cpu
+  /// 辨識模型（v2.0.13）：lite0（EfficientDet-Lite0，預設）、lite1；見 detectorModelLabel
+  String detectorModel = 'lite0';
   /// 辨識性能（v2.0.10）：ultra 最高 / high 高（左右兩塊，推論 2 次）、mid 中 / low 低（正中央一塊，推論 1 次）；見 detectorModeParams
   String detectorMode = 'mid';
   bool metric = true;
@@ -81,6 +83,8 @@ class ViewerSettings extends ChangeNotifier {
     objectDetection = prefs.getBool('viewer_object_detection') ?? false;
     final accel = prefs.getString('viewer_detector_accel');
     detectorAccel = const ['auto', 'npu', 'gpu', 'cpu'].contains(accel) ? accel! : 'auto';
+    final dm = prefs.getString('viewer_detector_model');
+    detectorModel = const ['lite0', 'lite1'].contains(dm) ? dm! : 'lite0';
     final mode = prefs.getString('viewer_detector_mode');
     detectorMode = const ['ultra', 'high', 'mid', 'low'].contains(mode) ? mode! : 'mid';
     metric = prefs.getBool('viewer_metric') ?? true;
@@ -127,6 +131,9 @@ class ViewerSettings extends ChangeNotifier {
 
   void setDetectorAccel(String value) {
     detectorAccel = value; _prefs?.setString('viewer_detector_accel', value); notifyListeners();
+  }
+  void setDetectorModel(String value) {
+    detectorModel = value; _prefs?.setString('viewer_detector_model', value); notifyListeners();
   }
   void setObjectDetection(bool value) {
     objectDetection = value; _prefs?.setBool('viewer_object_detection', value); notifyListeners();
