@@ -22,6 +22,7 @@ import 'package:opview/services/parking/parking_config.dart';
 import 'package:opview/services/line_notifications.dart';
 import 'package:opview/selfdrive/ui/settings/help_text.dart';
 import 'about.dart';
+import 'offline_perf_test_page.dart';
 
 // 分享 / 清除 log 的結果文字（顯示在對話框底部）
 final _logResult = ValueNotifier<String?>(null);
@@ -95,6 +96,9 @@ const _helpDetectorAccel = '選擇車型 3D 辨識的模型用手機的 NPU、GP
     '・NPU：一律用 NPU（經 Android NNAPI 交給晶片廠的 AI 加速器）；不支援或建立失敗時改用 CPU\n'
     '・GPU：一律用 GPU；裝置不支援或建立失敗時改用 CPU\n'
     '・CPU：一律用 CPU（2 個執行緒）\n\n'
+    '【顯示位置】\n'
+    '・「車型 3D 辨識」狀態顯示目前使用的硬體與每張毫秒數\n'
+    '・這裡顯示比速結果；NPU 或 GPU 沒用上時顯示原因\n\n'
     '【自動怎麼選】\n'
     '・試跑：CPU 2 執行緒、CPU 4 執行緒（6 核以上）、GPU、NPU，各暖機 2 次再跑 7 次，取中位數比速度\n'
     '・NPU、GPU 只要不比最快的慢 10% 就優先用（依序 NPU → GPU），把 CPU 留給影像解碼\n'
@@ -105,38 +109,37 @@ const _helpDetectorAccel = '選擇車型 3D 辨識的模型用手機的 NPU、GP
     '・NPU 或 GPU 辨識到一半出錯時，自動改用下一個硬體（自動：NPU → GPU → CPU；指定 NPU / GPU：改用 CPU），辨識不中斷\n'
     '・出錯的硬體會記住，之後自動比速不再試；切到其他選項再切回自動會清除紀錄\n'
     '・驅動直接讓 App 閃退的情況無法自動處理，請改選其他硬體\n\n'
-    '【顯示位置】\n'
-    '・「車型 3D 辨識」狀態顯示目前使用的硬體與每張毫秒數\n'
-    '・這裡顯示比速結果；NPU 或 GPU 沒用上時顯示原因\n\n'
     '【注意】\n'
     '・NPU 需要 Android 8.1 以上，而且晶片廠有提供驅動；很多車機沒有 NPU，自動會略過\n'
     '・GPU 不一定比較快：入門車機（例如 UIS7862 的 Mali-G52）可能比 CPU 慢，用自動最保險\n'
     '・GPU 用半精度運算，框的位置差異可忽略；NPU 直接用 8 位元整數運算\n'
     '・GPU 會分擔 CPU 負擔，但和導航、影像解碼共用 GPU，畫面不順時改用 NPU 或 CPU\n'
     '・第一次自動比速時第一張辨識會多等約 3–10 秒（車機較久）；切換後下一張辨識生效（會重新載入模型）';
-const _helpDetectorPerf = '在這台手機 / 車機上實際測四種辨識性能，給每種的耗時數據和建議的模式。\n\n'
+const _helpDetectorPerf = '在這台手機 / 車機上測四種辨識性能，給每種的耗時數據和建議的模式。\n\n'
     '【怎麼測】\n'
-    '・連著 comma 的即時畫面，照平常開車時的流程辨識（影像解碼、3D 畫面、其他功能都照常在跑）\n'
+    '・離線測試：不連 comma、不必開車，隨時都能測（請勿在行駛中操作）\n'
+    '・用內建的實車畫面資料（高速公路 30 秒，不含定位）重播 3D 畫面，辨識合成的道路影像\n'
+    '・辨識、追蹤、3D 畫面都照平常的流程跑\n'
     '・用目前的辨識硬體；自動時就是比速選出來的 NPU / GPU / CPU\n'
     '・依序測：最高 → 高 → 中 → 低 → 低 → 中 → 高 → 最高，每段 15 秒、共約 2 分鐘\n'
     '・來回各測一次：手機越測越熱會變慢，來回測可以抵銷，對每個模式比較公平\n'
     '・每段前 3 秒不算（剛切換模式還不穩定）\n'
-    '・測試中不會自動降級；按「取消」或離開 3D 畫面就停止\n\n'
+    '・離開測試畫面就停止\n\n'
     '【數據】\n'
     '・原生每張：解碼影像＋推論＋解框的毫秒數（中位數、P90），自動降級看的就是這個\n'
-    '・推論、擷取、一輪：模型推論、取得畫面、從取畫面到拿到結果的毫秒數\n'
+    '・推論、一輪：模型推論、從取畫面到拿到結果的毫秒數\n'
     '・更新間隔、每秒更新：實際兩次辨識結果相隔多久\n'
     '・目標存活：沒再看到時車子還顯示多久\n'
     '・3D 畫面每格：繪製一格畫面的毫秒數\n'
     '・溫度：測試前後的手機熱狀態與電池溫度\n\n'
     '【建議怎麼選】\n'
-    '・每張中位數不超過該模式門檻的 80%，P90 不超過門檻（最高 0.45 秒、高與中 0.9 秒、低 1.5 秒）\n'
+    '・每張中位數不超過該模式門檻的 70%，P90 不超過門檻（最高 0.45 秒、高與中 0.9 秒、低 1.5 秒）\n'
     '・3D 畫面每格不超過 40 毫秒，至少 4 張、沒有錯誤\n'
     '・符合的模式裡選最高的；結果可以一鍵套用，也可以複製報告\n\n'
     '【注意】\n'
-    '・建議在接近實際使用的情況測：車子發動、手機裝在車上充電中，最好是行駛中或停等路口\n'
-    '・測試中手機變熱時報告會提示，冷卻後重測結果會比較好\n'
-    '・要先開啟車型 3D 辨識、連上 comma，並等第一張辨識完成（載入模型、比速）';
+    '・離線測試沒有影像串流的解碼與網路負載，實際開車會慢一些，所以用 70% 預留差距\n'
+    '・框數是合成畫面的結果，不代表實際辨識率；看耗時就好\n'
+    '・手機接上充電、放在平常的位置測比較準；測試中變熱時報告會提示，冷卻後重測結果會比較好';
 
 /// 辨識硬體狀態：比速結果＋NPU / GPU 沒用上的原因（都沒有回傳 null）
 String? _accelStatus() {
@@ -150,6 +153,7 @@ const _helpObjectDetection = '道路畫面改成三線道 3D 模型，並在手�
     '・追車視角：本車在下方中央，三條車道照模型偵測到的車道線位置畫，車道線依車速捲動\n'
     '・本車車頭隨方向盤角度轉向（方向盤 90° 約轉 6°）\n'
     '・旁邊沒有車道（路緣離本車道線不到 2.6 公尺）：那一側不畫相鄰車道，外側改畫紅色路緣\n'
+    '・車道數與路緣不會跳來跳去：行駛中要持續 1.5 秒才切換、顏色漸變；停車時不切換（停車時模型最不穩）\n'
     '・車型：小車（白）、貨車（橘）、大客車（黃）、機車（藍）、單車（綠）、行人（粉紅）\n'
     '・車型沒認出來、但 openpilot 視覺信心度 50% 以上的車：灰白色「未分類」小客車\n\n'
     '【顯示位置】\n'
@@ -159,6 +163,7 @@ const _helpObjectDetection = '道路畫面改成三線道 3D 模型，並在手�
     '・盲點有車：相鄰車道本車旁染紅\n\n'
     '【出現條件】\n'
     '・車型辨識分數：白天 30% 以上、晚上 20% 以上，清晨與黃昏依太陽高度漸變；連續看到 2 次、相機前方 1–75 公尺\n'
+    '・行人的分數打五折再比（機車常被認成行人）：同一個框機車和行人分數接近時算機車，行人要更明確才顯示\n'
     '・前車 L1 / L2、模型目標：位置和辨識到的車型相符時，改用那個車型\n'
     '・車型沒認出來時：openpilot 視覺信心度 50% 以上畫成灰白色「未分類」小客車，未達 50% 不畫\n'
     '・未分類小客車和辨識性能無關：「中 / 低」只辨識正中央時，兩側的目標也照樣顯示\n\n'
@@ -182,7 +187,7 @@ const _helpObjectDetection = '道路畫面改成三線道 3D 模型，並在手�
     '・移植自 carrot 的網頁車種辨識\n'
     '・每 0.25–1.5 秒辨識一張（依手機速度與辨識性能）\n'
     '・日出日落依手機定位計算（已允許定位才用，不會另外要求權限），沒有定位時以台灣中部計算\n'
-    '・車道畫到 50 公尺；前車 L1 顯示到 90 公尺，其他周圍車輛 50 公尺；約 15 公尺以外距離平滑壓縮顯示\n'
+    '・車道畫到 50 公尺；前車 L1 顯示到 150 公尺，其他周圍車輛 50 公尺；約 15 公尺以外距離平滑壓縮顯示\n'
     '・車道線用模型車道線擬合成平滑曲線，不會出現折角\n'
     '・看不清楚的車道線用相鄰車道線加車道寬補上（車道寬取自左右車道線，看不清楚時用 3.6 公尺）\n'
     '・沒對到雷達點的車輛，距離是平地投影估算，坡道與遠方誤差較大\n'
@@ -306,9 +311,40 @@ const _helpTdxDrop = '國道前方開始回堵、而且比本車慢很多時提�
     '・比本車慢 40 km/h 以上\n\n'
     '【提醒方式】\n'
     '・黃色「車速驟降」（儀表介面在路況卡、橫向 HUD 在路況資訊，原版介面在上方警示列）\n'
-    '・嗶一聲（1.0 kHz；3 分鐘內不重複）\n\n'
+    '・嗶一聲（1.0 kHz；3 分鐘內不重複）\n'
+    '・「TDX 語音播報」開啟時改用語音：「前方 1 公里車速驟降至 30 公里，請提早減速」\n\n'
     '【注意】\n'
     '・關閉只取消聲音，畫面照常顯示';
+const _helpTdxVoice = '用 Google 語音播報前方的 TDX 路況事件與國道回堵，按喇叭圖示可試聽。\n\n'
+    '【觸發條件】\n'
+    '・國道：前方 2 公里、1 公里、500 公尺各播一次\n'
+    '・省道：前方 1 公里、500 公尺各播一次\n'
+    '・市區與其他道路：前方 300 公尺播一次\n'
+    '・剩不到 100 公尺不播；距離照實際報（不到 1 公里以 50 公尺為單位）\n'
+    '・國道回堵：起點在前方 3 公里內、長度 1 公里以上播一次；同一段回堵不重複，至少隔 3 分鐘\n\n'
+    '【提醒方式】\n'
+    '・事故：「前方 1 公里有事故，請減速注意」\n'
+    '・施工：「前方 500 公尺道路施工，注意車道縮減」\n'
+    '・壅塞：「前方 1.5 公里壅塞，請注意前車」\n'
+    '・管制：「前方 1 公里交通管制，請依指示行駛」\n'
+    '・災變：「前方 2 公里有災變，請小心駕駛」\n'
+    '・特殊事件：「前方 1 公里有特殊狀況，請注意」\n'
+    '・標題有更明確的說法時改用：散落物、落石、積水、濃霧、事故、道路封閉、故障車、強風、出口匝道壅塞\n'
+    '・國道回堵：「前方 1.5 公里回堵約 3 公里，車速約 25 公里」\n'
+    '・國道車速驟降：開啟時改用語音（見「國道車速驟降提醒」）\n'
+    '・語音和起步提醒一樣在打開 App 時預先合成，播放不用等；第一次約需 1 分鐘（存在手機，之後打開不用再做），還沒好的句子先用即時語音\n'
+    '・起步提醒、近距離警示等其他提醒聲音播放時，會先停掉正在播的路況語音\n\n'
+    '【需要】\n'
+    '・開啟「TDX 路況顯示」，並連上 comma\n'
+    '・手機的 Google 文字轉語音有中文（台灣）語音；聲音跟著媒體音量\n\n'
+    '【不打擾】\n'
+    '・兩則至少間隔 8 秒；同時有好幾則時先播事故、災變、散落物，再來管制、施工、特殊事件、壅塞\n'
+    '・openpilot 警示顯示中，或起步提醒、近距離警示、巡航解除、自動煞車維持提示剛播過時先不播，之後再補\n'
+    '・不會打斷正在播的提醒語音\n\n'
+    '【注意】\n'
+    '・TDX 事件由各管理單位通報，可能比實際晚幾分鐘，也可能已經排除\n'
+    '・壅塞事件不報車速：TDX 事件沒有車速資料，車速改由回堵播報\n'
+    '・預設關閉';
 const _helpParking = '查詢附近停車場與剩餘空位，顯示在直向資訊區。\n\n'
     '【需要】\n'
     '・TDX 金鑰\n\n'
@@ -596,15 +632,15 @@ class ViewerSettingsDialog extends StatelessWidget {
             if (settings.objectDetection || test)
               _Opt(icon: const Icon(Icons.timer_outlined), indent: true, title: '效能測試', help: _helpDetectorPerf,
                 status: ObjectDetectionService.instance.perfRunning ? '測試中'
-                    : ObjectDetectionService.instance.lastPerfReport?.summary
-                        ?? ObjectDetectionService.instance.perfBlocker ?? '約 2 分鐘，用實際畫面測四種辨識性能',
+                    : ObjectDetectionService.instance.lastPerfReport?.summary ?? '約 2 分鐘，不連 comma、不必開車',
+                // 離線測試：不連 comma、不必開車（開新畫面；關掉設定再開）
                 below: Align(alignment: Alignment.centerLeft, child: TextButton.icon(
                   icon: const Icon(Icons.play_arrow_rounded),
-                  label: const Text('開始測試'),
-                  // 關掉設定再開始：測的是實際的 3D 畫面（設定視窗蓋著時繪製量不同）
-                  onPressed: ObjectDetectionService.instance.perfBlocker != null ? null : () {
-                    Navigator.of(context).pop();
-                    ObjectDetectionService.instance.startPerfTest();
+                  label: const Text('開始離線測試'),
+                  onPressed: !ObjectDetectionService.supported || ObjectDetectionService.instance.perfRunning ? null : () {
+                    final nav = Navigator.of(context);
+                    nav.pop();
+                    nav.push(MaterialPageRoute<void>(builder: (_) => OfflinePerfTestPage(settings: settings)));
                   }))),
 
             // ── 行車提醒（行駛中）──
@@ -675,8 +711,24 @@ class ViewerSettingsDialog extends StatelessWidget {
               value: settings.tdx, onChanged: settings.setTdx),
             if (settings.tdx || test)
               _switch(icon: const Icon(Icons.trending_down_rounded, color: Color(0xFFF2B731)), indent: true,
-                title: '國道車速驟降嗶聲', help: _helpTdxDrop,
+                title: '國道車速驟降提醒', status: !settings.tdxDropBeep ? null : settings.tdxVoice ? '語音（TDX 語音播報開啟中）' : '嗶一聲',
+                help: _helpTdxDrop,
                 value: settings.tdxDropBeep, onChanged: settings.setTdxDropBeep),
+            if (settings.tdx || test)
+              _Opt(icon: const Icon(Icons.record_voice_over_outlined, color: Color(0xFFF2B731)), indent: true,
+                title: 'TDX 語音播報', status: '路況事件、回堵；Google 語音（打開 App 時預先合成）', help: _helpTdxVoice,
+                control: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(tooltip: '試聽', icon: const Icon(Icons.volume_up_outlined),
+                    onPressed: () => playTdxVoice(tdxVoiceSampleSegments)),
+                  Switch(value: settings.tdxVoice, onChanged: settings.setTdxVoice),
+                ]),
+                onTap: () => settings.setTdxVoice(!settings.tdxVoice)),
+            if (settings.tdx || test)
+              ValueListenableBuilder<String?>(valueListenable: lastTdxVoiceStatus,
+                builder: (context, s, _) => s == null
+                    ? const SizedBox.shrink()
+                    : Padding(padding: const EdgeInsets.only(left: 64, bottom: 4),
+                        child: Text('最近一次：$s', style: _muted))),
             _Opt(icon: const Icon(Icons.local_parking), title: '附近停車場與空位', help: _helpParking,
               status: ParkingConfig.instance.enabled ? '已開啟｜半徑 ${ParkingConfig.instance.radius} 公尺' : '已關閉',
               control: const Icon(Icons.chevron_right), onTap: () => showParkingSettings(context)),

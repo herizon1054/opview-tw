@@ -1,22 +1,24 @@
 // 車型 3D 辨識：效能測試（v2.0.11，顯示設定 → 畫面 → 辨識性能 → 效能測試）
 //
 // 目的：在使用者自己的手機 / 車機上量出四種辨識性能（最高 / 高 / 中 / 低）的實際耗時，給數據與建議模式。
-//
-// 為什麼這樣測（盡量貼近實際行車）：
-//   ・用實際流程：連著 comma 的即時影像，照平常辨識的同一條路（擷取畫面 → JPEG → 原生 LiteRT → 解碼 → 追蹤 → 3D 畫面），
-//     影像解碼、webrtc、3D 繪製、其他功能都照常在跑，CPU / GPU 的競爭和實際開車時一樣。不用假圖、不另外開執行緒
+// 只有離線測試（v2.0.11 依使用者需求；連線實測要連著 comma，行駛中操作危險，已移除）：
+//   ・不連 comma、不必開車，隨時可測。內建 rlog 抽出的 30 秒畫面資料（車道線、前車、雷達點、車速、方向盤；不含 GPS）
+//     以 20 Hz 重播驅動 3D 畫面，辨識用 12 張合成的 1280×720 道路畫面（JPEG 大小接近實際串流）
+//     （offline_perf_test_page.dart；偵測服務 beginOffline / endOffline）
+//   ・其餘照平常辨識的同一條路：JPEG → 原生 LiteRT → 解碼 → 追蹤 → 3D 畫面
 //   ・用目前選定的辨識硬體（自動時就是比速選出來的 NPU / GPU / CPU），測的是「這台裝置現在會用的配置」
 //   ・ABBA 輪測：最高 → 高 → 中 → 低 → 低 → 中 → 高 → 最高，每段 15 秒。手機越測越熱、會降頻，
 //     單向輪一次會讓後測的模式吃虧；來回各一次，兩段合併後溫度影響大致抵銷
 //   ・每段前 3 秒不算（切換模式後的第一、二張、排程還沒穩定）
 //   ・判定標準和實際的「太慢自動降級」一致（[detectorModeParams] 的 maxMs，看原生端每張耗時），
-//     再留 20% 餘裕：建議的模式開車時不會因為偶爾變慢就被自動降級
+//     留 30% 餘裕（門檻 × 0.7）：離線沒有影像串流的解碼與網路負載，實際行車會比較慢；
+//     也讓建議的模式開車時不會因為偶爾變慢就被自動降級
 //   ・同時記錄 3D 畫面每格繪製時間（build + raster），超過門檻的 80%（40 ms）代表畫面會卡，也不建議
 //   ・記錄測試前後的手機熱狀態與電池溫度：測試中過熱（熱狀態 ≥ 3）時提示數據偏慢、冷卻後重測
 //
 // 指標（每個模式）：
 //   原生耗時 = 原生端解 JPEG + 切塊 + 推論 + 解碼框（自動降級判定用的就是這個）
-//   推論 = 只算模型推論；擷取 = captureFrame 取得 JPEG；一輪 = 擷取到拿到結果
+//   推論 = 只算模型推論；擷取 = 取得 JPEG（離線是讀記憶體，幾乎 0）；一輪 = 擷取到拿到結果
 //   更新間隔 = 實際兩次辨識結果的間隔（含排程等待）；每秒更新 = 1000 / 更新間隔
 //   目標存活 = 依該模式與原生耗時算出的追蹤存活時間（[detectorTiming]）
 
@@ -28,8 +30,9 @@ import 'package:opview/services/object_detection.dart' show detectorModeParams, 
 const perfPlan = ['ultra', 'high', 'mid', 'low', 'low', 'mid', 'high', 'ultra'];
 const perfSegment = Duration(seconds: 15);
 const perfWarmup = Duration(seconds: 3);
-/// 建議條件：原生耗時中位數 ≤ 門檻 × 0.8、P90 ≤ 門檻；3D 畫面每格 ≤ 40 ms；至少 4 張、沒有錯誤
-const perfMargin = .8;
+/// 建議條件：原生耗時中位數 ≤ 門檻 × 0.7、P90 ≤ 門檻；3D 畫面每格 ≤ 40 ms；至少 4 張、沒有錯誤
+/// （0.7：離線測試沒有影像串流的解碼與網路負載，實際行車會比較慢）
+const perfMargin = .7;
 const perfUiFrameLimitMs = 40.0;
 const perfMinSamples = 4;
 
@@ -84,15 +87,15 @@ double _median(List<double> v) {
 
 /// 一個模式的統計與判定。[samples] 只放這個模式、已扣掉暖機的；[intervals] 同一段內相鄰兩張結果的間隔（ms）
 PerfModeStats summarizeMode(String mode, List<PerfSample> samples, List<double> intervals,
-    {int errors = 0, double? uiFrameMs}) {
+    {int errors = 0, double? uiFrameMs, double margin = perfMargin}) {
   final p = detectorModeParams(mode);
   final native = [for (final s in samples) s.nativeMs.toDouble()];
   final med = _median(native), p90 = _pct(native, .9);
   final reasons = <String>[];
   if (samples.length < perfMinSamples) reasons.add('樣本不足（${samples.length} 張）');
   if (errors > 0) reasons.add('辨識錯誤 $errors 次');
-  if (samples.isNotEmpty && med > p.maxMs * perfMargin) {
-    reasons.add('每張 ${med.round()} 毫秒，超過 ${(p.maxMs * perfMargin).round()} 毫秒（門檻 ${p.maxMs} 的 80%）');
+  if (samples.isNotEmpty && med > p.maxMs * margin) {
+    reasons.add('每張 ${med.round()} 毫秒，超過 ${(p.maxMs * margin).round()} 毫秒（門檻 ${p.maxMs} 的 ${(margin * 100).round()}%）');
   } else if (samples.isNotEmpty && p90 > p.maxMs) {
     reasons.add('偶爾太慢（P90 ${p90.round()} 毫秒，門檻 ${p.maxMs}）');
   }
@@ -147,7 +150,8 @@ class PerfReport {
       ..writeln('車型 3D 辨識效能測試　${at.year}/${two(at.month)}/${two(at.day)} ${two(at.hour)}:${two(at.minute)}')
       ..writeln('裝置：$device')
       ..writeln('辨識硬體：$backend（設定：${_accelLabel(accel)}）')
-      ..writeln('測試：實際串流、ABBA 輪測 ${perfPlan.length} 段 × ${perfSegment.inSeconds} 秒（每段前 ${perfWarmup.inSeconds} 秒不算），共 $seconds 秒')
+      ..writeln('測試：離線（內建實車畫面資料＋合成影像，不連 comma）、'
+          'ABBA 輪測 ${perfPlan.length} 段 × ${perfSegment.inSeconds} 秒（每段前 ${perfWarmup.inSeconds} 秒不算），共 $seconds 秒')
       ..writeln('溫度：熱狀態 ${thermalLabel(thermalStart)} → 最高 ${thermalLabel(thermalMax)}'
           '${batteryStart != null && batteryEnd != null ? '，電池 ${batteryStart!.toStringAsFixed(1)} → ${batteryEnd!.toStringAsFixed(1)} °C' : ''}')
       ..writeln();
@@ -163,6 +167,8 @@ class PerfReport {
     }
     b.writeln('建議：${recommended == null ? summary : '辨識性能「$recommendedLabel」'}');
     if (recommended != null) b.writeln(_why(recommended!));
+    b.writeln('說明：離線測試沒有影像串流的解碼與網路負載，判定門檻用 70% 預留差距；'
+        '框數是合成畫面的結果，不代表實際辨識率');
     if (hot) b.writeln('注意：測試中手機變熱（降頻），數據偏慢；冷卻後重測或改善散熱，結果會比較好');
     return b.toString().trimRight();
   }

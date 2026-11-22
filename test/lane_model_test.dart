@@ -304,6 +304,48 @@ void main() {
     resetLaneEdgeState();
   });
 
+  test('on screen (smooth): road edge and lane count hold while stopped and do not flip instantly while driving', () {
+    resetLaneEdgeState();
+    final s = UIState();
+    final xs = [for (var i = 0; i <= 20; i++) i * 5.0];
+    final ys = [-5.4, -1.8, 1.8, 5.4];
+    for (var i = 0; i < 4; i++) {
+      s.laneLineX[i]..clear()..addAll(xs);
+      s.laneLineY[i]..clear()..addAll([for (final _ in xs) ys[i]]);
+    }
+    s.laneLineProbs.setAll(0, [.1, .9, .9, .8]);
+    void edges(double left, double right) {
+      for (final (i, y) in [(0, left), (1, right)]) {
+        s.roadEdgeX[i]..clear()..addAll(xs);
+        s.roadEdgeY[i]..clear()..addAll([for (final _ in xs) y]);
+      }
+      s.roadEdgeStds.setAll(0, [.3, .3]);
+    }
+    double path(double d) => 0;
+    s.vEgo = 0;
+    // 第一次：照當下判斷（左邊路緣很近 → 沒車道），顏色直接是路緣
+    edges(-2.8, 7.5);
+    var ln = laneLinesFrom(s, 3.6, path, smooth: true);
+    expect(ln.noLeft, isTrue);
+    expect(ln.edgeMixL, 1.0);
+    expect(ln.noRight, isFalse);
+    expect(ln.edgeMixR, 0.0);
+    // 停車：路緣退開、左外線機率變高 → 不切換
+    edges(-5.2, 7.5);
+    s.laneLineProbs.setAll(0, [.9, .9, .9, .8]);
+    ln = laneLinesFrom(s, 3.6, path, smooth: true);
+    expect(ln.noLeft, isTrue);
+    // 停車：右外線機率掉到 0 → 右外線照舊用量到的那條（車道數不變）
+    s.laneLineProbs.setAll(0, [.9, .9, .9, 0]);
+    ln = laneLinesFrom(s, 3.6, path, smooth: true);
+    expect(ln.l3(20), closeTo(5.4, .01));
+    // 開始行駛：條件改變要連續 1.5 秒才切換，不會馬上跳
+    s.vEgo = 10;
+    ln = laneLinesFrom(s, 3.6, path, smooth: true);
+    expect(ln.noLeft, isTrue);
+    resetLaneEdgeState();
+  });
+
   test('distance compression is smooth (no kink) and lane lines are fitted curves', () {
     // 近處幾乎不壓縮、遠處約 0.6 倍、全程遞增且斜率連續（原本 18 m 處折角）
     expect((laneCompress(10) - 10).abs(), lessThan(.2));

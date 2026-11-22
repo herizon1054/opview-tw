@@ -22,6 +22,12 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
+/** TDX 語音播報的 utterance ID（v2.0.11；播完放掉音訊焦點、失敗只記 log） */
+private const val TDX_UTTERANCE = "opview-tdx"
+/** TDX 語音片段預先合成的 utterance ID 前綴；一次排入幾段 */
+private const val TDX_CACHE_PREFIX = "tdxc:"
+private const val TDX_SYNTH_BATCH = 3
+
 class MainActivity: FlutterActivity() {
     private val CHANNEL = "org.dragonpilot.opview/wake_lock"
 
@@ -158,15 +164,25 @@ class MainActivity: FlutterActivity() {
                             override fun onStart(utteranceId: String?) {}
                             override fun onDone(utteranceId: String?) {
                                 if (utteranceId?.startsWith("cache:") == true) runOnUiThread { onVoiceCached(utteranceId) }
-                                else if (utteranceId == "opview-stopgo") runOnUiThread { abandonAlertFocus() }
+                                else if (utteranceId?.startsWith(TDX_CACHE_PREFIX) == true) runOnUiThread { onTdxCached(utteranceId) }
+                                else if (utteranceId == "opview-stopgo" || utteranceId == TDX_UTTERANCE) runOnUiThread { abandonAlertFocus() }
+                            }
+                            // 被 QUEUE_FLUSH（起步提醒的即時語音）清掉的預先合成：之後重排（API 23+ 才會呼叫）
+                            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                                if (utteranceId?.startsWith(TDX_CACHE_PREFIX) == true) runOnUiThread { onTdxCacheFailed(utteranceId, -2, interrupted = true) }
+                                else if (utteranceId?.startsWith("cache:") == true) runOnUiThread { onVoiceCacheFailed(utteranceId, -2) }
                             }
                             @Deprecated("Deprecated in Java")
                             override fun onError(utteranceId: String?) {
                                 if (utteranceId?.startsWith("cache:") == true) runOnUiThread { onVoiceCacheFailed(utteranceId, -1) }
+                                else if (utteranceId?.startsWith(TDX_CACHE_PREFIX) == true) runOnUiThread { onTdxCacheFailed(utteranceId, -1) }
+                                else if (utteranceId == TDX_UTTERANCE) onTdxSpeechError("onError")
                                 else onSpeechError("onError")
                             }
                             override fun onError(utteranceId: String?, errorCode: Int) {
                                 if (utteranceId?.startsWith("cache:") == true) runOnUiThread { onVoiceCacheFailed(utteranceId, errorCode) }
+                                else if (utteranceId?.startsWith(TDX_CACHE_PREFIX) == true) runOnUiThread { onTdxCacheFailed(utteranceId, errorCode) }
+                                else if (utteranceId == TDX_UTTERANCE) onTdxSpeechError("錯誤碼 $errorCode")
                                 else onSpeechError("錯誤碼 $errorCode")
                             }
                         })
@@ -180,6 +196,7 @@ class MainActivity: FlutterActivity() {
                             pendingSpeech?.let { p -> speakNow(e, p) }
                             pendingSpeech = null
                             cacheVoices()
+                            cacheTdxVoices()
                         }
                     }
                 } else {
@@ -210,6 +227,145 @@ class MainActivity: FlutterActivity() {
         val r = speakNow(t, text)
         return if (r == android.speech.tts.TextToSpeech.SUCCESS) "語音播放中（$ttsEngine）"
                else { beepFallback(); "語音播放失敗（speak=$r），改播嗶嗶聲" }
+    }
+
+    // ---- TDX 語音播報（v2.0.11）----
+    // 預先合成（2026-11-22，參考前車起步提醒）：Dart 在 App 打開時傳來所有可能的「片段」（約 100 段，例如「前方1公里」
+    // 「有事故，請減速注意」），逐段合成成 WAV 存在 filesDir/tdx_voice（之後打開不用重做；換語音引擎 / 聲音才重做）。
+    // 播放時把這一句的片段接起來（中間 40 ms 靜音），臨時建一個 AudioTrack 播，播完就釋放——
+    // 不像起步提醒每句一個常駐 AudioTrack：片段有上百段，常駐會用光系統的音軌數。
+    // 有片段還沒合成好 → 即時合成整句（QUEUE_ADD，排在正在播的語音之後）。
+    // 起步提醒等其他提醒播放時停掉正在播的 TDX 語音（playClip / speakNow）。播放失敗只記 log，不改播嗶嗶聲
+    private var tdxSegments = listOf<String>()
+    private val tdxSynthPending = mutableMapOf<String, String>() // tdxc:… → 片段
+    private val tdxSynthFailed = mutableSetOf<String>()          // 這次打開 App 合成失敗的片段（不再重試）
+    private var tdxTrack: android.media.AudioTrack? = null
+    private val tdxDir: File by lazy { File(filesDir, "tdx_voice").apply { mkdirs() } }
+
+    /** 片段的 WAV 檔：檔名含語音引擎、聲音、語速（換了就重新合成） */
+    private fun tdxFile(text: String): File {
+        val voice = try { tts?.voice?.name ?: "-" } catch (_: Exception) { "-" }
+        val key = "v1|$ttsEngine|$voice|$alertSpeechRate|$text"
+        return File(tdxDir, "tdx_${key.hashCode().toUInt()}_${text.length}.wav")
+    }
+
+    private fun tdxReady(text: String): Boolean {
+        val f = tdxFile(text)
+        return f.exists() && f.length() > 1000 && !tdxSynthPending.containsValue(text)
+    }
+
+    /**
+     * 預先合成還沒有的片段（Dart tdxVoicePrepare、文字轉語音就緒時、每段合成完呼叫）。
+     * 一次只排 [TDX_SYNTH_BATCH] 段：synthesizeToFile 和即時語音共用同一個佇列，一次排上百段會讓即時語音
+     * 等很久；起步提醒的即時語音用 QUEUE_FLUSH 也會把排著的片段清掉（onStop，5 秒後重排）
+     */
+    private var tdxSynthStarted = false
+    private fun cacheTdxVoices() {
+        val t = tts ?: return
+        if (!ttsReady || ttsNoChinese || tdxSegments.isEmpty()) return
+        val todo = tdxSegments.distinct().filter { !tdxReady(it) && !tdxSynthPending.containsValue(it) && it !in tdxSynthFailed }
+        if (todo.isEmpty()) {
+            if (tdxSynthPending.isEmpty()) {
+                if (tdxSynthStarted) nativeLog("TDX 語音播報：預先合成完成（${tdxSegments.distinct().size} 段）")
+                tdxSynthStarted = false
+            }
+            return
+        }
+        if (!tdxSynthStarted && tdxSynthPending.isEmpty()) {
+            tdxSynthStarted = true
+            nativeLog("TDX 語音播報：開始預先合成 ${todo.size} 段（共 ${tdxSegments.distinct().size} 段，其餘已合成）")
+        }
+        for (text in todo.take(maxOf(0, TDX_SYNTH_BATCH - tdxSynthPending.size))) {
+            val f = tdxFile(text)
+            val uid = "$TDX_CACHE_PREFIX${text.hashCode().toUInt()}:${f.name}"
+            tdxSynthPending[uid] = text
+            if (t.synthesizeToFile(text, null, f, uid) != android.speech.tts.TextToSpeech.SUCCESS) {
+                tdxSynthPending.remove(uid)
+                tdxSynthFailed.add(text)
+                nativeLog("TDX 語音播報：預先合成「$text」無法排入，這段改用即時語音")
+            }
+        }
+    }
+
+    private fun onTdxCached(uid: String) {
+        val text = tdxSynthPending.remove(uid) ?: return
+        val f = tdxFile(text)
+        if (f.exists() && f.length() > 1000) trimWavSilence(f) // 去掉頭尾靜音，片段接起來才不會停頓太久
+        else f.delete()
+        cacheTdxVoices() // 下一段
+    }
+
+    /** 合成失敗：這段刪掉、改用即時語音；[interrupted]（被 QUEUE_FLUSH 清掉）→ 5 秒後重排 */
+    private fun onTdxCacheFailed(uid: String, code: Int, interrupted: Boolean = false) {
+        val text = tdxSynthPending.remove(uid) ?: return
+        tdxFile(text).delete()
+        if (interrupted) {
+            mainHandler.postDelayed({ cacheTdxVoices() }, 5000)
+        } else {
+            tdxSynthFailed.add(text)
+            nativeLog("TDX 語音播報：預先合成「$text」失敗（$code），這段改用即時語音")
+            cacheTdxVoices() // 繼續其他段（失敗的這段不再重試，直到下次打開 App）
+        }
+    }
+
+    private fun stopTdxTrack() {
+        val t = tdxTrack ?: return
+        tdxTrack = null
+        try { t.stop() } catch (_: Exception) {}
+        t.release()
+    }
+
+    /** 播一則：片段都預先合成好 → 接起來播；否則即時合成整句 */
+    private fun playTdx(text: String, segments: List<String>): String {
+        if (text.isEmpty()) return "沒有文字"
+        if (segments.isEmpty() || !segments.all { tdxReady(it) }) {
+            val missing = segments.count { !tdxReady(it) }
+            return speakTdx(text) + if (segments.isNotEmpty()) "（$missing 段還沒預先合成）" else ""
+        }
+        var rate = 0; var channels = 0
+        val pcms = ArrayList<ByteArray>()
+        for (seg in segments) {
+            val (c, r, pcm) = wavPcm(tdxFile(seg).readBytes()) ?: return speakTdx(text) + "（預先合成的檔案格式不符）"
+            if (rate == 0) { rate = r; channels = c } else if (r != rate || c != channels) return speakTdx(text) + "（片段格式不一致）"
+            pcms.add(pcm)
+        }
+        val gap = (rate * 40 / 1000) * 2 * channels // 片段之間 40 ms 靜音（byte）
+        val all = ByteArray(pcms.sumOf { it.size } + gap * (pcms.size - 1))
+        var o = 0
+        for ((i, p) in pcms.withIndex()) {
+            if (i > 0) o += gap
+            System.arraycopy(p, 0, all, o, p.size)
+            o += p.size
+        }
+        stopTdxTrack()
+        val clip = makeClipPcm(channels, rate, all, "TDX 語音") ?: return speakTdx(text) + "（預先合成的語音載入失敗）"
+        tdxTrack = clip.track
+        val durMs = clip.frames * 1000L / clip.rate
+        val ok = playClip(clip, "TDX 語音「$text」", durMs + 300) {
+            if (tdxTrack === clip.track) { stopTdxTrack(); speakTdx(text) } // 系統沒有播出：改用即時語音
+        }
+        if (!ok) { stopTdxTrack(); return speakTdx(text) + "（預先合成的語音播放失敗）" }
+        mainHandler.postDelayed({ if (tdxTrack === clip.track) stopTdxTrack() }, durMs + 1000) // 播完釋放
+        return "預先合成語音播放中（${segments.size} 段，${durMs} ms）；${mediaVolumeNote()}"
+    }
+
+    /** 即時合成整句（片段還沒預先合成好時）：QUEUE_ADD 排在正在播的語音之後，播完放掉音訊焦點（最長 15 秒） */
+    private fun speakTdx(text: String): String {
+        if (text.isEmpty()) return "沒有文字"
+        val t = tts ?: return speakAlert(text) // 引擎還沒建立：建立後播這一則（同起步提醒的即時語音）
+        if (!ttsReady) return "語音引擎初始化中，這則略過"
+        if (ttsNoChinese) return "手機沒有中文語音資料，略過（請到系統「文字轉語音」下載中文（台灣）語音）"
+        requestAlertFocus(15000)
+        val r = t.speak(text, android.speech.tts.TextToSpeech.QUEUE_ADD, null, TDX_UTTERANCE)
+        return if (r == android.speech.tts.TextToSpeech.SUCCESS) "Google 語音（即時合成）播放中；${mediaVolumeNote()}"
+               else { abandonAlertFocus(); "播放失敗（speak 回傳 $r）" }
+    }
+
+    private fun onTdxSpeechError(why: String) {
+        runOnUiThread {
+            abandonAlertFocus()
+            nativeLog("TDX 語音播報：播放失敗（$why）")
+        }
     }
 
     private fun onSpeechError(why: String) {
@@ -327,6 +483,11 @@ class MainActivity: FlutterActivity() {
     /** WAV → 預先載入的 AudioTrack；失敗回傳 null（原因寫入 log） */
     private fun makeClip(wav: ByteArray, label: String): Clip? {
         val (channels, rate, pcm) = wavPcm(wav) ?: run { nativeLog("提醒聲音：$label 不是 16-bit PCM WAV"); return null }
+        return makeClipPcm(channels, rate, pcm, label)
+    }
+
+    /** 16-bit PCM → 預先載入的 AudioTrack（MODE_STATIC）；失敗回傳 null（原因寫入 log） */
+    private fun makeClipPcm(channels: Int, rate: Int, pcm: ByteArray, label: String): Clip? {
         if (pcm.isEmpty()) return null
         return try {
             val format = android.media.AudioFormat.Builder()
@@ -463,13 +624,14 @@ class MainActivity: FlutterActivity() {
      * 播放預先載入的聲音；0.4 秒後檢查有沒有真的播出。
      * 沒有播出（位置沒前進）時呼叫 fallback，並寫入 log。回傳 false 表示這次無法開始播放。
      */
-    private fun playClip(clip: Clip, label: String, fallback: () -> Unit): Boolean {
+    private fun playClip(clip: Clip, label: String, focusMs: Long = 3000, fallback: () -> Unit): Boolean {
         val t = clip.track
+        if (t !== tdxTrack) stopTdxTrack() // 其他提醒（起步、近距離、巡航解除…）優先：停掉正在播的 TDX 語音
         return try {
             if (t.playState != android.media.AudioTrack.PLAYSTATE_STOPPED) t.stop()
             t.reloadStaticData() // 從頭播放
             forceSpeaker(t)
-            requestAlertFocus()
+            requestAlertFocus(focusMs)
             t.play()
             mainHandler.postDelayed({
                 try {
@@ -591,7 +753,7 @@ class MainActivity: FlutterActivity() {
     } catch (_: Exception) { "未知" }
 
     /** 播放期間要求短暫音訊焦點（可壓低音樂）；播完放掉 */
-    private fun requestAlertFocus() {
+    private fun requestAlertFocus(holdMs: Long = 3000) {
         try {
             val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -605,7 +767,7 @@ class MainActivity: FlutterActivity() {
                     android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
             }
             // 提醒最長約 2 秒：3 秒後放掉（預先載入的 AudioTrack 沒有播完回呼）
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ abandonAlertFocus() }, 3000)
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ abandonAlertFocus() }, holdMs)
         } catch (_: Exception) {}
     }
 
@@ -624,6 +786,7 @@ class MainActivity: FlutterActivity() {
 
     /** TTS 即時語音（預先合成的 WAV 還沒好時才用）；回傳 speak() 的結果 */
     private fun speakNow(e: android.speech.tts.TextToSpeech, text: String): Int {
+        stopTdxTrack() // 起步提醒的即時語音優先
         requestAlertFocus()
         return e.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "opview-stopgo")
     }
@@ -745,6 +908,7 @@ class MainActivity: FlutterActivity() {
         beepClip?.track?.release()
         beepClip = null
         voiceClips.values.forEach { it.track.release() }
+        stopTdxTrack()
         voiceClips.clear()
         wavPlayer?.release()
         wavPlayer = null
@@ -1055,6 +1219,14 @@ class MainActivity: FlutterActivity() {
                     }
                     result.success(true)
                 }
+                // TDX 語音播報（v2.0.11）：先初始化引擎 / 播一則
+                "tdxVoicePrepare" -> {
+                    tdxSegments = call.argument<List<String>>("texts") ?: emptyList()
+                    if (tts == null) speakAlert("") else cacheTdxVoices() // 引擎就緒時會自己呼叫 cacheTdxVoices
+                    result.success(true)
+                }
+                "tdxSpeak" -> result.success(playTdx(call.argument<String>("text") ?: "",
+                    call.argument<List<String>>("segments") ?: emptyList()))
                 "alertSound" -> {
                     val mode = call.argument<String>("mode") ?: "beep"
                     val text = call.argument<String>("text") ?: ""

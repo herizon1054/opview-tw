@@ -40,12 +40,14 @@ void main() {
     }
   });
 
-  test('mode passes only with 20% margin under the auto-downgrade threshold', () {
-    // 中：門檻 900 → 中位數 ≤ 720
-    expect(summarizeMode('mid', _seg('mid', 8, 700), const []).pass, isTrue);
-    final slow = summarizeMode('mid', _seg('mid', 8, 760), const []);
+  test('mode passes only with 30% margin under the auto-downgrade threshold (offline test)', () {
+    expect(perfMargin, .7);
+    // 中：門檻 900 → 中位數 ≤ 630
+    expect(summarizeMode('mid', _seg('mid', 8, 620), const []).pass, isTrue);
+    final slow = summarizeMode('mid', _seg('mid', 8, 660), const []);
     expect(slow.pass, isFalse);
-    expect(slow.reason, contains('720'));
+    expect(slow.reason, contains('630'));
+    expect(slow.reason, contains('70%'));
     // 中位數過關但 P90 超過門檻（偶爾很慢）
     final spiky = summarizeMode('mid', [..._seg('mid', 7, 500), ..._seg('mid', 2, 1200)], const []);
     expect(spiky.nativeMedian, 500);
@@ -61,11 +63,11 @@ void main() {
   test('recommendation picks the highest passing mode', () {
     // 高階手機：全部過 → 最高
     expect(_report({'ultra': 200, 'high': 210, 'mid': 120, 'low': 120}).recommended, 'ultra');
-    // 最高門檻 450（×0.8 = 360）不過、高過 → 高
+    // 最高門檻 450（×0.7 = 315）不過、高過 → 高
     expect(_report({'ultra': 400, 'high': 400, 'mid': 220, 'low': 220}).recommended, 'high');
-    // 車機：兩塊太慢（高門檻 900 → 720）、一塊 500 → 中
+    // 車機：兩塊太慢（高門檻 900 → 630）、一塊 500 → 中
     expect(_report({'ultra': 1000, 'high': 1000, 'mid': 500, 'low': 500}).recommended, 'mid');
-    // 一塊也要 1000（中 720 不過、低 1200 過）→ 低
+    // 一塊也要 1000（中 630 不過、低 1050 過）→ 低
     expect(_report({'ultra': 2000, 'high': 2000, 'mid': 1000, 'low': 1000}).recommended, 'low');
     // 都不過 → null，報告建議關閉
     final none = _report({'ultra': 3000, 'high': 3000, 'mid': 1600, 'low': 1600});
@@ -88,6 +90,13 @@ void main() {
     expect(text, contains('建議：辨識性能「最高」'));
     expect(text, contains('ABBA'));
     expect(r.hot, isFalse);
+  });
+
+  test('report says it is the offline test and explains the 70% margin', () {
+    final text = _report({'ultra': 200, 'high': 210, 'mid': 120, 'low': 120}).toText();
+    expect(text, contains('離線'));
+    expect(text, contains('70%'));
+    expect(text, contains('不代表實際辨識率'));
   });
 
   test('report warns when the phone heats up during the test', () {

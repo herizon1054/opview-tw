@@ -9,6 +9,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'stop_go_alerts.dart';
+import 'tdx/tdx_voice.dart' show tdxVoiceAllSegments;
 
 enum AlertSoundMode { mute, voice, beep }
 
@@ -83,6 +84,41 @@ Future<void> playTdxDropBeep() async {
     return; // 測試 / 非 Android
   }
   debugPrint('[opview] 國道車速驟降提醒聲：$status');
+}
+
+/// TDX 語音播報（v2.0.11）：試聽 / 實際播報的最近一次結果（設定頁試聽按鈕下方顯示；也寫入 log）
+final lastTdxVoiceStatus = ValueNotifier<String?>(null);
+
+/// 試聽用的播報稿（片段）
+const tdxVoiceSampleSegments = ['前方1公里', '有事故，請減速注意'];
+
+/// 預先合成 TDX 語音的所有片段（參考前車起步提醒：App 打開、設定開啟時呼叫）。
+/// Android 端把每段合成成 WAV 存在手機（已經有的不重做），播放時接起來播；沒合成好的改用即時語音
+Future<void> prepareTdxVoice() async {
+  try {
+    await _channel.invokeMethod('tdxVoicePrepare', {'texts': tdxVoiceAllSegments()});
+  } on PlatformException catch (e) {
+    debugPrint('[opview] TDX 語音播報準備失敗：${e.message}');
+  } on MissingPluginException {
+    // 測試 / 非 Android
+  }
+}
+
+/// 播一則 TDX 語音（[segments] 接起來就是整句）。Android：片段都預先合成好 → 接起來直接播；
+/// 否則即時合成整句、排在正在播的語音之後。起步提醒等其他提醒播放時會停掉正在播的 TDX 語音
+Future<void> playTdxVoice(List<String> segments) async {
+  final text = segments.join();
+  String status;
+  try {
+    final r = await _channel.invokeMethod<Object?>('tdxSpeak', {'text': text, 'segments': segments});
+    status = r is String ? r : '已送出';
+  } on PlatformException catch (e) {
+    status = '播放失敗：${e.message}';
+  } on MissingPluginException {
+    return; // 測試 / 非 Android
+  }
+  lastTdxVoiceStatus.value = status;
+  debugPrint('[opview] TDX 語音播報「$text」：$status');
 }
 
 /// 巡航解除：滴滴兩聲（Android 端程式產生 2.0 kHz、80 ms ×2，類似豐田解除定速；不受起步提醒聲音設定影響）

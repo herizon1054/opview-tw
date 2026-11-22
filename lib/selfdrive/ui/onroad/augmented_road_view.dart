@@ -24,8 +24,6 @@ import 'cluster_hud.dart';
 import '../settings/viewer_settings_dialog.dart';
 import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/services/object_detection.dart';
-import 'package:opview/services/detector_perf.dart' show PerfReport;
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'lane_model_view.dart' show LaneModelView;
 import 'package:opview/services/comma_experimental_api.dart';
 import 'package:opview/services/comma_auto_hold_api.dart';
@@ -145,69 +143,11 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   void _addDetectListeners() {
     ObjectDetectionService.instance.fallback.addListener(_onDetectFallback);
     ObjectDetectionService.instance.downgrade.addListener(_onDetectDowngrade);
-    ObjectDetectionService.instance.perf.addListener(_onPerf);
   }
 
   void _removeDetectListeners() {
     ObjectDetectionService.instance.fallback.removeListener(_onDetectFallback);
     ObjectDetectionService.instance.downgrade.removeListener(_onDetectDowngrade);
-    ObjectDetectionService.instance.perf.removeListener(_onPerf);
-  }
-
-  /// 效能測試（v2.0.11）：測試中顯示進度列（可取消），結束顯示報告、無法開始 / 中止時提示原因
-  bool _perfBarShown = false;
-  void _onPerf() {
-    final svc = ObjectDetectionService.instance;
-    final p = svc.perf.value;
-    if (!mounted || p == null) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final messenger = ScaffoldMessenger.maybeOf(context);
-      if (p.running) {
-        if (_perfBarShown) return; // 進度文字由 SnackBar 內的 ValueListenableBuilder 自己更新
-        _perfBarShown = true;
-        messenger
-          ?..hideCurrentSnackBar()
-          ..showSnackBar(SnackBar(
-            duration: const Duration(minutes: 10),
-            content: ValueListenableBuilder<PerfProgress?>(valueListenable: svc.perf, builder: (_, v, __) =>
-              Text(v != null && v.running
-                  ? '效能測試：辨識性能「${v.modeLabel}」（第 ${v.step} / ${v.steps} 段${v.warmup ? '，暖機' : ''}），'
-                    '剩約 ${v.remaining.inSeconds} 秒。請保持這個畫面'
-                  : '效能測試結束')),
-            action: SnackBarAction(label: '取消', onPressed: () => svc.cancelPerfTest())));
-        return;
-      }
-      if (_perfBarShown) {
-        _perfBarShown = false;
-        messenger?.hideCurrentSnackBar();
-      }
-      svc.perf.value = null; // 已處理（避免重建時重複顯示）
-      if (p.error != null) {
-        messenger?.showSnackBar(SnackBar(content: Text('效能測試：${p.error}'), duration: const Duration(seconds: 6)));
-      }
-      if (p.report != null) _showPerfReport(p.report!);
-    });
-  }
-
-  Future<void> _showPerfReport(PerfReport r) async {
-    final text = r.toText();
-    await showDialog<void>(context: context, builder: (ctx) => AlertDialog(
-      title: Text('效能測試：${r.summary}', style: const TextStyle(fontSize: 17)),
-      content: SingleChildScrollView(child: SelectableText(text, style: const TextStyle(fontSize: 13, height: 1.35))),
-      actions: [
-        TextButton(onPressed: () {
-          Clipboard.setData(ClipboardData(text: text));
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('已複製效能測試報告'),
-            duration: Duration(seconds: 2)));
-        }, child: const Text('複製')),
-        TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('關閉')),
-        if (r.recommended != null && r.recommended != widget.settings?.detectorMode)
-          FilledButton(onPressed: () {
-            widget.settings?.setDetectorMode(r.recommended!);
-            Navigator.of(ctx).pop();
-          }, child: Text('套用「${r.recommendedLabel}」')),
-      ]));
   }
 
   /// 辨識性能太慢：自動降一級（最高 → 高 → 中 → 低）並提示

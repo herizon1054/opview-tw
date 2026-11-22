@@ -9,6 +9,7 @@ import 'package:opview/services/proximity_alert.dart';
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:opview/services/tdx/tdx_traffic_core.dart' show tdxDistText, tdxDropAheadM, tdxDropDeltaKph;
+import 'package:opview/services/tdx/tdx_voice.dart' show TdxVoiceItem;
 
 // -- constants --
 
@@ -242,6 +243,12 @@ class UIState extends ChangeNotifier {
     ];
   }
 
+  /// 語音播報用的回堵數字（車速固定 km/h，播報稿說「公里」），沒有為 null（v2.0.11）
+  ({double d, double len, bool open, int avg, int min})? get tdxQueueKph {
+    final q = _tdxAlive ? _tdxQueue : null;
+    return q == null ? null : (d: q.d, len: q.len, open: q.open, avg: q.avg, min: q.min);
+  }
+
   /// 路況卡用的回堵數字（車速為目前單位），沒有為 null
   ({double d, double len, bool open, int avg, int min})? get tdxQueueInfo {
     final q = _tdxAlive ? _tdxQueue : null;
@@ -419,8 +426,18 @@ class UIState extends ChangeNotifier {
     _tdxDropOn = on;
   }
 
+  /// TDX 語音播報（v2.0.11）：道路種類（'Freeway' / 'Highway' / 'City'，不在路段上 null）、路徑前方的事件（近的在前）
+  String? tdxAuth;
+  List<TdxVoiceItem> tdxVoiceItems = const [];
+  /// 每次 TDX 更新發出一次（app.dart 的語音播報排程監聽）
+  final _tdxUpdates = StreamController<void>.broadcast();
+  Stream<void> get tdxUpdates => _tdxUpdates.stream;
+
   void applyTdx(Map<String, dynamic> data) {
     lastTdxAt = DateTime.now();
+    final auth = data['auth'];
+    tdxAuth = auth is String ? auth : null;
+    tdxVoiceItems = TdxVoiceItem.listFrom(data['voice']);
     final speed = data['nextSpeed'];
     _tdxNextSpeedRaw = speed is num && speed.isFinite ? speed.toInt() : -1;
     final congestion = data['congestion'];
@@ -448,6 +465,7 @@ class UIState extends ChangeNotifier {
         ? (d: (l['d'] as num).toDouble(), speeds: [for (final v in l['speeds'] as List) if (v is num) v.toInt()])
         : null;
     _checkTdxDrop(lastTdxAt!);
+    _tdxUpdates.add(null);
     // no notify — picked up on next modelV2（未連線時畫面本來就不顯示 TDX）
   }
 
@@ -460,6 +478,8 @@ class UIState extends ChangeNotifier {
     _tdxQueue = null;
     _tdxLanes = null;
     _tdxDropOn = false;
+    tdxAuth = null;
+    tdxVoiceItems = const [];
   }
 
   static const _tdxCongestionNames = ['unknown', 'smooth', 'slow', 'congested'];
@@ -480,6 +500,9 @@ class UIState extends ChangeNotifier {
 
   // connection state — drives "Connecting..." overlay + screen wake lock
   bool isConnected = false;
+
+  /// 離線重播（效能測試的離線測試，v2.0.11）：不觸發全域的提醒（停等提醒、近距離警示）與聲音
+  bool replay = false;
 
   // rolling status log shown on the connecting overlay (newest last)
   final List<String> connectionLog = [];
@@ -615,11 +638,13 @@ class UIState extends ChangeNotifier {
       debugPrint('[opview] 近距離警示：comma 端 modelV2 沒有 leadsV3（webrtcd 未更新），警示不會觸發');
     }
 
-    StopGoAlerts.instance.update(this); // 前車起步 / 綠燈起步 / 停等計時（20 Hz）
-    ProximityAlert.instance.update(ProximityInput(
-      vEgo: vEgo, leadX: visionLeadX, leadY: visionLeadY, leadProb: visionLeadProb,
-      pathX: pathX, pathY: pathY,
-    ));
+    if (!replay) {
+      StopGoAlerts.instance.update(this); // 前車起步 / 綠燈起步 / 停等計時（20 Hz）
+      ProximityAlert.instance.update(ProximityInput(
+        vEgo: vEgo, leadX: visionLeadX, leadY: visionLeadY, leadProb: visionLeadProb,
+        pathX: pathX, pathY: pathY,
+      ));
+    }
     _notify();  // data-driven: render on modelV2 arrival
   }
 

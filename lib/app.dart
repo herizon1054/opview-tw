@@ -18,6 +18,7 @@ import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/services/stop_go_alerts.dart';
 import 'package:opview/services/proximity_alert.dart';
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
+import 'package:opview/services/tdx/tdx_voice.dart';
 import 'package:opview/services/line_notifications.dart';
 import 'package:opview/services/alert_sound.dart';
 import 'package:opview/services/app_log.dart';
@@ -43,6 +44,12 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   StreamSubscription<StopGoKind>? _stopGoSub;
   StreamSubscription<ProximityTarget>? _proximitySub;
   StreamSubscription<String>? _tdxDropSub;
+  StreamSubscription<void>? _tdxVoiceSub;
+  /// TDX 語音播報排程（v2.0.11）
+  final _tdxVoice = TdxVoiceAnnouncer();
+  /// 其他提醒聲音最近一次播放（TDX 語音在這之後 4 秒內先不播）
+  DateTime? _otherSoundAt;
+  void _markOtherSound() => _otherSoundAt = DateTime.now();
   StreamSubscription<void>? _disengageSub;
   StreamSubscription<void>? _autoHoldSoundSub;
   StreamSubscription<bool>? _autoHoldSupportSub;
@@ -83,6 +90,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _syncBackgroundWish();
     prepareStopGoSounds(_settings.alertSound);
     prepareAutoHoldSound(_settings.autoHoldSound);
+    if (_settings.tdx && _settings.tdxVoice) prepareTdxVoice();
     _uiState.notifyNow();
     _updatePipOffer();
   }
@@ -133,6 +141,18 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _inBackground = false;
     _connectionManager.backgroundMode = false;
     debugPrint('[opview] 背景執行結束：回到前景');
+  }
+
+  /// TDX 語音播報：這次要播哪一則（[TdxVoiceAnnouncer]）。openpilot 警示中、其他提醒剛播過時先不播
+  void _onTdxUpdate() {
+    if (!_settings.tdx || !_settings.tdxVoice || !_uiState.isConnected) return;
+    final now = DateTime.now();
+    final other = _otherSoundAt;
+    final busy = _uiState.alertSize != 0 || (other != null && now.difference(other) < tdxVoiceAfterOther);
+    final q = _uiState.tdxQueueKph;
+    final text = _tdxVoice.update(now: now, auth: _uiState.tdxAuth, items: _uiState.tdxVoiceItems,
+        queue: q == null ? null : (d: q.d, len: q.len, avg: q.avg, open: q.open), busy: busy);
+    if (text != null) playTdxVoice(_tdxVoice.lastSegments);
   }
 
   // TDX 路況（手機內建）：只在 opview 畫面、TDX 開啟、串流沒暫停時抓（見 tdx_traffic_service.dart）
@@ -191,19 +211,39 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _loadSettings();
     _connectionManager.start();
     // 前車起步 / 綠燈起步：聲音在直向、橫向都播放
-    _stopGoSub = StopGoAlerts.instance.events.listen((k) => playStopGoSound(k, _settings.alertSound));
-    // 近距離警示：一律嗶一聲（不受起步提醒的聲音設定影響）
-    _proximitySub = ProximityAlert.instance.events.listen((_) => playProximityBeep());
-    // 國道車速驟降（TDX）：開關在顯示設定
-    _tdxDropSub = _uiState.tdxDropEvents.listen((_) {
-      if (_settings.tdx && _settings.tdxDropBeep) playTdxDropBeep();
+    _stopGoSub = StopGoAlerts.instance.events.listen((k) {
+      if (_settings.alertSound != AlertSoundMode.mute) _markOtherSound();
+      playStopGoSound(k, _settings.alertSound);
     });
+    // 近距離警示：一律嗶一聲（不受起步提醒的聲音設定影響）
+    _proximitySub = ProximityAlert.instance.events.listen((_) {
+      _markOtherSound();
+      playProximityBeep();
+    });
+    // 國道車速驟降（TDX）：開關在顯示設定；TDX 語音播報開啟時改用語音
+    _tdxDropSub = _uiState.tdxDropEvents.listen((_) {
+      if (!_settings.tdx || !_settings.tdxDropBeep) return;
+      final q = _uiState.tdxQueueKph;
+      if (_settings.tdxVoice && q != null) {
+        _tdxVoice.spokeElsewhere(DateTime.now()); // 算進語音播報的間隔
+        playTdxVoice(tdxDropVoiceSegments(q.d, q.min));
+      } else {
+        playTdxDropBeep();
+      }
+    });
+    // TDX 語音播報（v2.0.11）：每次 TDX 更新（約每秒）排程一次；開關在顯示設定，要連上 comma
+    _tdxVoiceSub = _uiState.tdxUpdates.listen((_) => _onTdxUpdate());
     // 巡航解除：滴滴兩聲（開關在顯示設定；關閉時畫面也不顯示，見 UIState.disengageAlert）
     _disengageSub = _uiState.disengageEvents.listen((_) {
-      if (_settings.disengageAlert) playDisengageBeep();
+      if (!_settings.disengageAlert) return;
+      _markOtherSound();
+      playDisengageBeep();
     });
     // 自動煞車維持：進入「煞車保持中」播一次（顯示設定選語音 / 貓叫聲；不需開啟按鈕也會播）
-    _autoHoldSoundSub = _uiState.autoHoldHoldEvents.listen((_) => playAutoHoldSound(_settings.autoHoldSound));
+    _autoHoldSoundSub = _uiState.autoHoldHoldEvents.listen((_) {
+      if (_settings.autoHoldSound != AutoHoldSoundMode.mute) _markOtherSound();
+      playAutoHoldSound(_settings.autoHoldSound);
+    });
     // 車款是否支援 Auto Hold：記住 comma 的判斷，設定畫面據此顯示 / 隱藏 Auto Hold 選項
     _autoHoldSupportSub = _uiState.autoHoldSupportEvents.listen(_settings.setAutoHoldSupported);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -216,6 +256,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _stopGoSub?.cancel();
     _proximitySub?.cancel();
     _tdxDropSub?.cancel();
+    _tdxVoiceSub?.cancel();
     _disengageSub?.cancel();
     _autoHoldSoundSub?.cancel();
     _autoHoldSupportSub?.cancel();

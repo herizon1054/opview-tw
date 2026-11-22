@@ -411,8 +411,12 @@ class TdxEvent {
   final double? dir; // TDX 標示的行車方向（度），未標示為 null
   final List<String> roads;
   final String id;
+  /// TDX EventType（1 事故、2 施工、3 壅塞、4 特殊事件、5 管制、6 災變；其他 / 沒有為 null）。語音播報用（v2.0.11）
+  final int? code;
+  /// Impact.Description 全文（[text] 只留 16 字內的；語音播報比對關鍵字用）
+  final String desc;
   const TdxEvent({required this.lat, required this.lon, required this.kind, required this.title,
-    required this.text, required this.dir, required this.roads, required this.id});
+    required this.text, required this.dir, required this.roads, required this.id, this.code, this.desc = ''});
 }
 
 List<String> _eventRoads(Map loc) {
@@ -454,9 +458,12 @@ List<TdxEvent> tdxLiveEvents(Object? j, double nowWall) {
     final imp = e['Impact'] is Map ? e['Impact'] as Map : const {};
     final text = (imp['Description'] is String ? imp['Description'] as String : '').trim();
     final type = e['EventType'];
+    final code = type is num ? type.toInt() : int.tryParse('$type');
     out.add(TdxEvent(
       lat: pts.first.$2, lon: pts.first.$1,
-      kind: tdxEventKind[type is num ? type.toInt() : int.tryParse('$type')] ?? '狀況',
+      kind: tdxEventKind[code] ?? '狀況',
+      code: tdxEventKind.containsKey(code) ? code : null,
+      desc: text,
       title: (e['EventTitle'] is String ? e['EventTitle'] as String : '').trim(),
       text: text.length <= 16 ? text : '',
       dir: _dirZh[dirn],
@@ -570,6 +577,11 @@ Map<String, dynamic> tdxReport({
     'nextName': slowest != null && sections != null ? sections.nameOf(slowest.sid) : roadName,
     'congestion': tdxCongestionOf(kind, next),
     'events': [for (final s in sel) {'description': s, 'isCurrentSection': isCurrent}],
+    // 語音播報（v2.0.11）：路徑上前方的事件（近的在前，最多 5 個）、結構化資料
+    'voice': [
+      for (final c in cand.take(5))
+        {'id': c.$2.id, 'code': c.$2.code, 'title': c.$2.title, 'desc': c.$2.desc, 'd': c.$1},
+    ],
     // 國道擴充（2026-11-12）
     'queue': queue == null ? null
         : {'d': queue.d, 'len': queue.len, 'avg': queue.avg, 'min': queue.min, 'open': queue.open},

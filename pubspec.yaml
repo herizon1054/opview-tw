@@ -43,3 +43,6 @@ flutter:
     - assets/icons/
     # 關於 → 開源授權：opview、openpilot（MIT）、Apache-2.0（EfficientDet-Lite0 模型、LiteRT）全文
     - assets/licenses/
+    # 效能測試的離線測試（v2.0.11）：rlog 抽出的 30 秒畫面資料（不含 GPS）＋ 12 張合成的 1280×720 道路畫面
+    - assets/perf_test/
+    - assets/perf_test/frames/

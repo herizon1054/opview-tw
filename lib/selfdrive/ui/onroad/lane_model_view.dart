@@ -3,7 +3,7 @@
 // 「車型 3D 辨識」開啟時取代所有道路畫面的相機影像：一般畫面（直向 / 橫向）與橫向 HUD 三種樣式的中央。
 //   ・虛擬追車視角：攝影機在本車後方 24 m、高 7 m、俯角 0.27 rad；遠處距離平滑壓縮（約 15 m 起過渡到 0.6 倍），只畫到 50 m，
 //     讓遠處的前車不會小到看不見（車道線與目標用同一個壓縮，位置關係不變）。
-//     目標顯示距離：前車 L1 90 m、其他周圍目標 50 m（v2.0.11）
+//     目標顯示距離：前車 L1 150 m、其他周圍目標 50 m（v2.0.11）
 //   ・三條車道：照 modelV2 的 4 條車道線（laneLines[0]–[3]，機率 ≥ 0.3）實際位置畫，跟目標同一個座標（本車為原點、右正），
 //     旁邊車輛在哪條車道就畫在哪條車道。看不到的線用相鄰線 ± 車道寬補（車道寬取 laneLines[1]、[2] 在 10 m 處的間距，
 //     限制 2.8–4.2 m，否則 3.6 m，慢慢平滑）；4 條都看不到才退回「模型路徑 ± 車道寬」。
@@ -356,8 +356,37 @@ class LaneLines {
   final bool fromModel;
   /// 左 / 右側沒有車道：[l0] / [l3] 是路緣（不是車道線）
   final bool noLeft, noRight;
-  const LaneLines(this.l0, this.l1, this.l2, this.l3, this.fromModel, {this.noLeft = false, this.noRight = false});
+  /// 外側線的路緣比例 0–1（0 = 白色車道線、1 = 紅色路緣；切換時 0.4 秒漸變，見 [_LaneStability]）
+  final double edgeMixL, edgeMixR;
+  const LaneLines(this.l0, this.l1, this.l2, this.l3, this.fromModel, {this.noLeft = false, this.noRight = false,
+    double? edgeMixL, double? edgeMixR})
+      : edgeMixL = edgeMixL ?? (noLeft ? 1 : 0), edgeMixR = edgeMixR ?? (noRight ? 1 : 0);
 }
+
+/// 畫面用的防跳動狀態（v2.0.11，2026-11-22 依使用者回報：停車時路緣與車道數跳來跳去）。
+/// openpilot 的畫法是車道線透明度 = 機率、路緣透明度 = 1 − 標準差，不做「有 / 沒有」的二選一，所以模型抖動時只會稍微變淡變濃；
+/// opview 的 3D 畫面要決定「畫幾條車道、外側是路緣還是車道線」，所以改成：
+///   ① 機率、標準差先做時間平滑（時間常數 0.5 秒）再判斷，並有進出門檻（車道線 0.35 進 / 0.25 出，路緣標準差 0.9 進 / 1.1 出）
+///   ② 「旁邊沒車道（畫路緣）」要連續成立 1.5 秒才切換
+///   ③ 停車（< 0.5 m/s）時不切換：停車時模型輸出抖動最大，路口機車、行人、斑馬線最容易讓路緣忽近忽遠
+///   ④ 外側線白 ↔ 紅、內側線虛 ↔ 實用 0.4 秒漸變，不會一幀跳過去
+/// 只在畫面（smooth = true）用；測試（smooth = false）維持逐幀判斷，結果才可預期
+class _LaneStability {
+  final probS = List<double?>.filled(4, null);
+  final stdS = List<double?>.filled(2, null);
+  final lineOn = List<bool>.filled(4, false);
+  final edgeOn = List<bool>.filled(2, false);
+  final noLane = [false, false];
+  final since = <DateTime?>[null, null];
+  final mix = [0.0, 0.0];
+  /// 已經有過一次判斷（第一次不受停車凍結、不等 1.5 秒）
+  bool init = false;
+}
+var _stab = _LaneStability();
+
+/// 指數平滑（依實際經過時間，和更新頻率無關）
+double _ema(double? prev, double x, double dt, double tau) =>
+    prev == null ? x : prev + (x - prev) * (1 - math.exp(-dt / tau));
 
 /// 路緣判定的遲滯（上一次是否判定為「旁邊沒車道」）
 bool _noLeftLane = false, _noRightLane = false;
@@ -365,7 +394,12 @@ bool _noLeftLane = false, _noRightLane = false;
 /// 測試用：重設路緣判定的遲滯
 void resetLaneEdgeState() {
   _noLeftLane = false; _noRightLane = false; _polyState.clear(); _settled.clear(); _settledAt = null;
+  _stab = _LaneStability();
 }
+
+/// 防跳動用的常數（見 [_LaneStability]）
+const _probTau = .5, _lineOnProb = .35, _lineOffProb = .25, _edgeOnStd = .9, _edgeOffStd = 1.1;
+const _noLaneHold = Duration(milliseconds: 1500), _edgeFade = .4, _stoppedSpeed = .5;
 
 /// 路緣離本車道線多近就算「旁邊沒車道」（m）：進入 2.6、離開 3.0（防閃爍）
 const _noLaneEnter = 2.6, _noLaneExit = 3.0;
@@ -375,10 +409,25 @@ const _noLaneEnter = 2.6, _noLaneExit = 3.0;
 /// [smooth]：車道線做柔化（[_settleLine]：重新擬合＋時間平滑；畫面用。測試不平滑，結果才可預期）
 LaneLines laneLinesFrom(UIState s, double laneW, double Function(double) center,
     {bool stale = false, bool smooth = false}) {
-  bool ok(int i) => !stale && s.laneLineProbs.length > i && s.laneLineProbs[i] >= .3 &&
+  // 畫面用（smooth）：依實際經過時間平滑、停車時不切換（見 [_LaneStability]）
+  final live = smooth && !stale;
+  final now = DateTime.now();
+  final dt = !live || _settledAt == null ? 1.0
+      : (now.difference(_settledAt!).inMicroseconds / 1e6).clamp(0.0, 1.0).toDouble();
+  if (live) _settledAt = now;
+  final hold = live && _stab.init && s.vEgo < _stoppedSpeed; // 停車：維持上一次的判斷
+  bool valid(int i) => !stale && s.laneLineProbs.length > i &&
       s.laneLineX[i].length > 2 && s.laneLineY[i].length == s.laneLineX[i].length;
+  final on = List<bool>.generate(4, (i) {
+    if (!valid(i)) return false;
+    final raw = s.laneLineProbs[i];
+    if (!live) return raw >= .3;
+    final p = _stab.probS[i] = _ema(_stab.probS[i], raw, dt, _probTau);
+    if (!hold) _stab.lineOn[i] = _stab.lineOn[i] ? p >= _lineOffProb : p >= _lineOnProb;
+    return _stab.lineOn[i];
+  });
   double Function(double)? line(int i) =>
-      ok(i) ? _fitLine(s.laneLineX[i], s.laneLineY[i], smoothKey: smooth ? i : null) : null;
+      on[i] ? _fitLine(s.laneLineX[i], s.laneLineY[i], smoothKey: smooth ? i : null) : null;
   final m1 = line(1), m2 = line(2);
   final fromModel = m1 != null || m2 != null;
   late final double Function(double) l1, l2;
@@ -397,27 +446,58 @@ LaneLines laneLinesFrom(UIState s, double laneW, double Function(double) center,
   final double Function(double) lane0 = m0 != null && _widthOk(l1, m0, false) ? m0 : (d) => l1(d) - laneW;
   final double Function(double) lane3 = m3 != null && _widthOk(l2, m3, true) ? m3 : (d) => l2(d) + laneW;
   // 路緣（roadEdges[0] 左、[1] 右；標準差 < 1 才用）：離本車道線不到 2.6 m（容不下一個車道）→ 那一側沒有車道
-  bool edgeOk(int i) => !stale && fromModel && s.roadEdgeStds.length > i && s.roadEdgeStds[i] < 1 &&
-      s.roadEdgeX[i].length > 2 && s.roadEdgeY[i].length == s.roadEdgeX[i].length;
+  bool edgeOk(int i) {
+    if (stale || !fromModel || s.roadEdgeStds.length <= i ||
+        s.roadEdgeX[i].length <= 2 || s.roadEdgeY[i].length != s.roadEdgeX[i].length) {
+      return false;
+    }
+    final raw = s.roadEdgeStds[i];
+    if (!live) return raw < 1;
+    final sd = _stab.stdS[i] = _ema(_stab.stdS[i], raw, dt, _probTau);
+    if (!hold) _stab.edgeOn[i] = _stab.edgeOn[i] ? sd < _edgeOffStd : sd < _edgeOnStd;
+    return _stab.edgeOn[i];
+  }
   final edgeFits = [for (var i = 0; i < 2; i++)
     edgeOk(i) ? _fitLine(s.roadEdgeX[i], s.roadEdgeY[i], smoothKey: smooth ? 4 + i : null) : null];
   double edgeY(int i, double d) => edgeFits[i]?.call(d) ?? 0;
   const ref = 10.0; // 判定用的距離
-  final noLeft = edgeFits[0] != null && l1(ref) - edgeY(0, ref) < (_noLeftLane ? _noLaneExit : _noLaneEnter);
-  final noRight = edgeFits[1] != null && edgeY(1, ref) - l2(ref) < (_noRightLane ? _noLaneExit : _noLaneEnter);
-  if (!stale) { _noLeftLane = noLeft; _noRightLane = noRight; }
+  final rawLeft = edgeFits[0] != null && l1(ref) - edgeY(0, ref) < (_noLeftLane ? _noLaneExit : _noLaneEnter);
+  final rawRight = edgeFits[1] != null && edgeY(1, ref) - l2(ref) < (_noRightLane ? _noLaneExit : _noLaneEnter);
+  // 畫面用：連續成立 1.5 秒才切換、停車時不切換
+  bool settle(int side, bool raw) {
+    if (!live) return raw;
+    final cur = _stab.noLane[side];
+    if (raw == cur || hold) {
+      _stab.since[side] = null;
+      return cur;
+    }
+    final t0 = _stab.since[side] ??= now;
+    if (!_stab.init || now.difference(t0) >= _noLaneHold) {
+      _stab.noLane[side] = raw;
+      _stab.since[side] = null;
+    }
+    return _stab.noLane[side];
+  }
+  // 判定為「沒車道」但這一幀沒有路緣可畫 → 這一幀照車道線畫（判定保留）
+  final noLeft = settle(0, rawLeft) && edgeFits[0] != null;
+  final noRight = settle(1, rawRight) && edgeFits[1] != null;
+  if (!stale) { _noLeftLane = live ? _stab.noLane[0] : noLeft; _noRightLane = live ? _stab.noLane[1] : noRight; }
+  if (live) {
+    _stab.init = true;
+    final step = dt / _edgeFade;
+    _stab.mix[0] = (_stab.mix[0] + (noLeft ? step : -step)).clamp(0.0, 1.0).toDouble();
+    _stab.mix[1] = (_stab.mix[1] + (noRight ? step : -step)).clamp(0.0, 1.0).toDouble();
+  }
   // 路緣至少離本車道線 0.3 m（平滑取小 / 取大，交會處不折角）
   double Function(double) o0 = noLeft ? (d) => _softMin(edgeY(0, d), l1(d) - .3) : lane0;
   double Function(double) o3 = noRight ? (d) => _softMax(edgeY(1, d), l2(d) + .3) : lane3;
   var i1 = l1, i2 = l2;
-  if (smooth && !stale) {
-    final now = DateTime.now();
-    final dt = _settledAt == null ? 1.0 : (now.difference(_settledAt!).inMicroseconds / 1e6).clamp(0.0, 1.0).toDouble();
-    _settledAt = now;
+  if (live) {
     o0 = _settleLine(10, o0, dt); i1 = _settleLine(11, i1, dt);
     i2 = _settleLine(12, i2, dt); o3 = _settleLine(13, o3, dt);
   }
-  return LaneLines(o0, i1, i2, o3, fromModel, noLeft: noLeft, noRight: noRight);
+  return LaneLines(o0, i1, i2, o3, fromModel, noLeft: noLeft, noRight: noRight,
+      edgeMixL: live ? _stab.mix[0] : null, edgeMixR: live ? _stab.mix[1] : null);
 }
 
 /// 車道寬（m）：左右車道線 10 m 處的間距，限制 2.8–4.2，平滑
@@ -455,8 +535,9 @@ class LaneModelPainter extends CustomPainter {
 
   /// 車道線畫到 50 m（2026-11-20：原本 90 m；追車視角不需要看太遠，遠處車道線也最不穩）
   static const _far = 50.0;
-  /// 目標顯示距離（v2.0.11 依使用者需求）：前車 L1 最遠 90 m（原本 80），其他周圍目標 50 m（同車道畫的範圍）
-  static const leadMaxD = 90.0, aroundMaxD = 50.0;
+  /// 目標顯示距離（v2.0.11 依使用者需求）：前車 L1 最遠 150 m（原本 80，曾改 90），其他周圍目標 50 m（同車道畫的範圍）。
+  /// 150 m 經距離壓縮後約畫在 98 m 處：橫向 HUD 車寬約 34 px、直向約 19 px，仍在地平線下方
+  static const leadMaxD = 150.0, aroundMaxD = 50.0;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -500,10 +581,11 @@ class LaneModelPainter extends CustomPainter {
     if (!stale && state.rightBlindspot && !ln.noRight) _laneTint(canvas, cam, ln.l2, ln.l3, const Color(0x70FF3B30));
 
     // 車道線：外側實線、內側虛線（捲動）；旁邊沒車道時外側是紅色路緣，本車道那條線改實線
-    _solidLine(canvas, cam, ln.l0, ln.noLeft ? _roadEdgeColor : null);
-    _solidLine(canvas, cam, ln.l3, ln.noRight ? _roadEdgeColor : null);
-    if (ln.noLeft) { _solidLine(canvas, cam, ln.l1); } else { _dashedLine(canvas, cam, ln.l1); }
-    if (ln.noRight) { _solidLine(canvas, cam, ln.l2); } else { _dashedLine(canvas, cam, ln.l2); }
+    // 外側：白色車道線 ↔ 紅色路緣漸變；內側：虛線 ↔ 實線漸變（旁邊沒車道時本車道線是實線）
+    _outerLine(canvas, cam, ln.l0, ln.edgeMixL);
+    _outerLine(canvas, cam, ln.l3, ln.edgeMixR);
+    _innerLine(canvas, cam, ln.l1, ln.edgeMixL);
+    _innerLine(canvas, cam, ln.l2, ln.edgeMixR);
 
     // 方向燈：目標車道（相鄰車道中央）箭頭；那一側沒車道就不畫
     if (!stale && blinkOn) {
@@ -559,19 +641,34 @@ class LaneModelPainter extends CustomPainter {
       Paint()..color = color.withAlpha((color.a * 255 * alpha).round().clamp(0, 255)));
   }
 
-  void _solidLine(Canvas c, LaneCamera cam, double Function(double) line, [Color? color]) {
+  static const _laneLineColor = Color(0xE6E9EEF5);
+
+  void _solidLine(Canvas c, LaneCamera cam, double Function(double) line, [Color? color, double width = .16]) {
     for (var d = cam.near; d < _far; d += 6) {
-      _strip(c, cam, line, d, d + 6.2, color == null ? .16 : .2, color ?? const Color(0xE6E9EEF5));
+      _strip(c, cam, line, d, d + 6.2, width, color ?? _laneLineColor);
     }
   }
 
-  void _dashedLine(Canvas c, LaneCamera cam, double Function(double) line) {
+  void _dashedLine(Canvas c, LaneCamera cam, double Function(double) line, [double opacity = 1]) {
     final phase = odo % 10;
+    final color = _withOpacity(const Color(0xCCE9EEF5), opacity);
     for (var s = cam.near - 10 - phase; s < _far; s += 10) {
       final d0 = math.max(cam.near, s), d1 = s + 4;
       if (d1 <= d0) continue;
-      _strip(c, cam, line, d0, d1, .15, const Color(0xCCE9EEF5));
+      _strip(c, cam, line, d0, d1, .15, color);
     }
+  }
+
+  static Color _withOpacity(Color c, double k) => c.withAlpha((c.a * 255 * k).round().clamp(0, 255));
+
+  /// 外側線：[mix] 0 = 白色車道線、1 = 紅色路緣（寬 0.16 → 0.2 m），中間漸變
+  void _outerLine(Canvas c, LaneCamera cam, double Function(double) line, double mix) =>
+      _solidLine(c, cam, line, Color.lerp(_laneLineColor, _roadEdgeColor, mix), .16 + .04 * mix);
+
+  /// 本車道線：[mix] 0 = 虛線、1 = 實線（旁邊沒車道），中間兩種疊著漸變
+  void _innerLine(Canvas c, LaneCamera cam, double Function(double) line, double mix) {
+    if (mix < 1) _dashedLine(c, cam, line, 1 - mix);
+    if (mix > 0) _solidLine(c, cam, line, _withOpacity(_laneLineColor, mix));
   }
 
   void _laneTint(Canvas c, LaneCamera cam, double Function(double) yl, double Function(double) yr, Color color) {

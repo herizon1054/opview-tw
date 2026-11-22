@@ -81,6 +81,9 @@ class ObjectDetector private constructor(private val context: Context) {
         /// 只取車道上會遇到的類別（COCO 標籤索引：0 person、1 bicycle、2 car、3 motorcycle、5 bus、7 truck）
         private val WANTED = intArrayOf(0, 1, 2, 3, 5, 7)
         private val NAMES = mapOf(0 to "person", 1 to "bicycle", 2 to "car", 3 to "motorcycle", 5 to "bus", 7 to "truck")
+        /// 行人分數權重（v2.0.11 依使用者需求：機車太容易被認成行人 → 行人分數打五折再和其他類別比、再過門檻）。
+        /// 同一框機車 0.35、行人 0.5 → 行人算 0.25，改判機車；真正的行人原始分數要到門檻的 2 倍才顯示
+        private const val PERSON_WEIGHT = 0.5f
 
         private var instance: ObjectDetector? = null
 
@@ -610,7 +613,7 @@ class ObjectDetector private constructor(private val context: Context) {
             var best = -1; var bestScore = minScore
             val base = i * NUM_CLASSES
             for (c in WANTED) {
-                val s = scores.get(base + c)
+                val s = scores.get(base + c) * (if (c == 0) PERSON_WEIGHT else 1f)
                 if (s >= bestScore) { bestScore = s; best = c }
             }
             if (best < 0) continue

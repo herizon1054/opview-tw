@@ -28,6 +28,7 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
+import 'dart:typed_data' show Uint8List;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -359,8 +360,8 @@ class ObjectDetectionService {
   String? lastError;
   DateTime? lastResultAt;
 
-  // ── 效能測試（v2.0.11，見 detector_perf.dart）──
-  /// 測試進度與結果（augmented_road_view 監聽：進度列、結果對話框）
+  // ── 效能測試（v2.0.11，見 detector_perf.dart；只有離線測試）──
+  /// 測試進度與結果（離線測試畫面監聽：進度、結果對話框）
   final perf = ValueNotifier<PerfProgress?>(null);
   /// 最近一次的測試報告（設定頁顯示結論）
   PerfReport? lastPerfReport;
@@ -377,20 +378,45 @@ class ObjectDetectionService {
   double? _perfBattery0;
   String _perfDevice = '';
 
+  /// 離線測試（v2.0.11）：用內建的重播資料與畫面辨識，不連 comma、不必開車。
+  /// 期間忽略道路畫面傳來的 ensure / monitor3d（設定頁之下的道路畫面仍在），結束後恢復
+  bool _offline = false;
+  Future<Uint8List> Function()? _offlineFrame;
+  bool get offline => _offline;
+
   bool get perfRunning => _perfMode != null;
   /// 這一段的暖機時間內（切換模式後 3 秒）不記錄
   bool get _perfCounting => _perfMode != null && _perfSegAt != null &&
       DateTime.now().difference(_perfSegAt!) >= perfWarmup;
 
-  /// 現在能不能測（不能時回傳原因）
-  String? get perfBlocker {
-    if (!supported) return '只支援 Android';
-    if (perfRunning) return '測試中';
-    if (!_running || _state?.isConnected != true) return '請先連上 comma，並開啟車型 3D 辨識畫面';
-    if (!_timingsOn) return '請先回到車型 3D 辨識畫面';
-    if (frames < 2 || _needLoad) return '辨識還在啟動（載入模型、比速），稍候再試';
-    return null;
+  /// 開始離線測試：[state] = 重播用的 UIState（由測試畫面餵資料），[frame] = 每次辨識要用的 JPEG
+  void beginOffline(UIState state, Future<Uint8List> Function() frame) {
+    cancelPerfTest('改做離線測試');
+    if (_running) stop();
+    _offline = true;
+    _offlineFrame = frame;
+    _state = state;
+    _failed = false;
+    start();
+    monitor3d(true, force: true);
   }
+
+  /// 結束離線測試：停止、恢復道路畫面的辨識（道路畫面下一次重建時由 ensure 重新開始）
+  void endOffline() {
+    if (!_offline) return;
+    cancelPerfTest();
+    stop();
+    monitor3d(false, force: true);
+    _offline = false;
+    _offlineFrame = null;
+    _state = null;
+    perf.value = null;
+  }
+
+  /// 離線測試：模型載入、比速完成（已有 2 張結果）才能開始輪測
+  bool get offlineReady => _offline && _sessionFrames >= 2 && !_needLoad;
+  /// 這次開始（start）後成功辨識的張數
+  int _sessionFrames = 0;
 
   Future<Map<String, dynamic>> _thermal() async {
     try {
@@ -400,9 +426,10 @@ class ObjectDetectionService {
     }
   }
 
-  /// 開始效能測試：依 [perfPlan] 輪流用四種辨識性能實際辨識（ABBA、每段 15 秒），結束後產生報告
+  /// 開始效能測試（離線測試畫面呼叫；[beginOffline] 之後、[offlineReady] 時）：
+  /// 依 [perfPlan] 輪流用四種辨識性能實際辨識（ABBA、每段 15 秒），結束後產生報告
   Future<void> startPerfTest() async {
-    final block = perfBlocker;
+    final block = !_offline ? '只能在離線測試畫面執行' : perfRunning ? '測試中' : !offlineReady ? '辨識還在啟動' : null;
     if (block != null) {
       perf.value = PerfProgress(error: block);
       return;
@@ -417,7 +444,7 @@ class ObjectDetectionService {
     _perfStartAt = _perfSegAt = DateTime.now();
     _perfMode = perfPlan[0];
     _recentTotals.clear();
-    debugPrint('[opview] 車型 3D 辨識效能測試開始：$_perfDevice，硬體 $backend（設定 $accel）');
+    debugPrint('[opview] 車型 3D 辨識效能測試開始（離線）：$_perfDevice，硬體 $backend（設定 $accel）');
     _perfTimer?.cancel();
     _perfTimer = Timer.periodic(const Duration(milliseconds: 250), (_) => _perfStep());
     _perfStep();
@@ -487,6 +514,7 @@ class ObjectDetectionService {
   /// [want]：現在要不要辨識（設定開啟且有畫面）；[enabled]：設定「車型 3D 辨識」是否開啟
   void ensure(bool want, {bool? enabled, UIState? state, MediaStreamTrack? Function()? track, String? accel,
       String? mode}) {
+    if (_offline) return; // 離線測試中：道路畫面的請求先不管（結束後由 endOffline 交還）
     if (accel != null && accel != this.accel) _needLoad = true; // 改了會在下一張由原生端重新載入
     if (accel != null) this.accel = accel;
     if (mode != null && (_forcedMode == null || mode == _forcedMode)) { // 下一張生效
@@ -515,6 +543,7 @@ class ObjectDetectionService {
     _recentTotals.clear();
     _detectTimeouts = 0;
     _needLoad = true;
+    _sessionFrames = 0;
     final gen = ++_gen;
     debugPrint('[opview] 車型 3D 辨識開始');
     _schedule(gen, const Duration(milliseconds: 500));
@@ -542,8 +571,9 @@ class ObjectDetectionService {
   Future<void> _tick(int gen) async {
     if (gen != _gen || !_running) return;
     final st = _state;
-    final track = _track?.call();
-    if (st == null || track == null || !st.isConnected) {
+    final offlineFrame = _offlineFrame;
+    final track = offlineFrame == null ? _track?.call() : null;
+    if (st == null || (offlineFrame == null && track == null) || !st.isConnected) {
       _schedule(gen, const Duration(seconds: 1));
       return;
     }
@@ -553,13 +583,15 @@ class ObjectDetectionService {
     final counting = _perfCounting;
     final t0 = DateTime.now();
     try {
-      final buf = await track.captureFrame().timeout(const Duration(seconds: 2));
+      // 離線測試：內建的 JPEG；平常：從串流擷取
+      final jpeg = offlineFrame != null ? await offlineFrame()
+          : (await track!.captureFrame().timeout(const Duration(seconds: 2))).asUint8List();
       if (gen != _gen) return;
       final t1 = DateTime.now();
       detecting = true;
       _updateMinScore();
       final res = await _channel.invokeMapMethod<String, dynamic>('detect', {
-        'jpeg': buf.asUint8List(),
+        'jpeg': jpeg,
         'minScore': minScore,
         'accel': accel,
         'mode': runMode,
@@ -590,6 +622,7 @@ class ObjectDetectionService {
       final now = DateTime.now();
       tracker.update(projectDetections(dets, st), now);
       frames++;
+      _sessionFrames++;
       // 效能測試：記錄這一張（暖機不算；模式在這一張途中換段了也不算）
       if (counting && _perfMode == runMode) {
         final smp = PerfSample(mode: runMode, captureMs: t1.difference(t0).inMilliseconds, nativeMs: lastTotalMs,
@@ -602,7 +635,7 @@ class ObjectDetectionService {
       _detectTimeouts = 0;
       lastError = null;
       // 太慢判定（第 1 張含載入模型與 NPU / GPU / CPU 比速，不算；效能測試中不自動降級，最高也要測完）
-      if (frames > 1 && _perfMode == null) {
+      if (frames > 1 && _perfMode == null && !_offline) {
         _recentTotals.add(lastTotalMs);
         if (_recentTotals.length > 5) _recentTotals.removeAt(0);
         if (_recentTotals.length >= 3) {
@@ -669,6 +702,11 @@ class ObjectDetectionService {
   /// 判定性能不足：停止辨識、記錄原因、通知畫面（microtask：避免在 build 中改設定）
   void _fail(String reason) {
     if (_failed) return;
+    if (_offline) { // 離線測試：只中止測試，不關閉使用者的設定
+      cancelPerfTest('測試中止（$reason）');
+      stop();
+      return;
+    }
     _failed = true;
     fallbackReason = reason;
     debugPrint('[opview] 車型 3D 辨識自動關閉：$reason');
@@ -679,7 +717,8 @@ class ObjectDetectionService {
   }
 
   /// 3D 畫面是否顯示中：顯示時監看每格 build + raster 時間
-  void monitor3d(bool on) {
+  void monitor3d(bool on, {bool force = false}) {
+    if (_offline && !force) return; // 離線測試中由測試畫面控制
     if (on == _timingsOn) return;
     if (!on) cancelPerfTest('離開車型 3D 辨識畫面');
     _timingsOn = on;

@@ -57,6 +57,7 @@ class ViewerSettings extends ChangeNotifier {
   bool rainbowPath = false; // 彩虹模式：儀表介面的行駛路徑改為流動彩虹色
   bool hideHudCard = false; // 儀表介面不顯示儀表卡片（直向空間讓給 LINE / 停車）
   bool tdxDropBeep = true; // 國道車速驟降嗶聲（TDX：前方 2 公里內回堵，且比本車慢 40 km/h 以上）
+  bool tdxVoice = false; // TDX 語音播報（v2.0.11）：路況事件、回堵；開啟時車速驟降也改用語音
   bool disengageAlert = false; // 巡航解除提示（預設關閉，2026-11-14）：行駛中 openpilot 從啟用變成未啟用 → 滴滴兩聲 + 警示列「巡航解除」2 秒
   String palette = 'teal'; // 介面配色（lib/selfdrive/ui/ui_palette.dart 的 id；預設青綠 = 改版前配色）
   bool autoHoldButton = false; // 直向道路畫面下方顯示 Auto Hold 暫停 / 恢復按鈕（預設關閉）
@@ -106,6 +107,7 @@ class ViewerSettings extends ChangeNotifier {
     palette = opPaletteById(prefs.getString('viewer_palette')).id;
     UiPalette.apply(palette);
     tdxDropBeep = prefs.getBool('viewer_tdx_drop_beep') ?? true;
+    tdxVoice = prefs.getBool('viewer_tdx_voice') ?? false;
     disengageAlert = prefs.getBool('viewer_disengage_alert') ?? false;
     final b = prefs.getDouble('viewer_brightness');
     brightness = b != null && b.isFinite && b >= 0 ? b.clamp(.05, 1.0).toDouble() : null;
@@ -152,6 +154,9 @@ class ViewerSettings extends ChangeNotifier {
   }
   void setTdxDropBeep(bool value) {
     tdxDropBeep = value; _prefs?.setBool('viewer_tdx_drop_beep', value); notifyListeners();
+  }
+  void setTdxVoice(bool value) {
+    tdxVoice = value; _prefs?.setBool('viewer_tdx_voice', value); notifyListeners();
   }
   void setDisengageAlert(bool value) {
     disengageAlert = value; _prefs?.setBool('viewer_disengage_alert', value); notifyListeners();
