@@ -25,8 +25,8 @@
 //   ・車種模型：小車、貨車、大客車、機車、單車、行人（低多邊形方塊，畫家演算法由遠到近）
 //   ・方向燈：目標車道畫箭頭；盲點：相鄰車道本車旁邊染紅
 //   ・（v2.0.13，2026-11-23 依使用者回報與錄影）
-//     ① 前車 L1：20 m 內維持「視覺信心度 ≥ 0.5 或相機辨識出車種」才畫（近處雷達雜訊、路面物）；
-//        20 m 外雷達確認（radar）的前車即使視覺信心度 < 0.5、相機沒辨識也畫（未分類）——遠處視覺信心度常偏低，
+//     ① 前車 L1：50 m 內（使用者指定，原本 20 m）維持「視覺信心度 ≥ 0.5 或相機辨識出車種」才畫（雷達雜訊、路面物）；
+//        50 m 外雷達確認（radar）的前車即使視覺信心度 < 0.5、相機沒辨識也畫（未分類）——遠處視覺信心度常偏低，
 //        原本整台消失、狙擊鏡也不見
 //     ② 車頭方向：雷達絕對速度、相機距離 / 橫向變化率、辨識框地面寬度判斷同向 / 對向 / 橫放（estimateHeading），
 //        對向車畫車頭（頭燈）朝本車、橫放的車畫側面；判斷不出來維持同向
@@ -69,7 +69,7 @@ class SceneObject {
 }
 
 /// 前車 L1 在這個距離外、雷達確認時，視覺信心度不足也畫（v2.0.13）
-const leadFarRadarD = 20.0;
+const leadFarRadarD = 50.0; // 使用者指定（同日原本 20 m）
 
 /// 雷達 / 模型目標與相機目標的配對門檻（opview 放寬，見 object_detection.dart 檔頭）
 bool sceneMatch(double d1, double y1, double d2, double y2) =>
@@ -149,7 +149,7 @@ List<SceneObject> buildLaneScene(UIState s, List<CameraObject> camera, {DateTime
       if (cost < bestCost) { bestCost = cost; best = c; }
     }
     // 相機沒辨識出車種：openpilot 視覺信心度 ≥ 0.5 → 未分類小客車；未達 → 當作沒有。
-    // 例外（v2.0.13）：前車 L1 在 20 m 外、雷達確認 → 照樣畫（遠處視覺信心度常偏低）
+    // 例外（v2.0.13）：前車 L1 在 50 m 外、雷達確認 → 照樣畫（遠處視覺信心度常偏低）
     final farRadarLead = t.kind == ClusterTargetKind.lead1 && t.radar && t.d > leadFarRadarD;
     if (best == null && t.prob < unclassifiedMinProb && !farRadarLead) continue;
     if (best != null) used.add(best);

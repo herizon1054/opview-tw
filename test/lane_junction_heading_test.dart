@@ -62,15 +62,17 @@ void main() {
   test('tracker keeps ground width and relative speed per track', () {
     final t0 = DateTime(2026, 11, 23);
     final tr = ObjectTracker();
+    // 每 0.5 秒近 2–3 m（追蹤器配對門檻 |Δd| ≤ max(3, 0.15·d)，一次跳太多會變成新目標）
     tr.update([(RoadClass.car, .6, 30.0, -3.5)], t0, widths: [1.9]);
-    tr.update([(RoadClass.car, .6, 26.0, -3.5)], t0.add(const Duration(milliseconds: 500)), widths: [null]);
-    tr.update([(RoadClass.car, .6, 22.0, -3.5)], t0.add(const Duration(milliseconds: 1000)), widths: [2.1]);
+    tr.update([(RoadClass.car, .6, 28.0, -3.5)], t0.add(const Duration(milliseconds: 500)), widths: [null]);
+    tr.update([(RoadClass.car, .6, 26.0, -3.5)], t0.add(const Duration(milliseconds: 1000)), widths: [2.1]);
     final o = tr.tracks.single;
     expect(o.widthM, closeTo(1.9 * .6 + 2.1 * .4, 1e-9)); // 截斷的那一次（null）不更新
     expect(o.velN, 2);
-    expect(o.vd, lessThan(-5)); // 每 0.5 秒近約 2–4 m（位置有平滑）
+    // 第一次 (28 − 30) / 0.5 = −4；第二次 (26 − 29) / 0.5 = −6（上一次位置平滑成 29）→ −4 × 0.6 − 6 × 0.4 = −4.8
+    expect(o.vd, closeTo(-4.8, 1e-9));
     // 舊的呼叫方式（沒有寬度）照常運作
-    tr.update([(RoadClass.car, .6, 21.0, -3.5)], t0.add(const Duration(milliseconds: 1500)));
+    tr.update([(RoadClass.car, .6, 25.0, -3.5)], t0.add(const Duration(milliseconds: 1500)));
     expect(tr.tracks.single.widthM, isNotNull);
   });
 
