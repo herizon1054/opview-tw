@@ -51,6 +51,8 @@ Future<void> showHelpDialog(BuildContext context, String title, String text) => 
 /// 設定項目右側的 ⓘ 按鈕（所有設定頁同一個樣式）
 Widget helpButton(BuildContext context, String title, String text) => IconButton(
   tooltip: '說明：${title.replaceAll('\n', '')}', visualDensity: VisualDensity.compact,
+  // 36 寬（原本 compact 仍約 40–48）：設定列名稱欄多一點空間（v2.0.12）
+  constraints: const BoxConstraints.tightFor(width: 36, height: 40), padding: EdgeInsets.zero,
   icon: const Icon(Icons.info_outline, size: 20, color: Colors.white60),
   onPressed: () => showHelpDialog(context, title, text));
 

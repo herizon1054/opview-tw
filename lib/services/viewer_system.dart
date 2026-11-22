@@ -2,6 +2,7 @@
 // No APK installer, remote commands, or extra Android permissions.
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'alert_sound.dart' show onTdxVoiceProgress;
 
 const _channel = MethodChannel('org.dragonpilot.opview/system');
 final pipMode = ValueNotifier<bool>(false);
@@ -13,6 +14,8 @@ void listenForPip() {
     if (call.method == 'pipChanged') pipMode.value = call.arguments == true;
     // Android 端的狀態訊息（背景執行服務啟動 / 停止 / 失敗），寫進 opview log
     if (call.method == 'nativeLog') debugPrint('[opview] ${call.arguments}');
+    // TDX 語音片段預先合成進度（v2.0.12）：畫面上方的進度、設定裡的狀態
+    if (call.method == 'tdxVoiceProgress') onTdxVoiceProgress(call.arguments);
   });
 }
 void stopListeningForPip() {

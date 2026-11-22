@@ -5,6 +5,13 @@
 // 說明（ⓘ）的寫法與排版統一由 help_text.dart 規範；每個項目都有 ⓘ。
 // 分組順序（常用到少用）：
 //   畫面 → 行車提醒 → 停等與起步 → 交通部 TDX → 通知 → 啟動 → 工具（OP 設定網頁、連線紀錄）
+//
+// 排版規則（v2.0.12 整理）：
+//   ・名稱不手動換行；補充說明（適用車款、顯示位置）放狀態列，一行為主、最多兩行
+//   ・開關一律在右邊；較寬的控制（下拉選單、多個按鈕）放名稱下一行（_Opt.below）
+//   ・附屬選項（只在上一項開啟時有意義）縮排（indent），緊接在上一項後面
+//   ・試聽結果、最近一次播報用 _resultLine，對齊上一列的名稱
+//   ・最常用的放分組第一個（工具：App 更新）
 
 import 'package:flutter/material.dart';
 import 'package:opview/services/viewer_settings.dart';
@@ -332,7 +339,8 @@ const _helpTdxVoice = '用 Google 語音播報前方的 TDX 路況事件與國�
     '・標題有更明確的說法時改用：散落物、落石、積水、濃霧、事故、道路封閉、故障車、強風、出口匝道壅塞\n'
     '・國道回堵：「前方 1.5 公里回堵約 3 公里，車速約 25 公里」\n'
     '・國道車速驟降：開啟時改用語音（見「國道車速驟降提醒」）\n'
-    '・語音和起步提醒一樣在打開 App 時預先合成，播放不用等；第一次約需 1 分鐘（存在手機，之後打開不用再做），還沒好的句子先用即時語音\n'
+    '・語音片段（約 100 段）只在第一次開啟、或 App 更新改了播報內容、換了手機語音引擎 / 聲音時合成一次，約 3–5 分鐘，畫面上方顯示進度；合成完存在手機，之後打開 App 不再合成；還沒好的句子先用即時語音\n'
+    '・有片段合成失敗（改用即時語音）或想重做時，按下方「重新合成」\n'
     '・起步提醒、近距離警示等其他提醒聲音播放時，會先停掉正在播的路況語音\n\n'
     '【需要】\n'
     '・開啟「TDX 路況顯示」，並連上 comma\n'
@@ -371,11 +379,12 @@ String _helpOpSettings(String host) => '以瀏覽器開啟 comma 的 OP 設定�
 const _helpUpdate = '從 GitHub 下載新版 opview 並安裝。\n\n'
     '【流程】\n'
     '・按「檢查更新」比對版本\n'
-    '・有新版時按「下載並安裝」，下載完會核對檔案檢查碼\n'
+    '・有新版時按「下載並安裝」，由 Android 系統下載（通知列顯示進度），下載完會核對檔案檢查碼\n'
     '・系統跳出安裝畫面後按「安裝」；設定與資料會保留\n\n'
     '【注意】\n'
     '・第一次更新時 Android 會要求允許 opview「安裝未知應用程式」，允許後返回再按一次\n'
     '・Android 不允許 App 自己靜默安裝，一定要手動按「安裝」\n'
+    '・下載中可以切到其他 App，系統在背景繼續下載；網路中斷會等恢復後自動續傳，回到 opview 時接著顯示進度、下載完跳出安裝畫面\n'
     '・更新來源：github.com/$updateReleasesRepo（公開，只放安裝檔）';
 const _helpTestMode = '開發測試用：設定畫面顯示全部選項。\n\n'
     '【選項】\n'
@@ -441,6 +450,10 @@ class _Section extends StatelessWidget {
 }
 
 /// 一個選項：圖示｜名稱（＋狀態）｜ⓘ｜控制項。點整行 = 切換開關或開啟子頁。
+/// 列的幾何（v2.0.12 依實機截圖整理）：圖示欄 32、附屬選項縮排 20。
+/// 原本圖示 36 ＋縮排 28，手機字體放大時名稱欄只剩約 6 個字寬，名稱被擠成兩三行
+const double _iconW = 32, _indentW = 20;
+
 class _Opt extends StatelessWidget {
   final Widget? icon;
   final String title;
@@ -459,9 +472,9 @@ class _Opt extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final row = Padding(
-      padding: EdgeInsets.only(left: indent ? 28 : 0),
+      padding: EdgeInsets.only(left: indent ? _indentW : 0),
       child: ConstrainedBox(constraints: const BoxConstraints(minHeight: 48), child: Row(children: [
-        SizedBox(width: 36, child: icon == null ? null : IconTheme.merge(
+        SizedBox(width: _iconW, child: icon == null ? null : IconTheme.merge(
             data: const IconThemeData(size: 22), child: icon!)),
         Expanded(child: Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Column(
           mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -477,24 +490,41 @@ class _Opt extends StatelessWidget {
     final body = below == null ? row : Column(mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       row,
-      Padding(padding: EdgeInsets.only(left: (indent ? 28 : 0) + 36, bottom: 4),
+      Padding(padding: EdgeInsets.only(left: (indent ? _indentW : 0) + _iconW, bottom: 4),
         child: Align(alignment: Alignment.centerLeft, child: below)),
     ]);
     return onTap == null ? body : InkWell(onTap: onTap, borderRadius: BorderRadius.circular(8), child: body);
   }
 }
 
+/// 選項下方的一行結果（試聽結果、最近一次播報）：對齊上一列的名稱，最多兩行（v2.0.12 排版整理）
+Widget _resultLine(String text, {bool indent = false}) => Padding(
+  padding: EdgeInsets.only(left: (indent ? _indentW : 0) + _iconW, right: 8, bottom: 6),
+  child: Text(text, style: _muted, maxLines: 2, overflow: TextOverflow.ellipsis));
+
 /// 開關選項（點整行也會切換）
 _Opt _switch({Widget? icon, required String title, String? status, Color? statusColor, String? help,
     required bool value, required ValueChanged<bool> onChanged, bool indent = false}) =>
   _Opt(icon: icon, title: title, status: status, statusColor: statusColor, help: help, indent: indent,
-    control: Switch(value: value, onChanged: onChanged), onTap: () => onChanged(!value));
+    control: _compactSwitch(value, onChanged), onTap: () => onChanged(!value));
+
+/// 開關：不另外加觸控邊距（整列都可以點），省下寬度給名稱
+Widget _compactSwitch(bool value, ValueChanged<bool> onChanged) =>
+    Switch(value: value, onChanged: onChanged, materialTapTargetSize: MaterialTapTargetSize.shrinkWrap);
 
 class ViewerSettingsDialog extends StatelessWidget {
   final ViewerSettings settings;
   /// 取得 comma IP（OP 設定網頁用）；null = 不顯示
   final String? Function()? opHost;
   const ViewerSettingsDialog({super.key, required this.settings, this.opHost});
+
+  /// TDX 語音播報的狀態列（一行）：關閉時說明內容；開啟時顯示語音片段合成狀態
+  static String _tdxVoiceStatus(bool on, TdxVoiceSynth? s) {
+    if (!on || s == null) return '路況事件、國道回堵';
+    if (s.running) return '語音合成中 ${s.ready + s.failed} / ${s.total}';
+    if (s.failed > 0) return '已合成 ${s.ready} / ${s.total}（${s.failed} 段改用即時語音）';
+    return '語音已合成，之後不再合成';
+  }
 
   /// App 更新（工具群組）：檢查 → 下載並安裝（進度）→ 系統安裝畫面
   Widget _updateOpt() {
@@ -513,8 +543,9 @@ class ViewerSettingsDialog extends StatelessWidget {
         statusColor = const Color(0xFF2EAD4B);
       case UpdatePhase.downloading:
         final p = st.progress;
-        status = p == null ? '下載中…' : '下載中 ${(p * 100).round()}%';
-      case UpdatePhase.installing: status = '開啟安裝畫面…';
+        status = (p == null ? '下載中…' : '下載中 ${(p * 100).round()}%') +
+            (st.message != null ? '｜${st.message}' : '｜可切到其他 App');
+      case UpdatePhase.installing: status = st.message ?? '開啟安裝畫面…';
       case UpdatePhase.error:
         status = st.message;
         statusColor = _warnColor;
@@ -556,9 +587,15 @@ class ViewerSettingsDialog extends StatelessWidget {
       // Auto Hold 選項：comma 曾回報此車支援才顯示（不支援的車款隱藏）
       final showAutoHold = settings.autoHoldSupported || test;
       final hasKey = ParkingConfig.instance.hasCredentials;
-      return AlertDialog(
+      // 手機上左右只留 12（原本預設 40）；字體放大最多 1.2 倍（和道路畫面的文字上限相同），
+      // 否則系統字體放大時名稱欄太窄、每個名稱都被擠成兩三行（v2.0.12 依實機截圖整理）
+      final mq = MediaQuery.of(context);
+      return MediaQuery(
+        data: mq.copyWith(textScaler: mq.textScaler.clamp(minScaleFactor: 1.0, maxScaleFactor: 1.2)),
+        child: AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 24),
         title: const Text('手機顯示設定'),
-        contentPadding: const EdgeInsets.fromLTRB(20, 4, 12, 0),
+        contentPadding: const EdgeInsets.fromLTRB(16, 4, 8, 0),
         content: SizedBox(width: 440, child: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -590,13 +627,14 @@ class ViewerSettingsDialog extends StatelessWidget {
               _switch(icon: const Icon(Icons.brightness_6_outlined), title: '亮度跟隨系統', help: _helpBrightness,
                 value: settings.brightness == null, onChanged: (v) => settings.setBrightness(v ? null : .6)),
               if (settings.brightness != null)
-                Padding(padding: const EdgeInsets.only(left: 36), child: Row(children: [
+                Padding(padding: const EdgeInsets.only(left: _iconW, right: 8), child: Row(children: [
                   Text('${(settings.brightness! * 100).round()}%', style: _muted),
                   Expanded(child: Slider(min: .05, max: 1, value: settings.brightness!,
                     onChanged: settings.setBrightness)),
                 ])),
             ],
-            _switch(icon: const Icon(Icons.battery_saver_outlined), title: '降低儀表板\n更新頻率', help: _helpHudEvery,
+            _switch(icon: const Icon(Icons.battery_saver_outlined), title: '降低儀表板更新頻率', help: _helpHudEvery,
+              status: settings.hudEvery == 4 ? '儀表文字約每秒 5 次' : '儀表文字約每秒 20 次',
               value: settings.hudEvery == 4, onChanged: (v) => settings.setHudEvery(v ? 4 : 1)),
             // 車型 3D 辨識（v2.0.11 起從「性能模式」分組搬到「畫面」，預設關閉）
             _switch(icon: const Icon(Icons.view_in_ar_outlined), title: '車型 3D 辨識', help: _helpObjectDetection,
@@ -653,10 +691,10 @@ class ViewerSettingsDialog extends StatelessWidget {
               value: settings.disengageAlert, onChanged: settings.setDisengageAlert),
             if (showAutoHold) ...[
             _switch(icon: const Icon(Icons.front_hand_rounded, color: Color(0xFF2EAD4B)), // 與按鈕「正在運作」同圖示同色
-              title: '自動煞車\n維持按鈕', status: '僅限 TSS2 舊款油電', help: _helpAutoHold,
+              title: '自動煞車維持按鈕', status: '僅限 TSS2 舊款油電', help: _helpAutoHold,
               value: settings.autoHoldButton, onChanged: settings.setAutoHoldButton),
             _Opt(icon: const Icon(Icons.record_voice_over_outlined, color: Color(0xFF2EAD4B)),
-              title: '自動煞車\n維持提示音', help: _helpAutoHoldSound,
+              title: '自動煞車維持提示音', help: _helpAutoHoldSound,
               below: Row(mainAxisSize: MainAxisSize.min, children: [
                 DropdownButton<AutoHoldSoundMode>(value: settings.autoHoldSound, underline: const SizedBox.shrink(),
                   items: [for (final m in AutoHoldSoundMode.values)
@@ -669,8 +707,7 @@ class ViewerSettingsDialog extends StatelessWidget {
             ValueListenableBuilder<String?>(valueListenable: lastAutoHoldSoundStatus,
               builder: (context, s, _) => s == null || settings.autoHoldSound == AutoHoldSoundMode.mute
                   ? const SizedBox.shrink()
-                  : Padding(padding: const EdgeInsets.only(left: 36, bottom: 4),
-                      child: Text('試聽結果：$s', style: _muted))),
+                  : _resultLine('試聽結果：$s')),
             ],
 
             // ── 停等與起步 ──
@@ -695,48 +732,54 @@ class ViewerSettingsDialog extends StatelessWidget {
             ValueListenableBuilder<String?>(valueListenable: lastAlertSoundStatus,
               builder: (context, s, _) => s == null || settings.alertSound == AlertSoundMode.mute
                   ? const SizedBox.shrink()
-                  : Padding(padding: const EdgeInsets.only(left: 36, bottom: 4),
-                      child: Text('試聽結果：$s', style: _muted))),
-            _switch(icon: const Icon(Icons.play_circle_outline), title: '背景執行\n（保留起步提醒）', help: _helpBackground,
-              value: settings.backgroundRun, onChanged: settings.setBackgroundRun),
+                  : _resultLine('試聽結果：$s')),
 
             // ── 交通部 TDX ──
             const _Section('交通部 TDX'),
             _Opt(icon: Icon(Icons.vpn_key_outlined, color: hasKey ? null : _warnColor), title: 'TDX 金鑰',
-              status: hasKey ? '已設定（路況、停車共用）' : '尚未設定：路況與停車都需要',
+              status: hasKey ? '已設定｜路況、停車共用' : '尚未設定：路況與停車都需要',
               statusColor: hasKey ? null : _warnColor, help: helpTdxKey,
               control: const Icon(Icons.chevron_right), onTap: () => showParkingSettings(context)),
             _switch(icon: const Icon(Icons.traffic_outlined), title: 'TDX 路況顯示', help: _helpTdx,
               status: settings.tdx ? TdxTrafficService.instance.status.value : null,
               value: settings.tdx, onChanged: settings.setTdx),
+            // TDX 語音播報（v2.0.12 排版整理）：和「起步提醒聲音」同樣的排法——名稱＋一行狀態、開關在右邊，
+            // 按鈕（試聽、重新合成）放在下一行；合成狀態直接寫在狀態列，不另外加零散的文字列
             if (settings.tdx || test)
-              _switch(icon: const Icon(Icons.trending_down_rounded, color: Color(0xFFF2B731)), indent: true,
-                title: '國道車速驟降提醒', status: !settings.tdxDropBeep ? null : settings.tdxVoice ? '語音（TDX 語音播報開啟中）' : '嗶一聲',
-                help: _helpTdxDrop,
-                value: settings.tdxDropBeep, onChanged: settings.setTdxDropBeep),
-            if (settings.tdx || test)
-              _Opt(icon: const Icon(Icons.record_voice_over_outlined, color: Color(0xFFF2B731)), indent: true,
-                title: 'TDX 語音播報', status: '路況事件、回堵；Google 語音（打開 App 時預先合成）', help: _helpTdxVoice,
-                control: Row(mainAxisSize: MainAxisSize.min, children: [
-                  IconButton(tooltip: '試聽', icon: const Icon(Icons.volume_up_outlined),
-                    onPressed: () => playTdxVoice(tdxVoiceSampleSegments)),
-                  Switch(value: settings.tdxVoice, onChanged: settings.setTdxVoice),
-                ]),
-                onTap: () => settings.setTdxVoice(!settings.tdxVoice)),
+              ValueListenableBuilder<TdxVoiceSynth?>(valueListenable: tdxVoiceSynth,
+                builder: (context, syn, _) => _Opt(
+                  icon: const Icon(Icons.record_voice_over_outlined, color: Color(0xFFF2B731)), indent: true,
+                  title: 'TDX 語音播報', help: _helpTdxVoice,
+                  status: _tdxVoiceStatus(settings.tdxVoice, syn),
+                  statusColor: settings.tdxVoice && syn != null && !syn.running && syn.failed > 0 ? _warnColor : null,
+                  control: _compactSwitch(settings.tdxVoice, settings.setTdxVoice),
+                  onTap: () => settings.setTdxVoice(!settings.tdxVoice),
+                  below: Row(mainAxisSize: MainAxisSize.min, children: [
+                    TextButton.icon(icon: const Icon(Icons.volume_up_outlined, size: 18), label: const Text('試聽'),
+                      onPressed: () => playTdxVoice(tdxVoiceSampleSegments)),
+                    if (settings.tdxVoice && syn != null && !syn.running)
+                      TextButton.icon(icon: const Icon(Icons.refresh, size: 18), label: const Text('重新合成'),
+                        onPressed: resynthTdxVoice),
+                  ]))),
+            // 試聽 / 實際播報的最近一次結果（和起步提醒聲音的「試聽結果」同一個位置、同樣式）
             if (settings.tdx || test)
               ValueListenableBuilder<String?>(valueListenable: lastTdxVoiceStatus,
                 builder: (context, s, _) => s == null
                     ? const SizedBox.shrink()
-                    : Padding(padding: const EdgeInsets.only(left: 64, bottom: 4),
-                        child: Text('最近一次：$s', style: _muted))),
-            _Opt(icon: const Icon(Icons.local_parking), title: '附近停車場與空位', help: _helpParking,
+                    : _resultLine('最近一次：$s', indent: true)),
+            if (settings.tdx || test)
+              _switch(icon: const Icon(Icons.trending_down_rounded, color: Color(0xFFF2B731)), indent: true,
+                title: '國道車速驟降提醒', status: !settings.tdxDropBeep ? null : settings.tdxVoice ? '用語音播報' : '嗶一聲',
+                help: _helpTdxDrop,
+                value: settings.tdxDropBeep, onChanged: settings.setTdxDropBeep),
+            _Opt(icon: const Icon(Icons.local_parking), title: '附近停車場', help: _helpParking,
               status: ParkingConfig.instance.enabled ? '已開啟｜半徑 ${ParkingConfig.instance.radius} 公尺' : '已關閉',
               control: const Icon(Icons.chevron_right), onTap: () => showParkingSettings(context)),
 
             // ── 通知 ──
             const _Section('通知'),
             _switch(icon: const Icon(Icons.chat_bubble_outline, color: Color(0xFF06C755)),
-              title: 'LINE 通知\n（直向）', help: _helpLine,
+              title: 'LINE 通知', status: '直向畫面顯示', help: _helpLine,
               value: settings.lineNotify, onChanged: (v) async {
                 settings.setLineNotify(v);
                 if (v && !await hasNotificationAccess() && context.mounted) {
@@ -744,15 +787,19 @@ class ViewerSettingsDialog extends StatelessWidget {
                 }
               }),
 
-            // ── 啟動 ──
+            // ── 啟動（打開 / 離開 App）──
             const _Section('啟動'),
-            _switch(icon: const Icon(Icons.login), title: '打開 App 自動進入 opview', help: _helpAutoEnter,
+            _switch(icon: const Icon(Icons.login), title: '自動進入 opview', status: '打開 App 時跳過主畫面', help: _helpAutoEnter,
               value: settings.autoEnterOpview, onChanged: settings.setAutoEnterOpview),
             _switch(icon: const Icon(Icons.fullscreen), title: '自動進入全螢幕', help: _helpAutoFullscreen,
               value: settings.autoFullscreen, onChanged: settings.setAutoFullscreen),
+            // 背景執行（v2.0.12 排版整理：從「停等與起步」移到這裡，和其他啟動 / 離開 App 的行為放一起）
+            _switch(icon: const Icon(Icons.play_circle_outline), title: '背景執行', status: '離開 App 時保留連線與起步提醒',
+              help: _helpBackground, value: settings.backgroundRun, onChanged: settings.setBackgroundRun),
 
             // ── 工具 ──
             const _Section('工具'),
+            _updateOpt(), // 最常用的放第一個
             if (opHost != null || test)
               _Opt(icon: const Icon(Icons.open_in_browser), title: 'OP 設定網頁',
                 help: _helpOpSettings(opHost?.call() ?? '<comma IP>'),
@@ -762,7 +809,6 @@ class ViewerSettingsDialog extends StatelessWidget {
                   TextButton(child: const Text('輸入 IP'),
                     onPressed: () => openOpSettings(context, opHost?.call(), forceAsk: true)),
                 ])),
-            _updateOpt(),
             _Opt(icon: const Icon(Icons.receipt_long_outlined), title: '連線紀錄（log）', help: _helpLog,
               status: _logResult.value,
               below: Wrap(spacing: 4, children: [
@@ -808,7 +854,7 @@ class ViewerSettingsDialog extends StatelessWidget {
           ],
         ))),
         actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('完成'))],
-      );
+      ));
     },
   );
 }

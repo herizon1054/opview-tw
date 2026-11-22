@@ -157,6 +157,11 @@ class MainActivity: FlutterActivity() {
                         }
                         // 語速：Google 台灣中文預設偏慢，提醒用 1.4 倍（只改速度，不改字數、音高）
                         e.setSpeechRate(alertSpeechRate)
+                        // TDX 片段檔名要用的聲音名稱：只在這裡讀一次（v2.0.12）。TextToSpeech.getVoice() 每次都要跨行程向
+                        // 語音引擎要「全部聲音清單」，引擎正在合成時會等到那段合成完（2.5–5 秒）；原本每排一段、每合成完一段
+                        // 都對 100 個片段各讀一次 → App 主執行緒每隔幾秒卡 2.5–5 秒（使用者回報打開 App 就卡死）
+                        tdxVoiceName = try { e.voice?.name ?: "-" } catch (_: Exception) { "-" }
+                        tdxFiles.clear()
                         e.setAudioAttributes(android.media.AudioAttributes.Builder()
                             .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
                             .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -206,6 +211,7 @@ class MainActivity: FlutterActivity() {
                     try { tts?.shutdown() } catch (_: Exception) {}
                     tts = null
                     ttsReady = false
+                    tdxVoiceName = null; tdxFiles.clear()
                     beepFallback()
                 }
             }
@@ -236,17 +242,22 @@ class MainActivity: FlutterActivity() {
     // 不像起步提醒每句一個常駐 AudioTrack：片段有上百段，常駐會用光系統的音軌數。
     // 有片段還沒合成好 → 即時合成整句（QUEUE_ADD，排在正在播的語音之後）。
     // 起步提醒等其他提醒播放時停掉正在播的 TDX 語音（playClip / speakNow）。播放失敗只記 log，不改播嗶嗶聲
+    // 只合成一次（v2.0.12，依使用者需求）：全部片段處理完（成功或失敗）就記下「印記」（片段內容＋語音引擎＋聲音＋語速），
+    // 之後打開 App 印記相同就完全不檢查、不合成；App 更新改了播報片段、或換了語音引擎 / 聲音，印記不同才補合成。
+    // 合成進度回報給 Dart（tdxVoiceProgress），畫面上方顯示進度；設定裡可「重新合成」
     private var tdxSegments = listOf<String>()
     private val tdxSynthPending = mutableMapOf<String, String>() // tdxc:… → 片段
     private val tdxSynthFailed = mutableSetOf<String>()          // 這次打開 App 合成失敗的片段（不再重試）
     private var tdxTrack: android.media.AudioTrack? = null
+    private var tdxVoiceName: String? = null                  // 引擎就緒時讀一次（見 tdxFile）
+    private val tdxFiles = mutableMapOf<String, File>()        // 片段 → 檔案（換引擎時清掉）
     private val tdxDir: File by lazy { File(filesDir, "tdx_voice").apply { mkdirs() } }
 
     /** 片段的 WAV 檔：檔名含語音引擎、聲音、語速（換了就重新合成） */
-    private fun tdxFile(text: String): File {
-        val voice = try { tts?.voice?.name ?: "-" } catch (_: Exception) { "-" }
-        val key = "v1|$ttsEngine|$voice|$alertSpeechRate|$text"
-        return File(tdxDir, "tdx_${key.hashCode().toUInt()}_${text.length}.wav")
+    private fun tdxFile(text: String): File = tdxFiles.getOrPut(text) {
+        // 檔名公式和 v2.0.11 相同（已合成的檔案繼續用）；聲音名稱用引擎就緒時讀到的 [tdxVoiceName]，不在這裡呼叫 tts.voice
+        val key = "v1|$ttsEngine|${tdxVoiceName ?: "-"}|$alertSpeechRate|$text"
+        File(tdxDir, "tdx_${key.hashCode().toUInt()}_${text.length}.wav")
     }
 
     private fun tdxReady(text: String): Boolean {
@@ -260,20 +271,52 @@ class MainActivity: FlutterActivity() {
      * 等很久；起步提醒的即時語音用 QUEUE_FLUSH 也會把排著的片段清掉（onStop，5 秒後重排）
      */
     private var tdxSynthStarted = false
+    private var tdxComplete = false // 這次打開 App 已確認合成完（印記相同，或剛合成完）
+    private val tdxPrefs by lazy { getSharedPreferences("opview_native", MODE_PRIVATE) }
+    private val TDX_STAMP_KEY = "tdx_voice_stamp"
+
+    /** 印記：播報片段內容＋檔名用的語音引擎、聲音、語速；任何一項變了就要補合成 */
+    private fun tdxStamp(): String {
+        val segs = tdxSegments.distinct()
+        return "v1|$ttsEngine|${tdxVoiceName ?: "-"}|$alertSpeechRate|${segs.size}|${segs.joinToString("\n").hashCode()}"
+    }
+
+    /** 回報合成進度給 Dart（畫面上方的進度、設定裡的狀態） */
+    private fun reportTdxSynth(running: Boolean) {
+        val segs = tdxSegments.distinct()
+        val ready = segs.count { tdxReady(it) }
+        try {
+            systemChannel?.invokeMethod("tdxVoiceProgress", mapOf("ready" to ready, "failed" to tdxSynthFailed.size,
+                "total" to segs.size, "running" to running))
+        } catch (_: Exception) {}
+    }
+
     private fun cacheTdxVoices() {
         val t = tts ?: return
-        if (!ttsReady || ttsNoChinese || tdxSegments.isEmpty()) return
-        val todo = tdxSegments.distinct().filter { !tdxReady(it) && !tdxSynthPending.containsValue(it) && it !in tdxSynthFailed }
+        if (!ttsReady || ttsNoChinese || tdxSegments.isEmpty() || tdxComplete) return
+        val segs = tdxSegments.distinct()
+        if (!tdxSynthStarted && tdxSynthPending.isEmpty() && tdxPrefs.getString(TDX_STAMP_KEY, null) == tdxStamp()) {
+            tdxComplete = true // 之前已經合成完，這次不檢查、不合成
+            nativeLog("TDX 語音播報：語音片段之前已合成（${segs.size} 段），不再合成")
+            reportTdxSynth(false)
+            return
+        }
+        val todo = segs.filter { !tdxReady(it) && !tdxSynthPending.containsValue(it) && it !in tdxSynthFailed }
         if (todo.isEmpty()) {
             if (tdxSynthPending.isEmpty()) {
-                if (tdxSynthStarted) nativeLog("TDX 語音播報：預先合成完成（${tdxSegments.distinct().size} 段）")
+                val failed = tdxSynthFailed.size
+                nativeLog("TDX 語音播報：預先合成完成（${segs.size} 段" + (if (failed > 0) "，$failed 段失敗改用即時語音" else "") + "），之後打開 App 不再合成")
+                tdxPrefs.edit().putString(TDX_STAMP_KEY, tdxStamp()).apply()
                 tdxSynthStarted = false
+                tdxComplete = true
+                reportTdxSynth(false)
             }
             return
         }
         if (!tdxSynthStarted && tdxSynthPending.isEmpty()) {
             tdxSynthStarted = true
-            nativeLog("TDX 語音播報：開始預先合成 ${todo.size} 段（共 ${tdxSegments.distinct().size} 段，其餘已合成）")
+            nativeLog("TDX 語音播報：開始預先合成 ${todo.size} 段（共 ${segs.size} 段，其餘已合成）")
+            reportTdxSynth(true)
         }
         for (text in todo.take(maxOf(0, TDX_SYNTH_BATCH - tdxSynthPending.size))) {
             val f = tdxFile(text)
@@ -292,7 +335,8 @@ class MainActivity: FlutterActivity() {
         val f = tdxFile(text)
         if (f.exists() && f.length() > 1000) trimWavSilence(f) // 去掉頭尾靜音，片段接起來才不會停頓太久
         else f.delete()
-        cacheTdxVoices() // 下一段
+        reportTdxSynth(true)
+        cacheTdxVoices() // 下一段（全部好了會再回報完成）
     }
 
     /** 合成失敗：這段刪掉、改用即時語音；[interrupted]（被 QUEUE_FLUSH 清掉）→ 5 秒後重排 */
@@ -304,7 +348,8 @@ class MainActivity: FlutterActivity() {
         } else {
             tdxSynthFailed.add(text)
             nativeLog("TDX 語音播報：預先合成「$text」失敗（$code），這段改用即時語音")
-            cacheTdxVoices() // 繼續其他段（失敗的這段不再重試，直到下次打開 App）
+            reportTdxSynth(true)
+            cacheTdxVoices() // 繼續其他段（失敗的這段不再重試；全部處理完記下印記，之後不再合成）
         }
     }
 
@@ -1124,6 +1169,69 @@ class MainActivity: FlutterActivity() {
                         result.error("installApk", "${e.javaClass.simpleName}: ${e.message}", null)
                     }
                 }
+                // App 更新下載（v2.0.12）：交給系統 DownloadManager。原本 Dart 自己用 HTTP 下載，App 一離開前景，
+                // 系統（尤其 HyperOS / MIUI）會凍結 App 或切斷它的網路 → 下載中斷失敗（使用者回報）。DownloadManager 在
+                // 系統行程下載，App 在背景、被凍結都繼續，通知列顯示進度；斷線會自己等網路恢復續傳。
+                // 存在 App 的外部檔案目錄 files/updates/（DownloadManager 不能寫 App 內部儲存；不需要儲存權限）
+                "updateDownloadStart" -> {
+                    val url = call.argument<String>("url")
+                    val name = call.argument<String>("name")
+                    if (url == null || name == null || name.contains('/')) {
+                        result.error("updateDownload", "missing url / name", null); return@setMethodCallHandler
+                    }
+                    try {
+                        val dm = getSystemService(DOWNLOAD_SERVICE) as android.app.DownloadManager
+                        val dir = getExternalFilesDir("updates") ?: throw IllegalStateException("沒有可用的外部檔案目錄")
+                        val old = getSharedPreferences("opview_native", MODE_PRIVATE).getLong("update_download_id", -1L)
+                        if (old >= 0) try { dm.remove(old) } catch (_: Exception) {}
+                        dir.listFiles()?.forEach { it.delete() } // 清掉舊的下載
+                        val req = android.app.DownloadManager.Request(android.net.Uri.parse(url))
+                            .setTitle(call.argument<String>("title") ?: "opview 更新")
+                            .setDescription("下載 opview 更新")
+                            .setMimeType("application/vnd.android.package-archive")
+                            .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE)
+                            .setDestinationInExternalFilesDir(this, "updates", name)
+                            .setAllowedOverMetered(true)
+                            .setAllowedOverRoaming(true)
+                        val id = dm.enqueue(req)
+                        getSharedPreferences("opview_native", MODE_PRIVATE).edit().putLong("update_download_id", id).apply()
+                        nativeLog("App 更新：系統下載開始 $name（id $id）")
+                        result.success(mapOf("id" to id, "path" to File(dir, name).absolutePath))
+                    } catch (e: Exception) {
+                        result.error("updateDownload", "${e.javaClass.simpleName}: ${e.message}", null)
+                    }
+                }
+                "updateDownloadQuery" -> {
+                    val id = (call.argument<Number>("id") ?: -1L).toLong()
+                    try {
+                        val dm = getSystemService(DOWNLOAD_SERVICE) as android.app.DownloadManager
+                        dm.query(android.app.DownloadManager.Query().setFilterById(id)).use { c ->
+                            if (c == null || !c.moveToFirst()) { result.success(mapOf("status" to "missing")); return@use }
+                            fun long(col: String) = c.getLong(c.getColumnIndexOrThrow(col))
+                            val st = c.getInt(c.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_STATUS))
+                            val status = when (st) {
+                                android.app.DownloadManager.STATUS_PENDING -> "pending"
+                                android.app.DownloadManager.STATUS_RUNNING -> "running"
+                                android.app.DownloadManager.STATUS_PAUSED -> "paused"
+                                android.app.DownloadManager.STATUS_SUCCESSFUL -> "successful"
+                                android.app.DownloadManager.STATUS_FAILED -> "failed"
+                                else -> "unknown"
+                            }
+                            result.success(mapOf("status" to status,
+                                "got" to long(android.app.DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR),
+                                "total" to long(android.app.DownloadManager.COLUMN_TOTAL_SIZE_BYTES),
+                                "reason" to c.getInt(c.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_REASON))))
+                        }
+                    } catch (e: Exception) {
+                        result.error("updateDownload", "${e.javaClass.simpleName}: ${e.message}", null)
+                    }
+                }
+                "updateDownloadCancel" -> {
+                    val id = (call.argument<Number>("id") ?: -1L).toLong()
+                    try { (getSystemService(DOWNLOAD_SERVICE) as android.app.DownloadManager).remove(id) } catch (_: Exception) {}
+                    getSharedPreferences("opview_native", MODE_PRIVATE).edit().remove("update_download_id").apply()
+                    result.success(true)
+                }
                 // whether going Home shrinks the app to a floating window
                 "setPipEnabled" -> {
                     pipEnabled = call.arguments as? Boolean ?: false
@@ -1221,8 +1329,22 @@ class MainActivity: FlutterActivity() {
                 }
                 // TDX 語音播報（v2.0.11）：先初始化引擎 / 播一則
                 "tdxVoicePrepare" -> {
-                    tdxSegments = call.argument<List<String>>("texts") ?: emptyList()
-                    if (tts == null) speakAlert("") else cacheTdxVoices() // 引擎就緒時會自己呼叫 cacheTdxVoices
+                    val segs = call.argument<List<String>>("texts") ?: emptyList()
+                    if (segs != tdxSegments) { tdxSegments = segs; tdxComplete = false }
+                    if (tts == null) speakAlert("") // 引擎就緒時會自己呼叫 cacheTdxVoices
+                    else if (tdxComplete) reportTdxSynth(false) // 已合成完：只回報狀態（設定畫面顯示）
+                    else cacheTdxVoices()
+                    result.success(true)
+                }
+                // 設定「重新合成」：清掉印記與已合成的片段，全部重做（正在合成的那幾段做完再換）
+                "tdxVoiceResynth" -> {
+                    tdxPrefs.edit().remove(TDX_STAMP_KEY).apply()
+                    val busy = tdxSynthPending.values.map { tdxFile(it).name }.toSet()
+                    tdxDir.listFiles()?.forEach { if (it.name !in busy) it.delete() }
+                    tdxSynthFailed.clear()
+                    tdxComplete = false
+                    nativeLog("TDX 語音播報：重新合成語音片段")
+                    if (tts == null) speakAlert("") else cacheTdxVoices()
                     result.success(true)
                 }
                 "tdxSpeak" -> result.success(playTdx(call.argument<String>("text") ?: "",

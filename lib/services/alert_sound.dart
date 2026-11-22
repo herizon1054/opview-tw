@@ -93,12 +93,50 @@ final lastTdxVoiceStatus = ValueNotifier<String?>(null);
 const tdxVoiceSampleSegments = ['前方1公里', '有事故，請減速注意'];
 
 /// 預先合成 TDX 語音的所有片段（參考前車起步提醒：App 打開、設定開啟時呼叫）。
-/// Android 端把每段合成成 WAV 存在手機（已經有的不重做），播放時接起來播；沒合成好的改用即時語音
+/// Android 端把每段合成成 WAV 存在手機，播放時接起來播；沒合成好的改用即時語音。
+/// 全部合成完會記住（v2.0.12），之後打開 App 不再檢查、不再合成；播報片段或語音引擎 / 聲音變了才補合成
 Future<void> prepareTdxVoice() async {
   try {
     await _channel.invokeMethod('tdxVoicePrepare', {'texts': tdxVoiceAllSegments()});
   } on PlatformException catch (e) {
     debugPrint('[opview] TDX 語音播報準備失敗：${e.message}');
+  } on MissingPluginException {
+    // 測試 / 非 Android
+  }
+}
+
+/// TDX 語音片段的預先合成進度（v2.0.12；Android 回報 tdxVoiceProgress）。
+/// [running] 合成中；[ready] 已有檔案的片段數；[failed] 這次合成失敗（改用即時語音）的片段數
+class TdxVoiceSynth {
+  final int ready, failed, total;
+  final bool running;
+  const TdxVoiceSynth({required this.ready, required this.failed, required this.total, required this.running});
+  /// 已處理（成功＋失敗）的比例
+  double get fraction => total <= 0 ? 1 : ((ready + failed) / total).clamp(0.0, 1.0);
+  int get remaining => (total - ready - failed).clamp(0, total);
+}
+
+/// 最近一次回報的合成進度；還沒回報為 null（沒開 TDX 語音、非 Android、沒有中文語音）
+final tdxVoiceSynth = ValueNotifier<TdxVoiceSynth?>(null);
+
+/// Android 端的 tdxVoiceProgress（viewer_system 的 handler 轉過來）
+void onTdxVoiceProgress(Object? args) {
+  if (args is! Map) return;
+  int n(Object? v) => v is num ? v.toInt() : 0;
+  final s = TdxVoiceSynth(ready: n(args['ready']), failed: n(args['failed']), total: n(args['total']),
+      running: args['running'] == true);
+  if (s.running) {
+    debugPrint('[opview] TDX 語音播報：合成中 ${s.ready + s.failed}/${s.total}');
+  }
+  tdxVoiceSynth.value = s;
+}
+
+/// 設定「重新合成」：刪掉已合成的片段全部重做（換了語音、或有片段失敗時用）
+Future<void> resynthTdxVoice() async {
+  try {
+    await _channel.invokeMethod('tdxVoiceResynth');
+  } on PlatformException catch (e) {
+    debugPrint('[opview] TDX 語音播報重新合成失敗：${e.message}');
   } on MissingPluginException {
     // 測試 / 非 Android
   }

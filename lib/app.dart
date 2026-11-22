@@ -23,6 +23,7 @@ import 'package:opview/services/line_notifications.dart';
 import 'package:opview/services/alert_sound.dart';
 import 'package:opview/services/app_log.dart';
 import 'package:opview/services/viewer_system.dart' as system;
+import 'package:opview/selfdrive/ui/tdx_voice_synth_banner.dart';
 import 'package:opview/selfdrive/ui/settings/op_settings_link.dart'
     show opSettingsGuardState;
 
@@ -331,7 +332,9 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
       builder: (context, child) => ValueListenableBuilder<bool>(
         valueListenable: system.pipMode,
         builder: (context, pip, _) =>
-            _SystemUiSync(onHome: _onHome, pip: pip, child: child!),
+            _SystemUiSync(onHome: _onHome, pip: pip,
+                // TDX 語音合成進度（v2.0.12）：只在合成中 / 剛完成時顯示，子母畫面不顯示
+                child: Stack(fit: StackFit.expand, children: [child!, if (!pip) const TdxVoiceSynthBanner()])),
       ),
       theme: _theme(),
       home: !_ready

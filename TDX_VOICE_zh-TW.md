@@ -107,3 +107,35 @@ App 打開（讀完設定）或開啟「TDX 語音播報」時預先合成，播
 
 - `test/tdx_voice_test.dart` 的所有案例另外用 Python 逐行移植 `tdx_voice.dart` 驗算（160 個斷言全部通過，含「所有會播的句子用到的片段都在預先合成清單裡」的掃描；驗算時抓到一個測試預期值寫錯：1750 公尺四捨五入是「2公里」不是「1.5公里」，已改成 1700 公尺）
 - Android `tdxSpeak` 未在實機驗證：請確認手機的 Google 文字轉語音有中文（台灣）語音、媒體音量不是 0；試聽結果會顯示在設定項目下方
+
+## v2.0.12 修正：預先合成時 App 卡死
+
+- 現象：開啟 TDX 語音播報後，每次打開 App 都卡住；log 在「TDX 語音播報：開始預先合成 N 段」之後，每隔幾秒出現一幀 2.5 秒或 5 秒（build / raster 只有幾毫秒，代表卡的是原生主執行緒）。
+- 原因：`tdxFile()`（片段 → WAV 檔名）每次都呼叫 `tts.voice`。`TextToSpeech.getVoice()` 會跨行程向語音引擎要全部聲音清單再找目前的聲音；引擎正在合成時這個呼叫要等那段合成完（約 2.5 秒）。`cacheTdxVoices()` 每次都對 100 個片段檢查一次，每排一段、每合成完一段都會跑 → 主執行緒反覆卡住，直到 100 段合成完（約 5 分鐘）。
+- 修正：語音引擎就緒時（`onInit`，還沒排任何合成）讀一次聲音名稱存起來，`tdxFile()` 只用存起來的值，並記住每段的檔案。檔名公式不變，v2.0.11 已合成的片段繼續用。
+
+## v2.0.12：只合成一次＋進度顯示
+
+依使用者需求：更新後第一次打開 App 顯示合成進度，之後除非語音內容更新，不再合成。
+
+| 項目 | 做法 |
+|---|---|
+| 印記 | 全部片段處理完（成功或失敗）後，在 SharedPreferences `opview_native` 的 `tdx_voice_stamp` 記下：片段數＋片段內容雜湊＋語音引擎＋聲音名稱＋語速 |
+| 之後打開 App | 印記相同 → 不檢查檔案、不合成（log：「語音片段之前已合成（N 段），不再合成」）；合成失敗的片段也不再重試，播報時用即時語音 |
+| 什麼時候會再合成 | App 更新改了播報片段（`tdxVoiceAllSegments()`）→ 只補缺的片段；換了手機語音引擎 / 聲音 → 檔名不同，全部重做；設定按「重新合成」→ 刪掉全部重做；清除 App 資料 |
+| v2.0.11 升級 | 舊版沒有印記：第一次打開時檢查一次，已合成的片段沿用，只補缺的 |
+| 進度回報 | Android → Dart `tdxVoiceProgress` {ready, failed, total, running}：開始、每段完成 / 失敗、全部完成時；印記相同時只回報一次 running=false（設定畫面顯示狀態，不跳進度） |
+| 畫面 | `lib/selfdrive/ui/tdx_voice_synth_banner.dart`，放在 MaterialApp builder（主畫面、opview 畫面、設定都看得到；子母畫面不顯示）。合成中：「TDX 語音合成中 37 / 100」、進度條、剩餘時間（依這次實際速度估，前 3 段用每段 3 秒）；× 隱藏（背景繼續）；完成顯示 4 秒。只在這次打開 App 看到合成中才顯示「完成」 |
+| 設定 | 「TDX 語音播報」下方：「語音片段：合成中 37 / 100」或「已合成 100 / 100，之後不再合成」（有失敗時註明），旁邊「重新合成」（`tdxVoiceResynth`：清掉印記、刪掉不在合成中的檔案、清掉失敗清單） |
+
+驗證：Kotlin 模擬（同樣的邏輯，假合成佇列）——第一次 100 段全合成、1 段失敗也記印記；設定變更不重做；再打開 App 0 段、不回報合成中；片段多 1 段只補 2 段（新的＋之前失敗的）；重新合成 101 段全做；換聲音全做。
+
+| 檔案 | 改動 |
+|---|---|
+| `android/.../MainActivity.kt` | 印記、`reportTdxSynth`、`tdxVoiceResynth`；`tdxVoicePrepare` 片段相同且已完成時只回報狀態 |
+| `lib/services/alert_sound.dart` | `TdxVoiceSynth`、`tdxVoiceSynth`、`onTdxVoiceProgress`、`resynthTdxVoice` |
+| `lib/services/viewer_system.dart` | system channel 收到 `tdxVoiceProgress` 轉給 alert_sound |
+| `lib/selfdrive/ui/tdx_voice_synth_banner.dart` | 新增：進度橫幅 |
+| `lib/app.dart` | MaterialApp builder 疊上進度橫幅 |
+| `lib/selfdrive/ui/settings/viewer_settings_dialog.dart` | 合成狀態列、重新合成按鈕、說明 |
+| `test/tdx_voice_synth_banner_test.dart` | 新增：解析、已合成不顯示、合成中 / 完成 4 秒後消失、× 隱藏 |

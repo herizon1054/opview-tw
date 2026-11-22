@@ -94,6 +94,18 @@ GitHub Actions 會：
 - 第一次更新時：Android 會開啟「安裝未知應用程式」設定頁，允許 opview 後返回，再按一次「下載並安裝」
 - 系統安裝畫面按「安裝」→ 完成
 
+### v2.0.12：下載改用系統 DownloadManager（切到其他 App 不再失敗）
+
+- **問題**（使用者回報）：下載中切到其他 App，下載就失敗。原本是 App 自己用 Dart HTTP 下載，App 離開前景後，系統（尤其 HyperOS / MIUI）會凍結 App 或切斷它的網路，下載的連線斷掉就失敗，而且沒有續傳。
+- **修正**：交給 Android 系統的 `DownloadManager`（在系統行程下載，App 在背景或被凍結都繼續），通知列顯示進度；網路中斷時等恢復後自動續傳。
+  - 存在 App 的外部檔案目錄 `files/updates/`（DownloadManager 不能寫 App 內部儲存；這個目錄不需要儲存權限）；開始新下載時清掉舊的檔案和舊的下載工作
+  - Dart 每 0.5 秒查詢一次進度（`updateDownloadQuery`）；回到 App 時接著顯示。暫停時顯示原因（等待網路 / 等待 Wi-Fi / 稍後重試）；失敗顯示原因（手機空間不足、連線錯誤、HTTP 狀態碼等）；在通知列或系統下載管理員取消，約 5 秒後顯示「已在系統下載管理員中取消」
+  - 下載完照舊核對 SHA256，不符就刪除、不安裝
+  - **在背景下載完**：Android 10 起不允許背景的 App 開啟畫面，所以等回到 opview 才開安裝畫面（狀態顯示「下載完成，回到 opview 後開啟安裝畫面」）
+  - 這支手機沒有 DownloadManager（被停用、或測試 / 非 Android）才用原本的 App 內下載（要留在前景）
+- 原生端方法：`updateDownloadStart` {url, name, title} → {id, path}、`updateDownloadQuery` {id} → {status, got, total, reason}、`updateDownloadCancel` {id}
+- `update_paths.xml` 加入 `external-files-path updates/`，FileProvider 才能把這裡的 APK 分享給系統安裝程式
+
 ### 安全檢查
 - 只接受 `https://github.com/herizon1054/opview-releases/releases/download/…/*.apk` 的下載網址
 - SHA256 必須是 64 位十六進位，下載後要完全相符
@@ -104,12 +116,12 @@ GitHub Actions 會：
 |---|---|
 | `lib/services/app_update.dart`（新增） | 檢查、下載、SHA256 核對、呼叫安裝 |
 | `lib/selfdrive/ui/settings/viewer_settings_dialog.dart` | 工具 →「App 更新」 |
-| `android/.../MainActivity.kt` | `installApk`（FileProvider ＋ 未知來源權限） |
+| `android/.../MainActivity.kt` | `installApk`（FileProvider ＋ 未知來源權限）；`updateDownloadStart / Query / Cancel`（系統 DownloadManager，v2.0.12） |
 | `android/app/src/main/AndroidManifest.xml` | `REQUEST_INSTALL_PACKAGES`、FileProvider |
-| `android/app/src/main/res/xml/update_paths.xml`（新增） | 只分享 `cache/updates/` |
+| `android/app/src/main/res/xml/update_paths.xml`（新增） | 只分享 `files/updates/`（系統下載，v2.0.12）與 `cache/updates/`（App 內下載） |
 | `android/app/build.gradle` | `androidx.core:core:1.13.1`（FileProvider） |
 | `.github/workflows/release.yml` | 產生 `opview-update.json`、發佈到 opview-releases |
-| `test/app_update_test.dart`（新增） | 更新資訊驗證、版本比對 |
+| `test/app_update_test.dart`（新增） | 更新資訊驗證、版本比對；v2.0.12：系統下載進度 / 暫停 / 完成安裝、檢查碼不符不安裝、失敗原因、取消、沒有 DownloadManager 時改用 App 內下載 |
 
 ---
 

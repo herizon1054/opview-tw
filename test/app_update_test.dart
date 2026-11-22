@@ -1,5 +1,9 @@
 // App 更新：更新資訊驗證與版本比對（不實際下載、不開安裝畫面）
 import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -57,6 +61,110 @@ void main() {
       expect((await up.check()).phase, UpdatePhase.error);
       serve(200, _manifest(url: 'https://evil.example/x.apk'));
       expect((await up.check()).phase, UpdatePhase.error);
+    });
+  });
+
+  // v2.0.12：下載交給系統 DownloadManager（切到其他 App 也繼續），App 內下載只在沒有 DownloadManager 時用
+  group('download', () {
+    final up = AppUpdater.instance;
+    const ch = MethodChannel('org.dragonpilot.opview/system');
+    final bytes = List<int>.generate(5000, (i) => i % 251);
+    final good = sha256.convert(bytes).toString();
+    late Directory tmp;
+    late List<String> calls;
+
+    UpdateInfo info(String sha) => UpdateInfo.fromJson(_manifest(sha: sha))!;
+
+    /// 模擬系統下載：[statuses] 依序回報，最後一個一直重複；successful 時檔案已寫好
+    void mockSystem(List<Map<String, Object?>> statuses) {
+      var i = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(ch, (call) async {
+        calls.add(call.method);
+        switch (call.method) {
+          case 'updateDownloadStart':
+            final f = File('${tmp.path}/${(call.arguments as Map)['name']}');
+            f.writeAsBytesSync(bytes);
+            return {'id': 7, 'path': f.path};
+          case 'updateDownloadQuery':
+            final q = statuses[i < statuses.length ? i : statuses.length - 1];
+            i++;
+            return q;
+          case 'installApk':
+            return 'started';
+          case 'updateDownloadCancel':
+            return true;
+        }
+        return null;
+      });
+    }
+
+    setUp(() {
+      tmp = Directory.systemTemp.createTempSync('opview_update_test');
+      calls = [];
+      up.pollInterval = const Duration(milliseconds: 1);
+      up.useSystemDownloader = true;
+      up.isForeground = () => true;
+      up.state.value = const UpdateState(UpdatePhase.idle);
+    });
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(ch, null);
+      tmp.deleteSync(recursive: true);
+    });
+
+    test('system download: progress, pause for network, then checksum and install', () async {
+      mockSystem([
+        {'status': 'pending', 'got': 0, 'total': -1, 'reason': 0},
+        {'status': 'running', 'got': 2500, 'total': 5000, 'reason': 0},
+        {'status': 'paused', 'got': 2500, 'total': 5000, 'reason': 2},
+        {'status': 'successful', 'got': 5000, 'total': 5000, 'reason': 0},
+      ]);
+      final seen = <String>[];
+      void l() => seen.add('${up.state.value.phase.name}:${up.state.value.progress}:${up.state.value.message}');
+      up.state.addListener(l);
+      await up.downloadAndInstall(info(good));
+      up.state.removeListener(l);
+      expect(seen, contains('downloading:0.5:null'));
+      expect(seen.any((s) => s.startsWith('downloading:0.5:等待網路恢復')), isTrue);
+      expect(calls, containsAllInOrder(['updateDownloadStart', 'updateDownloadQuery', 'installApk']));
+      expect(up.state.value.phase, UpdatePhase.available);
+      expect(up.state.value.message, contains('已開啟系統安裝畫面'));
+    });
+
+    test('system download: wrong checksum deletes the file and never installs', () async {
+      mockSystem([{'status': 'successful', 'got': 5000, 'total': 5000, 'reason': 0}]);
+      await up.downloadAndInstall(info(_sha));
+      expect(up.state.value.phase, UpdatePhase.error);
+      expect(calls, isNot(contains('installApk')));
+      expect(File('${tmp.path}/opview-2.0.7.apk').existsSync(), isFalse);
+    });
+
+    test('system download: failure is reported with the reason; cancel removes the download', () async {
+      mockSystem([{'status': 'failed', 'got': 0, 'total': -1, 'reason': 1006}]);
+      await up.downloadAndInstall(info(good));
+      expect(up.state.value.phase, UpdatePhase.error);
+      expect(up.state.value.message, contains('手機空間不足'));
+
+      calls.clear();
+      mockSystem([{'status': 'running', 'got': 100, 'total': 5000, 'reason': 0}]);
+      final f = up.downloadAndInstall(info(good));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      up.cancel();
+      await f;
+      expect(calls, contains('updateDownloadCancel'));
+      expect(up.state.value.message, '已取消下載');
+    });
+
+    test('no DownloadManager (no native handler): falls back to the in-app download', () async {
+      // 沒有 mock handler → MissingPluginException → 改走 App 內下載（建立 HTTP client）；
+      // 測試環境沒有 path_provider，App 內下載會停在錯誤，不會開安裝畫面
+      var appDownload = false;
+      up.clientFactory = () {
+        appDownload = true;
+        return MockClient((req) async => http.Response.bytes(bytes, 200));
+      };
+      await up.downloadAndInstall(info(_sha));
+      expect(appDownload, isTrue);
+      expect(up.state.value.phase, UpdatePhase.error);
     });
   });
 }
