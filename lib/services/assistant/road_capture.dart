@@ -1,0 +1,244 @@
+// 道路畫面截圖 / 錄影（2026-11-24，Gemini 語音助理用；GEMINI_ASSISTANT_zh-TW.md 第 11 節）
+// 來源：comma 傳來的 WebRTC 影像軌（目前顯示的道路相機，road 或 wideRoad），不含 opview 介面與聲音。
+//   截圖：flutter_webrtc 原生 captureFrame（取下一張畫面存 JPEG）→ 相簿 Pictures/opview
+//         （自己指定暫存檔名：flutter_webrtc 的 captureFrame() 固定寫 captureFrame.png，會和車型 3D 辨識搶同一個檔）
+//   錄影：flutter_webrtc MediaRecorder（原生 VideoFileRenderer：H.264 MP4，原始解析度、最高 6 Mbps）
+//         → 錄完從 App 快取搬到相簿 Movies/opview
+// 自動停止：到錄影上限、連線中斷 / 換了影像軌（重新連線、回主畫面、App 進背景暫停串流）。
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:path_provider/path_provider.dart';
+
+class CaptureResult {
+  final bool ok;
+  /// 念給使用者聽的一句話
+  final String spoken;
+  /// 存到哪裡（log 用）
+  final String? location;
+  const CaptureResult(this.ok, this.spoken, [this.location]);
+}
+
+class RecordingInfo {
+  final DateTime start;
+  final int limitSec;
+  final String note;
+  final String name;
+  const RecordingInfo(this.start, this.limitSec, this.note, this.name);
+}
+
+/// 使用者指定秒數時的上限（10 分鐘，約 450 MB）
+const maxRecordSec = 600;
+
+const _assistantChannel = MethodChannel('org.dragonpilot.opview/assistant');
+
+String captureFileStamp(DateTime t) {
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${t.year}${two(t.month)}${two(t.day)}_${two(t.hour)}${two(t.minute)}${two(t.second)}';
+}
+
+class RoadCapture {
+  RoadCapture._();
+  static final instance = RoadCapture._();
+
+  /// 錄影中的資訊；null = 沒在錄
+  final recording = ValueNotifier<RecordingInfo?>(null);
+  /// 已錄秒數（每秒更新，畫面上的 REC 計時用）
+  final elapsed = ValueNotifier<int>(0);
+  /// 自動停止（到時間 / 畫面中斷）後的結果，語音助理會念出來
+  final _autoStopped = StreamController<CaptureResult>.broadcast();
+  Stream<CaptureResult> get autoStopped => _autoStopped.stream;
+
+  MediaStreamTrack? Function()? _track;
+  MediaRecorder? _rec;
+  String? _tmpPath;
+  String? _trackId;
+  Timer? _tick;
+  bool _starting = false, _stopping = false, _shooting = false;
+  bool _cleaned = false;
+
+  bool get isRecording => recording.value != null;
+
+  void attach(MediaStreamTrack? Function() track) {
+    _track = track;
+    if (!_cleaned) {
+      _cleaned = true;
+      unawaited(_cleanupLeftovers());
+    }
+  }
+
+  MediaStreamTrack? _currentTrack() {
+    try {
+      return _track?.call();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 上次 App 被關掉時沒收尾的錄影暫存檔（沒有 MP4 索引，播不了）：刪掉
+  Future<void> _cleanupLeftovers() async {
+    try {
+      final dir = await getTemporaryDirectory();
+      for (final f in dir.listSync()) {
+        if (f is File && f.path.split('/').last.startsWith('opview_rec_')) {
+          if (_tmpPath != f.path) await f.delete();
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<CaptureResult> screenshot({String note = ''}) async {
+    if (_shooting) return const CaptureResult(false, '正在截圖');
+    final track = _currentTrack();
+    if (track == null) return const CaptureResult(false, '目前沒有道路畫面，無法截圖');
+    _shooting = true;
+    final t0 = DateTime.now();
+    final dir = await getTemporaryDirectory();
+    final tmp = File('${dir.path}/opview_shot_${t0.microsecondsSinceEpoch}.jpg');
+    try {
+      await WebRTC.invokeMethod('captureFrame', <String, dynamic>{
+        'trackId': track.id,
+        'peerConnectionId': _peerConnectionId(track),
+        'path': tmp.path,
+      }).timeout(const Duration(seconds: 4));
+      final bytes = await tmp.readAsBytes();
+      final name = 'opview_${captureFileStamp(t0)}.jpg';
+      final r = await _assistantChannel.invokeMapMethod<String, dynamic>('saveImage', {'bytes': bytes, 'name': name});
+      final ok = r?['ok'] as String?;
+      if (ok == null) {
+        debugPrint('[opview] 語音助理：截圖存檔失敗（${r?['error'] ?? '無回應'}）');
+        return const CaptureResult(false, '截圖存檔失敗');
+      }
+      debugPrint('[opview] 語音助理：截圖 $ok（${(bytes.length / 1024).round()} KB，'
+          '${DateTime.now().difference(t0).inMilliseconds} ms${note.isEmpty ? '' : '，備註「$note」'}）');
+      return CaptureResult(true, '已截圖', ok);
+    } on TimeoutException {
+      debugPrint('[opview] 語音助理：截圖逾時（4 秒內沒有收到畫面）');
+      return const CaptureResult(false, '沒有收到畫面，截圖失敗');
+    } catch (e) {
+      debugPrint('[opview] 語音助理：截圖失敗 ${e.runtimeType} $e');
+      return const CaptureResult(false, '截圖失敗');
+    } finally {
+      _shooting = false;
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } catch (_) {}
+    }
+  }
+
+  /// [seconds]：使用者指定的秒數（null = 用設定的錄影上限 [limitSec]），最長 [maxRecordSec]
+  Future<CaptureResult> startRecording({int? seconds, String note = '', required int limitSec}) async {
+    final cur = recording.value;
+    if (cur != null) {
+      return CaptureResult(false, '已經在錄影了，錄了 ${_spokenDuration(elapsed.value)}');
+    }
+    if (_starting || _stopping) return const CaptureResult(false, '錄影處理中，請稍等');
+    final track = _currentTrack();
+    if (track == null) return const CaptureResult(false, '目前沒有道路畫面，無法錄影');
+    _starting = true;
+    try {
+      final limit = (seconds != null && seconds > 0) ? (seconds > maxRecordSec ? maxRecordSec : seconds) : limitSec;
+      final t0 = DateTime.now();
+      final dir = await getTemporaryDirectory();
+      final path = '${dir.path}/opview_rec_${captureFileStamp(t0)}.mp4';
+      final rec = MediaRecorder();
+      await rec.start(path, videoTrack: track).timeout(const Duration(seconds: 5));
+      _rec = rec;
+      _tmpPath = path;
+      _trackId = track.id;
+      elapsed.value = 0;
+      recording.value = RecordingInfo(t0, limit, note, 'opview_${captureFileStamp(t0)}.mp4');
+      _tick?.cancel();
+      _tick = Timer.periodic(const Duration(seconds: 1), (_) => _onTick());
+      debugPrint('[opview] 語音助理：開始錄影（上限 $limit 秒${note.isEmpty ? '' : '，備註「$note」'}）');
+      return CaptureResult(true, seconds != null ? '開始錄影，${_spokenDuration(limit)}後自動停止' : '開始錄影');
+    } catch (e) {
+      debugPrint('[opview] 語音助理：開始錄影失敗 ${e.runtimeType} $e');
+      _rec = null;
+      _tmpPath = null;
+      return const CaptureResult(false, '無法開始錄影');
+    } finally {
+      _starting = false;
+    }
+  }
+
+  void _onTick() {
+    final info = recording.value;
+    if (info == null) return;
+    final sec = DateTime.now().difference(info.start).inSeconds;
+    elapsed.value = sec;
+    final t = _currentTrack();
+    if (t == null || t.id != _trackId) {
+      unawaited(_autoStop('畫面中斷'));
+    } else if (sec >= info.limitSec) {
+      unawaited(_autoStop('到時間'));
+    }
+  }
+
+  Future<void> _autoStop(String why) async {
+    if (_stopping) return;
+    final r = await stopRecording(reason: why);
+    _autoStopped.add(why == '畫面中斷' && r.ok
+        ? CaptureResult(true, '畫面中斷，錄影已存到相簿', r.location)
+        : r);
+  }
+
+  Future<CaptureResult> stopRecording({String reason = '使用者'}) async {
+    final info = recording.value;
+    final rec = _rec;
+    final path = _tmpPath;
+    if (info == null || rec == null || path == null) return const CaptureResult(false, '目前沒有在錄影');
+    if (_stopping) return const CaptureResult(false, '錄影存檔中');
+    _stopping = true;
+    _tick?.cancel();
+    _tick = null;
+    final sec = DateTime.now().difference(info.start).inSeconds;
+    try {
+      try {
+        await rec.stop().timeout(const Duration(seconds: 10));
+      } catch (e) {
+        debugPrint('[opview] 語音助理：停止錄影時錯誤 ${e.runtimeType} $e（照樣嘗試存檔）');
+      }
+      final r = await _assistantChannel
+          .invokeMapMethod<String, dynamic>('saveVideo', {'path': path, 'name': info.name});
+      final ok = r?['ok'] as String?;
+      if (ok == null) {
+        debugPrint('[opview] 語音助理：錄影存檔失敗（${r?['error'] ?? '無回應'}）');
+        return const CaptureResult(false, '錄影存檔失敗');
+      }
+      final mb = ((r?['bytes'] as num?)?.toDouble() ?? 0) / 1024 / 1024;
+      debugPrint('[opview] 語音助理：錄影停止（$reason），$sec 秒，${mb.toStringAsFixed(1)} MB → $ok');
+      return CaptureResult(true, '錄影已停止，存到相簿', ok);
+    } catch (e) {
+      debugPrint('[opview] 語音助理：錄影存檔失敗 ${e.runtimeType} $e');
+      return const CaptureResult(false, '錄影存檔失敗');
+    } finally {
+      _rec = null;
+      _tmpPath = null;
+      _trackId = null;
+      recording.value = null;
+      elapsed.value = 0;
+      _stopping = false;
+    }
+  }
+
+  static String? _peerConnectionId(MediaStreamTrack track) {
+    try {
+      return (track as dynamic).peerConnectionId as String?;
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// 65 → 「1 分 5 秒」；30 → 「30 秒」
+String _spokenDuration(int sec) {
+  if (sec < 60) return '$sec 秒';
+  final m = sec ~/ 60, s = sec % 60;
+  return s == 0 ? '$m 分鐘' : '$m 分 $s 秒';
+}
+
+String spokenDuration(int sec) => _spokenDuration(sec);

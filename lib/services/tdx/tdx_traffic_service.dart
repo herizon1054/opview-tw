@@ -184,6 +184,16 @@ class TdxTrafficService {
     }
   }
 
+  // ---- 語音助理「現在在哪條路」用（2026-11-24，唯讀）----
+  /// 手機地理編碼的道路名稱（Placemark.thoroughfare）；沒有為空字串
+  String get geocodedRoad => _road;
+  /// 縣市中文名稱（「臺中市」）；還沒地理編碼為 null
+  String? get cityName => _city == null ? null : parkingCities[_city];
+  /// 行駛方向（度，0 = 北）；車速 11 km/h 以下還沒有方向時為 null
+  double? get heading => _hd;
+  /// 定位是否新鮮（TDX 服務在跑、最近有定位）
+  bool get hasFreshFix => _active && _fixFresh;
+
   bool get _fixFresh => _fixAt != null && DateTime.now().difference(_fixAt!) < _gpsFresh;
 
   // ------------------------------------------------------------------ 每秒

@@ -23,6 +23,9 @@ import 'package:opview/services/line_notifications.dart';
 import 'package:opview/services/alert_sound.dart';
 import 'package:opview/services/app_log.dart';
 import 'package:opview/services/viewer_system.dart' as system;
+import 'package:opview/services/assistant/gemini_config.dart';
+import 'package:opview/services/assistant/road_capture.dart';
+import 'package:opview/services/assistant/voice_assistant.dart';
 import 'package:opview/selfdrive/ui/tdx_voice_synth_banner.dart';
 import 'package:opview/selfdrive/ui/settings/op_settings_link.dart'
     show opSettingsGuardState;
@@ -54,6 +57,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   StreamSubscription<void>? _disengageSub;
   StreamSubscription<void>? _autoHoldSoundSub;
   StreamSubscription<bool>? _autoHoldSupportSub;
+  StreamSubscription<void>? _assistantSpokeSub;
   int _lifecycleEpoch = 0;
   AppLifecycleState _lifecycle = AppLifecycleState.resumed;
   bool _inBackground = false; // 背景執行中（保持連線、播放起步語音）
@@ -148,7 +152,9 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     if (!_settings.tdx || !_settings.tdxVoice || !_uiState.isConnected) return;
     final now = DateTime.now();
     final other = _otherSoundAt;
-    final busy = _uiState.alertSize != 0 || (other != null && now.difference(other) < tdxVoiceAfterOther);
+    // Gemini 語音助理聆聽 / 思考 / 說話中也先不播（2026-11-24）
+    final busy = _uiState.alertSize != 0 || VoiceAssistant.instance.busy ||
+        (other != null && now.difference(other) < tdxVoiceAfterOther);
     final q = _uiState.tdxQueueKph;
     final text = _tdxVoice.update(now: now, auth: _uiState.tdxAuth, items: _uiState.tdxVoiceItems,
         queue: q == null ? null : (d: q.d, len: q.len, avg: q.avg, open: q.open), busy: busy);
@@ -246,6 +252,12 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     });
     // 車款是否支援 Auto Hold：記住 comma 的判斷，設定畫面據此顯示 / 隱藏 Auto Hold 選項
     _autoHoldSupportSub = _uiState.autoHoldSupportEvents.listen(_settings.setAutoHoldSupported);
+    // Gemini 語音助理（2026-11-24）：截圖 / 錄影用目前的 comma 影像軌；助理說話後 TDX 語音晚一點再播
+    VoiceAssistant.instance.attach(state: _uiState, track: () {
+      final tracks = _connectionManager.videoRenderer?.srcObject?.getVideoTracks();
+      return tracks == null || tracks.isEmpty ? null : tracks.first;
+    });
+    _assistantSpokeSub = VoiceAssistant.instance.spoke.listen((_) => _markOtherSound());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) ParkingStartup.instance.start();
     });
@@ -260,6 +272,8 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _disengageSub?.cancel();
     _autoHoldSoundSub?.cancel();
     _autoHoldSupportSub?.cancel();
+    _assistantSpokeSub?.cancel();
+    if (RoadCapture.instance.isRecording) unawaited(RoadCapture.instance.stopRecording(reason: 'App 結束'));
     system.setBackgroundKeepAlive(false);
     WidgetsBinding.instance.removeObserver(this);
     ParkingStartup.instance.stop();
@@ -358,6 +372,8 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
                   system.pipMode,
                   system.pipSupported,
                   _connectionManager.rendererChanges,
+                  // Gemini 語音助理：直向語音按鈕 / 橫向全螢幕麥克風鈕的出現與消失（狀態動畫由按鈕自己更新）
+                  GeminiConfig.instance,
                 ]),
                 builder: (context, _) => AugmentedRoadView(
                   settings: _settings,

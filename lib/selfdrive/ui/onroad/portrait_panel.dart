@@ -3,6 +3,8 @@
 //   ┌ ◀ 儀表卡片：MAX ｜ 車速 ｜ 前車距離 / 車頭時距 ▶  ┐  ← 兩側為方向燈箭頭；v21 卡片變矮、字級不變
 //   │ Auto Hold 按鈕（綠 = 恢復 / 紅 = 暫停）            │  ← 儀表卡片正下方；空間分配優先級最高：顯示設定開啟、
 //   │                                                  │     60 km/h 以下、巡航未啟用、comma 回報可用時才出現
+//   │ AI 語音助理按鈕（2026-11-24）                     │  ← Auto Hold 正下方（沒有 Auto Hold 時在卡片下方）；
+//   │                                                  │     顯示設定開啟 Gemini 語音助理時才出現，按鈕本身顯示處理狀態
 //   │   （v21 移除上方徽章列：ENGAGED / 資料中斷 / EXPERIMENTAL / opview）│
 //   │ 路況卡：前方車速＋國道回堵＋車道車速（TdxRouteCard）│  ← 有 TDX 資料才顯示（橫向同一張卡，在左上角）
 //   │ LINE 通知（每則 30 秒）                          │  ← 有訊息才出現
@@ -23,6 +25,7 @@ import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'dashboard_hud.dart';
 import 'freeway_info.dart';
 import 'parking_panel.dart';
+import 'assistant_overlay.dart' show VoiceAssistantButton;
 import 'package:opview/services/line_notifications.dart';
 import 'package:opview/services/parking/parking_config.dart';
 
@@ -37,6 +40,8 @@ class PortraitPanel extends StatelessWidget {
   final bool autoHoldBusy;
   /// 點擊 Auto Hold 按鈕（null = 不顯示按鈕）
   final VoidCallback? onAutoHold;
+  /// 顯示 AI 語音助理按鈕（顯示設定 → Gemini 語音助理開啟）
+  final bool voiceEnabled;
   const PortraitPanel({
     super.key,
     required this.state,
@@ -45,6 +50,7 @@ class PortraitPanel extends StatelessWidget {
     this.autoHoldEnabled = false,
     this.autoHoldBusy = false,
     this.onAutoHold,
+    this.voiceEnabled = false,
   });
 
   // Auto Hold 按鈕高度（與下方卡片間距 gap）
@@ -125,6 +131,10 @@ class PortraitPanel extends StatelessWidget {
       // Auto Hold 按鈕優先級最高：先扣掉它的高度，卡片 / 路況 / LINE / 停車用剩下的空間
       final holdH = onAutoHold != null && showAutoHold(state, enabled: autoHoldEnabled, stale: stale)
           ? math.min(autoHoldH, math.max(0.0, box.maxHeight - topPad)) : 0.0;
+      // 語音助理按鈕：優先級次於 Auto Hold（同樣先扣高度）
+      final voiceH = voiceEnabled
+          ? math.min(VoiceAssistantButton.height,
+              math.max(0.0, box.maxHeight - topPad - (holdH > 0 ? holdH + gap : 0))) : 0.0;
       // 路況卡（前方車速＋國道資訊），高度依內容行數
       final routeH = modern && !stale && TdxRouteCard.visible(state, withAlerts: true)
           ? TdxRouteCard.heightFor(state, fontZoom, withAlerts: true) : 0.0;
@@ -134,6 +144,7 @@ class PortraitPanel extends StatelessWidget {
       final fixed =
           topPad +
           (holdH > 0 ? holdH + gap : 0) +
+          (voiceH > 0 ? voiceH + gap : 0) +
           (routeH > 0 ? routeH + gap : 0) +
           8 +
           // 開啟 LINE 時，卡片大小以「LINE 至少兩行」計算（不論當下有沒有訊息），卡片不會因訊息跳動
@@ -152,6 +163,7 @@ class PortraitPanel extends StatelessWidget {
       final used =
           topPad +
           (holdH > 0 ? holdH + gap : 0) +
+          (voiceH > 0 ? voiceH + gap : 0) +
           (showCard ? cardBoxH : 0) +
           (routeH > 0 ? gap + routeH : 0);
       // 下方剩餘高度：LINE 與停車共用（各自上方間距 8，底部留 8），分配規則見 splitRest
@@ -179,6 +191,11 @@ class PortraitPanel extends StatelessWidget {
             if (holdH > 0) ...[
               if (showCard) const SizedBox(height: gap),
               SizedBox(key: const ValueKey('autoHold'), height: holdH, child: _autoHoldButton()),
+            ],
+            // AI 語音助理按鈕：Auto Hold 正下方、停車查詢上方（自己監聽狀態，不受儀表節流影響）
+            if (voiceH > 0) ...[
+              if (showCard || holdH > 0) const SizedBox(height: gap),
+              SizedBox(key: const ValueKey('voice'), height: voiceH, child: const VoiceAssistantButton()),
             ],
             if (routeH > 0) ...[
               const SizedBox(height: gap),

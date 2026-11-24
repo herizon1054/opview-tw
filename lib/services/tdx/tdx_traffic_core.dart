@@ -510,6 +510,7 @@ Map<String, dynamic> tdxReport({
   var curEnd = 300.0; // 不在路段上時，300 m 內的事件算「目前」
   int? cur;
   String roadName = '';
+  String roadBase = ''; // 道路名稱（TDX RoadName，例如「國道1號」；語音助理「現在在哪條路」用，2026-11-24）
   final ahead = <({int v, String sid, double d})>[];
   TdxQueue? queue;
   List<(String, double)> vdAhead = const [];
@@ -518,6 +519,7 @@ Map<String, dynamic> tdxReport({
     line = l;
     curEnd = secs.first.d1;
     roadName = sections.nameOf(sid);
+    roadBase = sections.roadOf(sid);
     if (kind == 'Freeway' && vds != null) vdAhead = vds.ahead(l, x, y, hd);
     if (speeds != null) {
       if (kind == 'Freeway') queue = tdxQueueAhead(secs, speeds);
@@ -569,6 +571,7 @@ Map<String, dynamic> tdxReport({
   return {
     'auth': kind,
     'road': roadName,
+    'roadBase': roadBase,
     'sid': sid,
     'speed': cur ?? -1,
     'nextSpeed': next,

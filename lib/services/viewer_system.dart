@@ -6,6 +6,8 @@ import 'alert_sound.dart' show onTdxVoiceProgress;
 
 const _channel = MethodChannel('org.dragonpilot.opview/system');
 final pipMode = ValueNotifier<bool>(false);
+/// Gemini 語音助理的回答念完（2026-11-24，MainActivity 的 TTS onDone → 這裡 → VoiceAssistant）
+void Function()? onAssistantSpeakDone;
 final pipSupported = ValueNotifier<bool>(false);
 final brightnessSupported = ValueNotifier<bool>(false);
 
@@ -16,6 +18,7 @@ void listenForPip() {
     if (call.method == 'nativeLog') debugPrint('[opview] ${call.arguments}');
     // TDX 語音片段預先合成進度（v2.0.12）：畫面上方的進度、設定裡的狀態
     if (call.method == 'tdxVoiceProgress') onTdxVoiceProgress(call.arguments);
+    if (call.method == 'assistantSpeakDone') onAssistantSpeakDone?.call();
   });
 }
 void stopListeningForPip() {

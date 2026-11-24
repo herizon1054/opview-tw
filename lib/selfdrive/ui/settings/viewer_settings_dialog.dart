@@ -20,6 +20,9 @@ import 'package:opview/services/viewer_system.dart' as system;
 import 'package:opview/services/app_log.dart';
 import 'op_settings_link.dart';
 import 'parking_settings_dialog.dart';
+import 'gemini_settings_dialog.dart';
+import 'package:opview/services/assistant/gemini_config.dart';
+import 'package:opview/services/assistant/voice_assistant.dart';
 import 'package:opview/services/stop_go_alerts.dart';
 import 'package:opview/services/alert_sound.dart';
 import 'package:opview/services/app_update.dart';
@@ -531,6 +534,128 @@ class _Opt extends StatelessWidget {
   }
 }
 
+/// 「語音助理」分組（2026-11-24）：開關、API 金鑰、模型、錄影上限、測試連線 / 試說一句，全部直接列在顯示設定裡
+class _GeminiSection extends StatefulWidget {
+  const _GeminiSection();
+  @override
+  State<_GeminiSection> createState() => _GeminiSectionState();
+}
+
+class _GeminiSectionState extends State<_GeminiSection> {
+  final _keyCtl = TextEditingController();
+  final _modelCtl = TextEditingController();
+  bool _showKey = false;
+  /// 已有金鑰時按「更換」才顯示輸入框
+  bool _editKey = false;
+  String? _result;
+  GeminiConfig get cfg => GeminiConfig.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _modelCtl.text = cfg.model;
+    cfg.load().then((_) { if (mounted) _modelCtl.text = cfg.model; });
+  }
+
+  @override
+  void dispose() {
+    _keyCtl.dispose();
+    _modelCtl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveKey() async {
+    final k = _keyCtl.text.trim();
+    if (k.isEmpty) return;
+    await cfg.setApiKey(k);
+    _keyCtl.clear();
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (mounted) setState(() { _editKey = false; _result = '金鑰已儲存'; });
+  }
+
+  Future<void> _clearKey() async {
+    await cfg.setApiKey('');
+    if (mounted) setState(() { _editKey = false; _result = '金鑰已清除'; });
+  }
+
+  // 排版（2026-11-24 整理）：
+  //   Gemini 語音助理（開關，下一行「試說一句」）→ 說話速度 → 錄影上限 → Gemini 金鑰 → Gemini 模型 → 失敗時自動換模型
+  //   狀態列只寫一句；金鑰已設定時只顯示「更換」，按了才出現輸入框；不顯示今天用量、測試連線
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(listenable: cfg, builder: (context, _) {
+    final on = cfg.enabled;
+    final editing = _editKey || !cfg.hasKey;
+    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      _Opt(icon: const Icon(Icons.mic_none, color: Color(0xFF4FC3F7)), title: 'Gemini 語音助理',
+        help: helpGeminiAssistant,
+        status: on ? '直向在 Auto Hold 下方，橫向全螢幕在左側' : '語音截圖、錄影，問路況、天氣、停車',
+        control: _compactSwitch(on, cfg.setEnabled), onTap: () => cfg.setEnabled(!on),
+        below: !on ? null : TextButton.icon(icon: const Icon(Icons.mic_none, size: 18), label: const Text('試說一句'),
+          onPressed: () { cfg.setModel(_modelCtl.text); VoiceAssistant.instance.trigger(); })),
+      // 說話速度：語音助理、起步提醒、TDX 播報共用，助理關閉時也顯示
+      _Opt(icon: const Icon(Icons.record_voice_over_outlined), indent: true, title: '說話速度',
+        status: '語音助理、起步提醒、TDX 播報共用',
+        below: DropdownButton<double>(value: cfg.speechRate, underline: const SizedBox.shrink(),
+          items: [for (final r in speechRateChoices)
+            DropdownMenuItem(value: r, child: Text(speechRateLabel(r)))],
+          onChanged: (v) {
+            if (v == null) return;
+            cfg.setSpeechRate(v);
+            // 新語速要等引擎套用：稍等一下再試念
+            Future<void>.delayed(const Duration(milliseconds: 300),
+                () => VoiceAssistant.instance.speak('前方一公里有事故，請減速注意', label: '試聽語速'));
+          })),
+      if (on) ...[
+        _Opt(icon: const Icon(Icons.videocam_outlined), indent: true, title: '錄影上限',
+          status: '沒說秒數時自動停止',
+          below: DropdownButton<int>(value: cfg.recordLimitSec, underline: const SizedBox.shrink(),
+            items: [for (final s in recordLimitChoices)
+              DropdownMenuItem(value: s, child: Text('${s ~/ 60} 分鐘'))],
+            onChanged: (v) { if (v != null) cfg.setRecordLimit(v); })),
+        // 金鑰：已設定時只有「更換」；沒設定或按了更換才顯示輸入框
+        _Opt(icon: Icon(Icons.vpn_key_outlined, color: cfg.hasKey ? null : _warnColor), indent: true,
+          title: 'Gemini 金鑰', help: helpGeminiKey,
+          status: cfg.hasKey ? '已設定' : '未設定：只能用手機內建的指令',
+          statusColor: cfg.hasKey ? null : _warnColor,
+          control: editing ? null : TextButton(onPressed: () => setState(() => _editKey = true), child: const Text('更換')),
+          below: !editing ? null : ConstrainedBox(constraints: const BoxConstraints(maxWidth: 340),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              TextField(
+                controller: _keyCtl, obscureText: !_showKey, autocorrect: false, enableSuggestions: false,
+                decoration: InputDecoration(isDense: true, hintText: '貼上 AI Studio 的 API 金鑰',
+                  suffixIcon: IconButton(icon: Icon(_showKey ? Icons.visibility_off : Icons.visibility, size: 20),
+                    onPressed: () => setState(() => _showKey = !_showKey))),
+                onSubmitted: (_) => _saveKey()),
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                TextButton(onPressed: _saveKey, child: const Text('儲存')),
+                TextButton(onPressed: () => system.openUrl('https://aistudio.google.com/apikey'), child: const Text('申請金鑰')),
+                if (cfg.hasKey) ...[
+                  TextButton(onPressed: _clearKey, child: const Text('清除')),
+                  TextButton(onPressed: () => setState(() { _editKey = false; _keyCtl.clear(); }), child: const Text('取消')),
+                ],
+              ]),
+            ]))),
+        // 模型：下拉選常用的，也可以自己輸入
+        _Opt(icon: const Icon(Icons.psychology_outlined), indent: true, title: 'Gemini 模型', help: helpGeminiModel,
+          below: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 340), child: Row(children: [
+            Expanded(child: TextField(controller: _modelCtl, autocorrect: false,
+              decoration: const InputDecoration(isDense: true),
+              // 邊打邊存（空白不存，避免打字途中被改回預設）
+              onChanged: (v) { if (v.trim().isNotEmpty) cfg.setModel(v); },
+              onSubmitted: cfg.setModel)),
+            PopupMenuButton<String>(icon: const Icon(Icons.arrow_drop_down), tooltip: '選擇模型',
+              onSelected: (m) { _modelCtl.text = m; cfg.setModel(m); },
+              itemBuilder: (_) => [for (final m in geminiModelChoices) PopupMenuItem(value: m, child: Text(m))]),
+          ]))),
+        _switch(icon: const Icon(Icons.alt_route), indent: true, title: '失敗時自動換模型',
+          status: '額度用完或伺服器忙碌時改用其他模型',
+          help: helpGeminiQuota, value: cfg.autoFallback, onChanged: cfg.setAutoFallback),
+        if (_result != null) _resultLine(_result!, indent: true),
+      ],
+    ]);
+  });
+}
+
 /// 選項下方的一行結果（試聽結果、最近一次播報）：對齊上一列的名稱，最多兩行（v2.0.12 排版整理）
 Widget _resultLine(String text, {bool indent = false}) => Padding(
   padding: EdgeInsets.only(left: (indent ? _indentW : 0) + _iconW, right: 8, bottom: 6),
@@ -817,6 +942,10 @@ class ViewerSettingsDialog extends StatelessWidget {
             _Opt(icon: const Icon(Icons.local_parking), title: '附近停車場', help: _helpParking,
               status: ParkingConfig.instance.enabled ? '已開啟｜半徑 ${ParkingConfig.instance.radius} 公尺' : '已關閉',
               control: const Icon(Icons.chevron_right), onTap: () => showParkingSettings(context)),
+
+            // ── 語音助理（2026-11-24；所有選項直接列在這裡，不另開子視窗）──
+            const _Section('語音助理'),
+            const _GeminiSection(),
 
             // ── 通知 ──
             const _Section('通知'),

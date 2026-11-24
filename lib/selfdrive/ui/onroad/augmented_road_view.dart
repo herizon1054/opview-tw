@@ -21,6 +21,8 @@ import 'package:opview/services/stop_go_alerts.dart';
 import 'blindspot_glow.dart';
 import 'vehicle_details.dart';
 import 'cluster_hud.dart';
+import 'assistant_overlay.dart';
+import 'package:opview/services/assistant/gemini_config.dart';
 import '../settings/viewer_settings_dialog.dart';
 import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/services/object_detection.dart';
@@ -442,6 +444,8 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
           Positioned(right: 0, top: 0, bottom: 0, child: IgnorePointer(child: BlindspotGlow(left: false,
             fastBlink: st.rightBlinker, width: screenW * .06))),
         ..._connectingLayers(scale),
+        // Gemini 語音助理（橫向）：REC 計時、處理狀態、全螢幕時的圓形麥克風鈕（側欄不放語音按鈕）
+        AssistantOverlay(showMic: !_showRail && widget.showControls, portrait: false),
         if (!_showRail && widget.showControls) _exitFullscreenButton(bottom: style == LandscapeHud.jimmy,
             compact: style == LandscapeHud.lambo),
       ]),
@@ -802,6 +806,11 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
               // layer 3: connecting overlay with rolling status log + 重新連線
               ..._connectingLayers(scale),
 
+              // layer 3b: Gemini 語音助理（橫向）：REC 計時、處理狀態、全螢幕時的圓形麥克風鈕；
+              // 直向的語音按鈕在下方 PortraitPanel（Auto Hold 下方），這裡不顯示
+              if (!widget.pip) Padding(padding: EdgeInsets.all(borderSize),
+                child: AssistantOverlay(showMic: !_showRail && widget.showControls, portrait: portrait)),
+
               // layer 4: 退出全螢幕（永遠在最上層）
               if (!widget.pip && !_showRail && widget.showControls)
                 _exitFullscreenButton(),
@@ -843,12 +852,15 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                 // Auto Hold 按鈕：出現 / 消失、顏色、保持中、送出中都要立即重畫（不等儀表節流）
                 (PortraitPanel.showAutoHold(widget.uiState,
                     enabled: widget.settings?.autoHoldButton ?? false, stale: _stale),
-                  widget.uiState.autoHoldPaused, widget.uiState.autoHoldHolding, _autoHoldBusy)),
+                  widget.uiState.autoHoldPaused, widget.uiState.autoHoldHolding, _autoHoldBusy),
+                // 語音助理按鈕出現 / 消失（按鈕內的狀態動畫自己更新）
+                GeminiConfig.instance.enabled),
               builder: () => PortraitPanel(state: widget.uiState, stale: _stale,
                   lineEnabled: widget.settings?.lineNotify ?? false,
                   autoHoldEnabled: widget.settings?.autoHoldButton ?? false,
                   autoHoldBusy: _autoHoldBusy,
-                  onAutoHold: _toggleAutoHold),
+                  onAutoHold: _toggleAutoHold,
+                  voiceEnabled: GeminiConfig.instance.enabled),
             ),
           ),
         )),

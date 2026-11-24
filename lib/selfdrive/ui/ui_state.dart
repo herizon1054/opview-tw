@@ -448,6 +448,9 @@ class UIState extends ChangeNotifier {
 
   /// TDX 語音播報（v2.0.11）：道路種類（'Freeway' / 'Highway' / 'City'，不在路段上 null）、路徑前方的事件（近的在前）
   String? tdxAuth;
+  /// 目前所在 TDX 路段：路段名稱（SectionName，例如「五股交流道-林口交流道」）與道路名稱（RoadName，例如「國道1號」）
+  /// （語音助理「現在在哪條路」用，2026-11-24）；不在路段上為空字串
+  String tdxSectionName = '', tdxRoadName = '';
   List<TdxVoiceItem> tdxVoiceItems = const [];
   /// 每次 TDX 更新發出一次（app.dart 的語音播報排程監聽）
   final _tdxUpdates = StreamController<void>.broadcast();
@@ -457,6 +460,8 @@ class UIState extends ChangeNotifier {
     lastTdxAt = DateTime.now();
     final auth = data['auth'];
     tdxAuth = auth is String ? auth : null;
+    tdxSectionName = data['road'] is String ? data['road'] as String : '';
+    tdxRoadName = data['roadBase'] is String ? data['roadBase'] as String : '';
     tdxVoiceItems = TdxVoiceItem.listFrom(data['voice']);
     final speed = data['nextSpeed'];
     _tdxNextSpeedRaw = speed is num && speed.isFinite ? speed.toInt() : -1;
@@ -492,6 +497,8 @@ class UIState extends ChangeNotifier {
   /// 斷線時清掉，避免重連後顯示上次的路況（對應 tici 熄火時 _reset_tdx）
   void resetTdx() {
     lastTdxAt = null;
+    tdxSectionName = '';
+    tdxRoadName = '';
     _tdxNextSpeedRaw = -1;
     tdxCongestion = 'unknown';
     _tdxEvents.clear();

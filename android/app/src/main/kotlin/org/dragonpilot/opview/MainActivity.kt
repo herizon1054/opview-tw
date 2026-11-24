@@ -27,6 +27,10 @@ private const val TDX_UTTERANCE = "opview-tdx"
 /** TDX 語音片段預先合成的 utterance ID 前綴；一次排入幾段 */
 private const val TDX_CACHE_PREFIX = "tdxc:"
 private const val TDX_SYNTH_BATCH = 3
+/** Gemini 語音助理回答的 utterance ID（2026-11-24；播完放掉音訊焦點，失敗只記 log、不改播嗶嗶聲） */
+private const val ASSISTANT_UTTERANCE = "opview-assistant"
+private const val SPEECH_RATE_DEFAULT = 1.25f
+private const val SPEECH_RATE_KEY = "speech_rate"
 
 class MainActivity: FlutterActivity() {
     private val CHANNEL = "org.dragonpilot.opview/wake_lock"
@@ -155,7 +159,7 @@ class MainActivity: FlutterActivity() {
                                    else "沒有中文語音資料（zh-TW=$tw, zh=$zh）"
                             ttsNoChinese = zh < android.speech.tts.TextToSpeech.LANG_AVAILABLE
                         }
-                        // 語速：Google 台灣中文預設偏慢，提醒用 1.4 倍（只改速度，不改字數、音高）
+                        // 語速：顯示設定「說話速度」（預設 1.25 倍，原本固定 1.4；只改速度，不改字數、音高）
                         e.setSpeechRate(alertSpeechRate)
                         // TDX 片段檔名要用的聲音名稱：只在這裡讀一次（v2.0.12）。TextToSpeech.getVoice() 每次都要跨行程向
                         // 語音引擎要「全部聲音清單」，引擎正在合成時會等到那段合成完（2.5–5 秒）；原本每排一段、每合成完一段
@@ -170,6 +174,11 @@ class MainActivity: FlutterActivity() {
                             override fun onDone(utteranceId: String?) {
                                 if (utteranceId?.startsWith("cache:") == true) runOnUiThread { onVoiceCached(utteranceId) }
                                 else if (utteranceId?.startsWith(TDX_CACHE_PREFIX) == true) runOnUiThread { onTdxCached(utteranceId) }
+                                else if (utteranceId == ASSISTANT_UTTERANCE) runOnUiThread {
+                                    abandonAlertFocus()
+                                    // 念完通知 Dart（回答是問句時自動接著聆聽）
+                                    try { systemChannel?.invokeMethod("assistantSpeakDone", null) } catch (_: Exception) {}
+                                }
                                 else if (utteranceId == "opview-stopgo" || utteranceId == TDX_UTTERANCE) runOnUiThread { abandonAlertFocus() }
                             }
                             // 被 QUEUE_FLUSH（起步提醒的即時語音）清掉的預先合成：之後重排（API 23+ 才會呼叫）
@@ -182,12 +191,14 @@ class MainActivity: FlutterActivity() {
                                 if (utteranceId?.startsWith("cache:") == true) runOnUiThread { onVoiceCacheFailed(utteranceId, -1) }
                                 else if (utteranceId?.startsWith(TDX_CACHE_PREFIX) == true) runOnUiThread { onTdxCacheFailed(utteranceId, -1) }
                                 else if (utteranceId == TDX_UTTERANCE) onTdxSpeechError("onError")
+                                else if (utteranceId == ASSISTANT_UTTERANCE) onAssistantSpeechError("onError")
                                 else onSpeechError("onError")
                             }
                             override fun onError(utteranceId: String?, errorCode: Int) {
                                 if (utteranceId?.startsWith("cache:") == true) runOnUiThread { onVoiceCacheFailed(utteranceId, errorCode) }
                                 else if (utteranceId?.startsWith(TDX_CACHE_PREFIX) == true) runOnUiThread { onTdxCacheFailed(utteranceId, errorCode) }
                                 else if (utteranceId == TDX_UTTERANCE) onTdxSpeechError("錯誤碼 $errorCode")
+                                else if (utteranceId == ASSISTANT_UTTERANCE) onAssistantSpeechError("錯誤碼 $errorCode")
                                 else onSpeechError("錯誤碼 $errorCode")
                             }
                         })
@@ -406,6 +417,62 @@ class MainActivity: FlutterActivity() {
                else { abandonAlertFocus(); "播放失敗（speak 回傳 $r）" }
     }
 
+    // ---- Gemini 語音助理的回答（2026-11-24）----
+    // 用同一個 Google 文字轉語音引擎；QUEUE_FLUSH（使用者剛問，立刻回答，蓋掉正在念的 TDX 播報）。
+    // 之後的起步提醒 / 警示語音也是 QUEUE_FLUSH，會蓋掉助理的回答（警示優先）。
+    // 語速和起步提醒 / TDX 播報相同（alertSpeechRate，顯示設定「說話速度」）
+    private fun speakAssistant(text: String): String {
+        if (text.isEmpty()) return "沒有文字"
+        val t = tts ?: return speakAlert(text) // 引擎還沒建立：建立後播這一則
+        if (!ttsReady) { pendingSpeech = text; return "語音引擎初始化中，完成後播放" }
+        if (ttsNoChinese) return "手機沒有中文語音資料（請到系統「文字轉語音」下載中文（台灣）語音）"
+        stopTdxTrack()
+        requestAlertFocus(20000)
+        val r = t.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, ASSISTANT_UTTERANCE)
+        return if (r == android.speech.tts.TextToSpeech.SUCCESS) "語音播放中（$ttsEngine）；${mediaVolumeNote()}"
+               else { abandonAlertFocus(); "播放失敗（speak 回傳 $r）" }
+    }
+
+    /**
+     * 改語速：套用到語音引擎，並丟掉舊語速預先合成的語音（起步提醒 / Auto Hold 的 WAV、TDX 片段），
+     * 用新語速重新合成（TDX 片段的檔名與印記本來就含語速，換了自然會重做；起步提醒的檔名不含語速，要刪掉）
+     */
+    private fun applySpeechRate(r: Float): String {
+        val rate = (Math.round(r.coerceIn(0.6f, 2.0f) * 100) / 100f)
+        if (rate == alertSpeechRate) return "語速 $rate 倍（沒有變）"
+        val old = alertSpeechRate
+        alertSpeechRate = rate
+        tdxPrefs.edit().putFloat(SPEECH_RATE_KEY, rate).apply()
+        // 排著的預先合成作廢（之後的 onDone / onStop 找不到就略過），清掉佇列
+        tdxSynthPending.clear()
+        voiceCacheTexts.clear()
+        val t = tts
+        try { t?.stop() } catch (_: Exception) {}
+        t?.setSpeechRate(rate)
+        voiceClips.values.forEach { it.track.release() }
+        voiceClips.clear()
+        cacheDir.listFiles()?.forEach { if (it.name.startsWith("opview_voice_")) it.delete() }
+        tdxFiles.clear()
+        tdxDir.listFiles()?.forEach { it.delete() }
+        tdxSynthFailed.clear()
+        tdxSynthStarted = false
+        tdxComplete = false
+        tdxPrefs.edit().remove(TDX_STAMP_KEY).apply()
+        nativeLog("語速：$old → $rate 倍（語音助理、起步提醒、TDX 播報），重新預先合成語音")
+        if (t != null && ttsReady && !ttsNoChinese) {
+            cacheVoices()
+            if (tdxSegments.isNotEmpty()) cacheTdxVoices()
+        }
+        return "語速 $rate 倍"
+    }
+
+    private fun onAssistantSpeechError(why: String) {
+        runOnUiThread {
+            abandonAlertFocus()
+            nativeLog("Gemini 語音助理：回答播放失敗（$why）")
+        }
+    }
+
     private fun onTdxSpeechError(why: String) {
         runOnUiThread {
             abandonAlertFocus()
@@ -487,7 +554,10 @@ class MainActivity: FlutterActivity() {
     //   - 播放期間要求短暫音訊焦點（音樂壓低），3 秒後放掉。
     // 無法避免的延遲：偵測條件需持續 0.3 秒（sunnypilot 設定）、comma → 手機的資料傳輸、藍牙輸出本身約 0.15～0.3 秒。
     private var focusRequest: Any? = null // android.media.AudioFocusRequest（API 26+）
-    private val alertSpeechRate = 1.4f
+    // 語速（2026-11-24 依使用者：語音助理、起步提醒、TDX 播報共用同一個語速，在顯示設定「語音助理 → 說話速度」設定）。
+    // 原本固定 1.4 倍；預設改 1.25。存在 opview_native 偏好，App 啟動時（configureFlutterEngine）就讀回來，
+    // 語音引擎初始化與預先合成一開始就用設定的語速。改語速時重新合成起步提醒與 TDX 片段（見 applySpeechRate）
+    private var alertSpeechRate = SPEECH_RATE_DEFAULT
     // v2.0.5：SoundPool 改成預先載入的 AudioTrack（MODE_STATIC）。
     //   OPPO CPH2641（Android 14）實測：設定裡試聽聽得到，開車時 SoundPool.play() 回傳成功、log 寫「播放中」，但整趟沒有聲音。
     //   AudioTrack 可以讀回「實際播出的位置」與「實際輸出裝置」，播放 0.4 秒後檢查：
@@ -947,7 +1017,14 @@ class MainActivity: FlutterActivity() {
         try { requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 7301) } catch (_: Exception) {}
     }
 
+    // 麥克風權限（Gemini 語音助理第一次按語音按鈕時才要求）：結果轉給 VoiceAssistant
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        VoiceAssistant.onPermissionResult(requestCode, grantResults)
+    }
+
     override fun onDestroy() {
+        VoiceAssistant.dispose()
         OpviewKeepAliveService.stop(this)
         ObjectDetector.dispose()
         beepClip?.track?.release()
@@ -1064,6 +1141,8 @@ class MainActivity: FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         ObjectDetector.register(flutterEngine, this) // 吉米 HUD 車種辨識（EfficientDet-Lite0）
+        VoiceAssistant.register(flutterEngine, this) // Gemini 語音助理：語音辨識、道路截圖 / 錄影存相簿
+        alertSpeechRate = tdxPrefs.getFloat(SPEECH_RATE_KEY, SPEECH_RATE_DEFAULT) // 語速（顯示設定「說話速度」）
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             if (call.method == "setKeepScreenOn") {
                 val enabled = call.arguments as? Boolean ?: true
@@ -1346,6 +1425,18 @@ class MainActivity: FlutterActivity() {
                     nativeLog("TDX 語音播報：重新合成語音片段")
                     if (tts == null) speakAlert("") else cacheTdxVoices()
                     result.success(true)
+                }
+                // Gemini 語音助理的回答（2026-11-24）
+                "assistantSpeak" -> {
+                    val a = call.arguments
+                    result.success(speakAssistant((a as? String) ?: call.argument<String>("text") ?: ""))
+                }
+                // 語速（顯示設定「語音助理 → 說話速度」）：語音助理、起步提醒、TDX 播報共用
+                "setSpeechRate" -> result.success(applySpeechRate((call.arguments as? Number)?.toFloat() ?: SPEECH_RATE_DEFAULT))
+                "assistantStopSpeak" -> {
+                    try { tts?.stop() } catch (_: Exception) {}
+                    abandonAlertFocus()
+                    result.success(null)
                 }
                 "tdxSpeak" -> result.success(playTdx(call.argument<String>("text") ?: "",
                     call.argument<List<String>>("segments") ?: emptyList()))

@@ -16,9 +16,11 @@
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 
-    <!-- remove permissions leaked by flutter_webrtc (we do not need camera/mic) -->
+    <!-- remove permissions leaked by flutter_webrtc (we do not need camera) -->
     <uses-permission android:name="android.permission.CAMERA" tools:node="remove"/>
-    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove"/>
+    <!-- Gemini 語音助理（2026-11-24）：Android 語音辨識需要麥克風。第一次按語音按鈕時才詢問；
+         只在按下按鈕後收音一句，不會一直開著。WebRTC 仍然只接收 comma 畫面，不送出手機聲音 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" tools:node="remove"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
@@ -89,6 +91,10 @@
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
         <package android:name="com.google.android.tts" />
+        <!-- Gemini 語音助理：Android 11+ 必須宣告，才找得到語音辨識服務（否則 isRecognitionAvailable = false） -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
         <!-- LINE 通知診斷：確認 LINE 是否安裝（Android 11+ 套件可見性） -->
         <package android:name="jp.naver.line.android" />
         <intent>
