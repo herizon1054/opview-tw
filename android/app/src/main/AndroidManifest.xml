@@ -10,6 +10,8 @@
     <!-- 背景執行（保留起步語音）：前景服務 + 不休眠 + 通知 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
+    <!-- 背景執行時 TDX 用手機定位（v2.0.14，見 OpviewKeepAliveService.kt） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
@@ -62,11 +64,11 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/update_paths" />
         </provider>
-        <!-- 背景執行（保留起步語音）：離開 App 時保持連線，見 OpviewKeepAliveService.kt -->
+        <!-- 背景執行（保留所有語音 / 提示音）：離開 App 時保持連線，見 OpviewKeepAliveService.kt -->
         <service
             android:name=".OpviewKeepAliveService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
+            android:foregroundServiceType="connectedDevice|location" />
         <!-- 讀取 LINE 通知顯示在 opview 直向畫面（需使用者授權「通知存取權」） -->
         <service
             android:name=".OpviewNotificationListener"

@@ -69,8 +69,9 @@ void main() {
     final o = tr.tracks.single;
     expect(o.widthM, closeTo(1.9 * .6 + 2.1 * .4, 1e-9)); // 截斷的那一次（null）不更新
     expect(o.velN, 2);
-    // 第一次 (28 − 30) / 0.5 = −4；第二次 (26 − 29) / 0.5 = −6（上一次位置平滑成 29）→ −4 × 0.6 − 6 × 0.4 = −4.8
-    expect(o.vd, closeTo(-4.8, 1e-9));
+    // 第一次 (28 − 30) / 0.5 = −4（位置平滑成 29）；第二次 α-β（v2.0.13 追蹤器升級）：預測 29 − 4 × 0.5 = 27，
+    // 殘差 26 − 27 = −1 → 速度 −4 + 0.3 × (−1) / 0.5 = −4.6
+    expect(o.vd, closeTo(-4.6, 1e-9));
     // 舊的呼叫方式（沒有寬度）照常運作
     tr.update([(RoadClass.car, .6, 25.0, -3.5)], t0.add(const Duration(milliseconds: 1500)));
     expect(tr.tracks.single.widthM, isNotNull);
@@ -179,6 +180,24 @@ void main() {
     resetLaneEdgeState();
     s..vEgo = 25..rightBlinker = true;
     expect(updateJunction(s, ln, 3.6, now: t0), isNull);
+  });
+
+  test('signalized intersection: blinker alone opens a cross junction (no path turn yet)', () {
+    final s = UIState()
+      ..vEgo = 6
+      ..leftBlinker = true;
+    s.pathX..clear()..addAll([for (var i = 0; i < 20; i++) i * 3.0 + radarToCamera]);
+    s.pathY..clear()..addAll(List.filled(20, 0.0));
+    // 左邊沒車道（路緣貼著）：沒有號誌時剛進入會當 T 字，但直線路徑本來就不會觸發
+    final ln = LaneLines((d) => -2.2, (d) => -1.8, (d) => 1.8, (d) => 5.4, true, noLeft: true);
+    final t0 = DateTime(2026, 11, 23);
+    expect(updateJunction(s, ln, 3.6, now: t0), isNull);
+    resetLaneEdgeState();
+    final j = updateJunction(s, ln, 3.6, signalAhead: true, now: t0);
+    expect(j, isNotNull);
+    expect(j!.cross, isTrue);
+    expect(j.right, isFalse);
+    expect(j.otherSide, isTrue);
   });
 
   testWidgets('junction and every heading render without exceptions', (tester) async {

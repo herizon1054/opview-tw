@@ -15,7 +15,10 @@ void _registerLicenses() {
   _registered = true;
   LicenseRegistry.addLicense(() async* {
     yield LicenseEntryWithLineBreaks(['opview'], await rootBundle.loadString('assets/licenses/opview_LICENSE.txt'));
-    yield LicenseEntryWithLineBreaks(['openpilot'], await rootBundle.loadString('assets/licenses/openpilot_MIT.txt'));
+    final mit = await rootBundle.loadString('assets/licenses/openpilot_MIT.txt');
+    yield LicenseEntryWithLineBreaks(['openpilot'], mit);
+    // v2.0.13：紅綠燈燈色判讀（SignalReader.kt）、追蹤器參考。該 repo 以 openpilot 的 MIT License（Copyright (c) 2018 comma.ai）散布
+    yield LicenseEntryWithLineBreaks(['sunnypilot-carrot-cockpit-tw（紅綠燈判讀）'], mit);
     final apache = await rootBundle.loadString('assets/licenses/apache-2.0.txt');
     yield LicenseEntryWithLineBreaks(['EfficientDet-Lite0（Google MediaPipe）', 'LiteRT（Google）'], apache);
   });

@@ -30,6 +30,7 @@ import 'package:opview/services/line_notifications.dart';
 import 'package:opview/selfdrive/ui/settings/help_text.dart';
 import 'about.dart';
 import 'offline_perf_test_page.dart';
+import 'replay_test_page.dart';
 
 // 分享 / 清除 log 的結果文字（顯示在對話框底部）
 final _logResult = ValueNotifier<String?>(null);
@@ -43,7 +44,7 @@ const _helpLayout = '選擇行車畫面的版面。\n\n'
     '【選項】\n'
     '・儀表介面：opview 的版面，路況卡、儀表卡片、提示都整理在畫面上\n'
     '・原版介面：與 comma 螢幕相同的 openpilot 畫面\n'
-    '・儀表＋車輛資訊：儀表介面再加上右上角的車輛資訊框\n\n'
+    '・儀表介面＋資訊框：儀表介面再加上右上角的資訊框（方向盤角度、加速度）\n\n'
     '【注意】\n'
     '・直向、橫向都套用\n'
     '・橫向另外選了「橫向 HUD」時，橫向改用 HUD 畫面';
@@ -97,6 +98,18 @@ const _helpDetectorMode = '選擇車型 3D 辨識的辨識範圍與更新速度�
     '・車機較慢（例如 UIS7862、全志 A537）建議用中或低\n'
     '・「車型 3D 辨識」狀態的每張毫秒數是這張影像全部推論的總和\n'
     '・切換後下一張辨識生效';
+const _helpReplay = '把行車紀錄（rlog / qlog）和道路鏡頭影像轉成重播檔，在手機上照原本的時間重播：'
+    '車道、轉彎動畫、路口、前車、雷達點、車型辨識都和實車連線時走同一條路，不必每次開車出去測。\n\n'
+    '【產生重播檔】\n'
+    '・在電腦（Windows，要裝 Python）或 comma 上執行 opview 原始碼的 scripts/export_opview_replay.py（說明在重播測試畫面）\n'
+    '・給路線名稱就會把整條路線（一分鐘一段）接成一個檔\n'
+    '・預設取 fcamera（1928×1208）縮成 1280×720，每秒 10 張；只有 qlog 時加 --camera q 用 qcamera\n\n'
+    '【操作】\n'
+    '・播放 / 暫停、前後 5 秒、拖曳時間軸；右上角小畫面是同一時間的鏡頭影像\n'
+    '・車型辨識用目前的辨識硬體與性能設定\n\n'
+    '【注意】\n'
+    '・轉彎動畫的本車位置用手機的實際時間推算，請在播放中看（暫停時仍會依當下車速前進）\n'
+    '・重播期間道路畫面的辨識暫停，離開重播畫面就恢復';
 const _helpDetectorModel = '選擇車型 3D 辨識用的模型：越大越準、看得越遠，但每張越慢。\n\n'
     '【選項】\n'
     '・Lite0（預設）：輸入 320×320，最快；原本的模型\n'
@@ -309,10 +322,14 @@ const _helpAlertSound = '前車起步、綠燈起步提醒要播的聲音，按�
     '【注意】\n'
     '・男聲或女聲由系統決定，要換請到系統「文字轉語音」設定\n'
     '・近距離警示、巡航解除、車速驟降的提示音不受這個設定影響';
-const _helpBackground = '切到其他 App 或關閉螢幕時，繼續連線並播放前車起步、綠燈起步提醒。\n\n'
+const _helpBackground = '切到其他 App 或關閉螢幕時，繼續連線並播放所有語音與提示音。\n\n'
+    '【包含】\n'
+    '・前車起步、綠燈起步（起步提醒聲音不是靜音）\n'
+    '・TDX 語音播報、國道車速驟降提醒（背景也用手機定位抓路況）\n'
+    '・近距離警示、巡航解除、煞車保持提示音\n\n'
     '【需要】\n'
-    '・開啟前車起步或綠燈起步其中一項\n'
-    '・起步提醒聲音不是靜音\n\n'
+    '・上面至少開一項；全部關閉時離開 App 就暫停連線\n'
+    '・TDX 在背景要抓路況：位置權限選「使用應用程式時允許」即可\n\n'
     '【注意】\n'
     '・通知列顯示「opview 背景執行中」，按「停止」可結束\n'
     '・耗電與流量和開著畫面相同\n'
@@ -420,6 +437,7 @@ const _helpAbout = 'opview 是 openpilot 的手機顯示 App，原始碼公開�
     '・openpilot（設計參考）：MIT License，Copyright (c) 2018 comma.ai\n'
     '・flutter_webrtc 1.3.0：MIT License\n'
     '・車型辨識模型 EfficientDet-Lite0（Google MediaPipe）、EfficientDet-Lite1（Google Coral test_data，移除後處理）、LiteRT（Google）：Apache License 2.0\n'
+    '・紅綠燈燈色判讀、追蹤器參考 sunnypilot-carrot-cockpit-tw v0.6.5：MIT License\n'
     '・停車資料：交通部 TDX；新北市、新竹市政府開放資料（政府資料開放授權條款第 1 版）\n\n'
     '【注意】\n'
     '・按「開源授權」查看全部套件的授權全文\n'
@@ -622,7 +640,7 @@ class ViewerSettingsDialog extends StatelessWidget {
                 items: const [
                   DropdownMenuItem(value: ViewerLayout.dashboard, child: Text('儀表介面')),
                   DropdownMenuItem(value: ViewerLayout.classic, child: Text('原版介面')),
-                  DropdownMenuItem(value: ViewerLayout.detailed, child: Text('儀表＋車輛資訊')),
+                  DropdownMenuItem(value: ViewerLayout.detailed, child: Text('儀表介面＋資訊框')),
                 ], onChanged: (v) { if (v != null) settings.setLayout(v); })),
             _Opt(icon: const Icon(Icons.screen_rotation), title: '橫向 HUD', help: _helpLandscapeHud,
               below: DropdownButton<LandscapeHud>(value: settings.landscapeHud, underline: const SizedBox.shrink(),
@@ -703,6 +721,7 @@ class ViewerSettingsDialog extends StatelessWidget {
                     nav.pop();
                     nav.push(MaterialPageRoute<void>(builder: (_) => OfflinePerfTestPage(settings: settings)));
                   }))),
+
 
             // ── 行車提醒（行駛中）──
             const _Section('行車提醒'),
@@ -817,7 +836,7 @@ class ViewerSettingsDialog extends StatelessWidget {
             _switch(icon: const Icon(Icons.fullscreen), title: '自動進入全螢幕', help: _helpAutoFullscreen,
               value: settings.autoFullscreen, onChanged: settings.setAutoFullscreen),
             // 背景執行（v2.0.12 排版整理：從「停等與起步」移到這裡，和其他啟動 / 離開 App 的行為放一起）
-            _switch(icon: const Icon(Icons.play_circle_outline), title: '背景執行', status: '離開 App 時保留連線與起步提醒',
+            _switch(icon: const Icon(Icons.play_circle_outline), title: '背景執行', status: '離開 App 時保留連線與語音',
               help: _helpBackground, value: settings.backgroundRun, onChanged: settings.setBackgroundRun),
 
             // ── 工具 ──
@@ -872,6 +891,17 @@ class ViewerSettingsDialog extends StatelessWidget {
               _Opt(icon: const Icon(Icons.local_parking_outlined), indent: true, title: 'TDX 測試模式',
                 help: _helpTdxTestMode, control: const Icon(Icons.chevron_right),
                 onTap: () => showParkingSettings(context, testMode: true)),
+              // 重播測試（2026-11-24 依使用者：放在開發人員選項）
+              _Opt(icon: const Icon(Icons.movie_outlined), indent: true, title: '重播測試', help: _helpReplay,
+                status: '載入 openpilot 紀錄與影像重播，不必開車',
+                below: Align(alignment: Alignment.centerLeft, child: TextButton.icon(
+                  icon: const Icon(Icons.folder_open_rounded),
+                  label: const Text('選擇重播檔'),
+                  onPressed: ObjectDetectionService.instance.perfRunning ? null : () {
+                    final nav = Navigator.of(context);
+                    nav.pop();
+                    nav.push(MaterialPageRoute<void>(builder: (_) => ReplayTestPage(settings: settings)));
+                  }))),
             ],
             const SizedBox(height: 8),
           ],

@@ -54,7 +54,7 @@ class ViewerSettings extends ChangeNotifier {
   bool greenLightAlert = false;
   bool standstillTimer = false;
   AlertSoundMode alertSound = AlertSoundMode.mute; // 預設靜音
-  bool backgroundRun = true; // 背景執行：離開 App 時保留起步語音（見 app.dart _wantBackground）
+  bool backgroundRun = true; // 背景執行：離開 App 時保留連線與所有語音 / 提示音（見 backgroundSoundWanted、app.dart _wantBackground）
   bool lineNotify = false; // 直向下方顯示 LINE 通知（需通知存取權）
   bool rainbowPath = false; // 彩虹模式：儀表介面的行駛路徑改為流動彩虹色
   bool hideHudCard = false; // 儀表介面不顯示儀表卡片（直向空間讓給 LINE / 停車）
@@ -225,3 +225,16 @@ class ViewerSettings extends ChangeNotifier {
   @override
   void dispose() { _disposed = true; super.dispose(); }
 }
+
+/// 背景執行時要保留的聲音（v2.0.14）：每一項會發出聲音、且目前開啟的提醒。
+/// 有任何一項就保持連線（前景服務），離開 App、關閉螢幕都照常播放
+List<String> backgroundSoundList(ViewerSettings s) => [
+  if ((s.greenLightAlert || s.leadDepartAlert) && s.alertSound != AlertSoundMode.mute) '起步提醒',
+  if (s.tdx && s.tdxVoice) 'TDX 語音播報',
+  if (s.tdx && s.tdxDropBeep) '國道車速驟降',
+  if (s.proximityAlert) '近距離警示',
+  if (s.disengageAlert) '巡航解除',
+  if (s.autoHoldSound != AutoHoldSoundMode.mute) '煞車保持提示音',
+];
+
+bool backgroundSoundWanted(ViewerSettings s) => backgroundSoundList(s).isNotEmpty;

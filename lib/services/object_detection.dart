@@ -28,7 +28,6 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
-import 'dart:typed_data' show Uint8List;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -38,6 +37,7 @@ import 'package:opview/common/transformations.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/services/proximity_alert.dart' show radarToCamera;
 import 'package:opview/services/detector_perf.dart';
+import 'package:opview/services/traffic_signal.dart';
 
 /// 車種（EfficientDet COCO 標籤裡車道上會遇到的六類；unknown = 雷達 / 模型目標，相機沒認出來）
 enum RoadClass { car, truck, bus, motorcycle, bicycle, person, unknown }
@@ -81,10 +81,38 @@ enum VehicleHeading { same, oncoming, crossLeft, crossRight }
 /// 車頭方向新判斷要持續這麼久才換（防止一兩張誤判就翻來翻去）
 const headingHold = Duration(milliseconds: 800);
 
+/// 車頭方向 → 車頭角度（rad，0 = 和本車同向、右正；v2.0.13 連續角度）
+double headingYaw(VehicleHeading h) => switch (h) {
+  VehicleHeading.same => 0,
+  VehicleHeading.oncoming => math.pi,
+  VehicleHeading.crossRight => math.pi / 2,
+  VehicleHeading.crossLeft => -math.pi / 2,
+};
+
+/// 車頭角度 → 最接近的車頭方向（±45° 同向、135° 以上對向，其他橫放）
+VehicleHeading quantizeHeading(double yaw) {
+  final a = wrapAngle(yaw);
+  if (a.abs() <= math.pi / 4) return VehicleHeading.same;
+  if (a.abs() >= math.pi * 3 / 4) return VehicleHeading.oncoming;
+  return a > 0 ? VehicleHeading.crossRight : VehicleHeading.crossLeft;
+}
+
+/// 角度換到 (−π, π]
+double wrapAngle(double a) {
+  var x = a % (2 * math.pi);
+  if (x > math.pi) x -= 2 * math.pi;
+  if (x <= -math.pi) x += 2 * math.pi;
+  return x;
+}
+
+/// 連續車頭角度的平滑時間常數（秒）與每秒最多轉多少（rad）
+const yawTau = .35, yawMaxRate = 2.5;
+
 class CameraObject {
   final int id;
   /// 顯示的類別：各類別累積分數（每次衰減 0.85）最高者，要多 20% 才換。同一台車偶爾被認成別的車種不會跟著跳
   RoadClass cls;
+  /// 濾波後的位置（[lastSeen] 那一刻）：d = 前方距離（radarState 基準）、y = 橫向（右正）
   double d, y, score;
   int hits;
   DateTime lastSeen;
@@ -92,13 +120,26 @@ class CameraObject {
   CameraObject(this.id, this.cls, this.d, this.y, this.score, this.lastSeen) : hits = 1, votes = {cls: score};
   /// 地面寬度（m，v2.0.13）：辨識框寬投影到框底距離，時間平滑；框被畫面左右邊緣截斷時不更新。null = 還沒量到
   double? widthM;
-  /// 前方距離 / 橫向的變化率（m/s，相對本車，時間平滑）與量到的次數（v2.0.13，判斷對向 / 橫向用）
+  /// 相對本車的前後 / 橫向速度（m/s，α-β 濾波，v2.0.13）。已扣掉本車轉向（ω·y / −ω·d），
+  /// 所以本車轉彎時路邊靜止的車不會被當成橫向移動。[velN] = 量到的次數
   double vd = 0, vy = 0;
   int velN = 0;
-  /// 車頭方向（v2.0.13）：新判斷持續 [headingHold] 才換
+  /// 上一次辨識沒配到的次數（> 0 = 預測中：畫成淡色，位置照速度往前推）
+  int missed = 0;
+  /// 車頭方向（v2.0.13）：新判斷持續 [headingHold] 才換。畫面用連續的 [yaw]
   VehicleHeading heading = VehicleHeading.same;
   VehicleHeading? _headingCand;
   DateTime? _headingCandAt;
+  /// 連續車頭角度（rad，0 = 同向、右正、±π = 對向）與上次更新時間
+  double yaw = 0;
+  bool yawInit = false;
+  DateTime? _yawAt;
+  /// 畫面位置（觀測之間內插、平滑）
+  double? _dispD, _dispY;
+  DateTime? _dispAt;
+
+  /// 預測中（上一次辨識沒看到）
+  bool get coasting => missed > 0;
 
   /// 套用一次車頭方向判斷（同一個新方向持續 [headingHold] 才換）
   void settleHeading(VehicleHeading h, DateTime now) {
@@ -106,6 +147,52 @@ class CameraObject {
     if (_headingCand != h) { _headingCand = h; _headingCandAt = now; return; }
     if (now.difference(_headingCandAt!) >= headingHold) { heading = h; _headingCand = null; }
   }
+
+  /// 連續車頭角度往 [target] 平滑（時間常數 [yawTau]、每秒最多 [yawMaxRate]）；第一次直接設定
+  void settleYaw(double target, DateTime now) {
+    final at = _yawAt;
+    _yawAt = now;
+    if (!yawInit || at == null) { yaw = wrapAngle(target); yawInit = true; return; }
+    final dt = (now.difference(at).inMicroseconds / 1e6).clamp(0.0, 1.0).toDouble();
+    final diff = wrapAngle(target - yaw);
+    final step = (diff * (1 - math.exp(-dt / yawTau))).clamp(-yawMaxRate * dt, yawMaxRate * dt).toDouble();
+    yaw = wrapAngle(yaw + step);
+  }
+
+  /// 量到的車頭角度（由速度算出）：連續角度平滑過去，車頭方向直接跟著角度（不等 [headingHold]）
+  void setMeasuredYaw(double measured, DateTime now) {
+    settleYaw(measured, now);
+    heading = quantizeHeading(yaw);
+    _headingCand = null;
+  }
+
+  /// 預測 [now] 的位置：照相對速度往前推（量到 2 次以上才推，最多推 [maxDt] 秒）＋本車轉向（[yawRate]，右正）
+  (double, double) predict(DateTime now, {double? yawRate, double maxDt = .7, int minVel = 2}) {
+    final dt = (now.difference(lastSeen).inMicroseconds / 1e6).clamp(0.0, maxDt).toDouble();
+    if (dt <= 0) return (d, y);
+    final w = yawRate ?? 0;
+    final vdd = velN >= minVel ? vd : 0.0, vyy = velN >= minVel ? vy : 0.0;
+    return (d + (vdd + w * y) * dt, y + (vyy - w * d) * dt);
+  }
+
+  /// 畫面位置（v2.0.13 追蹤器升級）：觀測之間照速度內插（[predict]），再以 0.12 秒時間常數平滑，
+  /// 新的觀測進來時不會一格一格跳；差太多（> 6 m 或 2.5 m 橫向）直接跳過去
+  (double, double) display(DateTime now, {double? yawRate}) {
+    final (td, ty) = predict(now, yawRate: yawRate);
+    final at = _dispAt;
+    final pd = _dispD, py = _dispY;
+    _dispAt = now;
+    if (at == null || pd == null || py == null || now.isBefore(at) || (td - pd).abs() > 6 || (ty - py).abs() > 2.5) {
+      _dispD = td; _dispY = ty;
+      return (td, ty);
+    }
+    final dt = (now.difference(at).inMicroseconds / 1e6).clamp(0.0, .5).toDouble();
+    final k = 1 - math.exp(-dt / .12);
+    _dispD = pd + (td - pd) * k;
+    _dispY = py + (ty - py) * k;
+    return (_dispD!, _dispY!);
+  }
+
   /// 連續看到 2 次以上才顯示（carrot：confirmed）
   bool get confirmed => hits >= 2;
 
@@ -237,50 +324,95 @@ class ObjectTracker {
   final List<CameraObject> tracks = [];
   int _nextId = 1;
 
-  /// [points]：(類別, 分數, 前方距離 d, 橫向 y)；[widths]：和 [points] 同順序的地面寬度（m，null = 框被截斷，v2.0.13）
-  void update(List<(RoadClass, double, double, double)> points, DateTime now, {List<double?>? widths}) {
+  /// 最近一次 [update] 用的本車轉向角速度（rad/s，右正；畫面內插用）
+  double? yawRate;
+
+  /// α-β 濾波係數（位置 / 速度）
+  static const alpha = .5, beta = .3;
+
+  /// [points]：(類別, 分數, 前方距離 d, 橫向 y)；[widths]：和 [points] 同順序的地面寬度（m，null = 框被截斷，v2.0.13）。
+  /// [yawRate]：本車轉向角速度（rad/s，右正；UIState.egoYawRate），用來把本車轉向造成的視角移動從目標速度扣掉。
+  ///
+  /// v2.0.13 追蹤器升級（參考 carrot cockpit object_tracker.js）：
+  ///   ・配對用「預測位置」（上次位置 + 速度 × 經過時間 + 本車轉向），門檻隨經過時間放大（+2 m/s、橫向 +1.2 m/s）
+  ///   ・全部「偵測 × 追蹤」配對依成本由小到大一對一指派（同成本分數高的先）；carrot 用匈牙利演算法，目標少時結果幾乎相同
+  ///   ・速度用 α-β 濾波（α 0.5、β 0.3），限制前後 45、橫向 15 m/s
+  ///   ・沒配到的追蹤 missed + 1（預測中：畫淡色）
+  void update(List<(RoadClass, double, double, double)> points, DateTime now,
+      {List<double?>? widths, double? yawRate}) {
+    this.yawRate = yawRate;
+    final w = yawRate ?? 0.0;
     tracks.removeWhere((t) => now.difference(t.lastSeen) > ttl);
-    final used = <CameraObject>{};
-    // 分數高的先配
-    final order = List<int>.generate(points.length, (i) => i)
-      ..sort((a, b) => points[b].$2.compareTo(points[a].$2));
-    for (final i in order) {
-      final (cls, score, d, y) = points[i];
-      final w = widths != null && i < widths.length ? widths[i] : null;
-      CameraObject? best;
-      var bestCost = double.infinity;
+    // 候選配對：(成本, 偵測, 追蹤)
+    final pairs = <(double, int, CameraObject)>[];
+    for (var i = 0; i < points.length; i++) {
+      final (cls, _, d, y) = points[i];
       for (final t in tracks) {
-        if (used.contains(t) || roadClassGroup(t.cls) != roadClassGroup(cls)) continue; // 同一組類別才配對
-        // 橫向門檻隨距離放寬（遠處框底抖動與距離誤差會放大橫向位置）
-        final gx = math.max(3.0, 0.15 * d), gy = math.max(1.5, 0.05 * d);
-        final dx = (t.d - d).abs(), dy = (t.y - y).abs();
+        if (roadClassGroup(t.cls) != roadClassGroup(cls)) continue; // 同一組類別才配對
+        final dt = (now.difference(t.lastSeen).inMicroseconds / 1e6).clamp(0.0, 1.5).toDouble();
+        final (pd, py) = t.predict(now, yawRate: w, maxDt: 1.5, minVel: 1);
+        // 橫向門檻隨距離放寬（遠處框底抖動與距離誤差會放大橫向位置）；隔越久門檻越大
+        final gx = math.max(3.0, 0.15 * pd) + 2.0 * dt, gy = math.max(1.5, 0.05 * pd) + 1.2 * dt;
+        final dx = (pd - d).abs(), dy = (py - y).abs();
         if (dx > gx || dy > gy) continue;
-        final cost = dx / gx + dy / gy;
-        if (cost < bestCost) { bestCost = cost; best = t; }
-      }
-      if (best != null) {
-        used.add(best);
-        // 移動速度（相對本車）：和上一次位置比，時間平滑（v2.0.13）
-        final dt = now.difference(best.lastSeen).inMicroseconds / 1e6;
-        if (dt > .05 && dt < 2.5) {
-          final ivd = (d - best.d) / dt, ivy = (y - best.y) / dt;
-          best.vd = best.velN == 0 ? ivd : best.vd * .6 + ivd * .4;
-          best.vy = best.velN == 0 ? ivy : best.vy * .6 + ivy * .4;
-          best.velN++;
-        }
-        if (w != null) best.widthM = best.widthM == null ? w : best.widthM! * .6 + w * .4;
-        best.d = best.d * .5 + d * .5;
-        best.y = best.y * .5 + y * .5;
-        best.score = math.max(score, best.score * .8);
-        best.vote(cls, score);
-        best.hits++;
-        best.lastSeen = now;
-      } else {
-        final t = CameraObject(_nextId++, cls, d, y, score, now)..widthM = w;
-        tracks.add(t);
-        used.add(t);
+        pairs.add((dx / gx + dy / gy, i, t));
       }
     }
+    pairs.sort((a, b) {
+      final c = a.$1.compareTo(b.$1);
+      return c != 0 ? c : points[b.$2].$2.compareTo(points[a.$2].$2);
+    });
+    final usedDet = <int>{};
+    final usedTrack = <CameraObject>{};
+    for (final (_, i, t) in pairs) {
+      if (usedDet.contains(i) || usedTrack.contains(t)) continue;
+      usedDet.add(i);
+      usedTrack.add(t);
+      _apply(t, points[i], widths != null && i < widths.length ? widths[i] : null, now, w);
+    }
+    for (final t in tracks) {
+      if (!usedTrack.contains(t) && t.lastSeen.isBefore(now)) t.missed++;
+    }
+    // 沒配到的偵測：新追蹤（分數高的先，id 依序）
+    final rest = [for (var i = 0; i < points.length; i++) if (!usedDet.contains(i)) i]
+      ..sort((a, b) => points[b].$2.compareTo(points[a].$2));
+    for (final i in rest) {
+      final (cls, score, d, y) = points[i];
+      tracks.add(CameraObject(_nextId++, cls, d, y, score, now)
+        ..widthM = widths != null && i < widths.length ? widths[i] : null);
+    }
+  }
+
+  void _apply(CameraObject t, (RoadClass, double, double, double) p, double? width, DateTime now, double w) {
+    final (cls, score, d, y) = p;
+    final dt = now.difference(t.lastSeen).inMicroseconds / 1e6;
+    if (dt > .05 && dt < 2.5 && t.velN > 0) {
+      // α-β：預測 → 殘差修正位置與速度
+      final (pd, py) = t.predict(now, yawRate: w, maxDt: 2.5, minVel: 1);
+      final rd = d - pd, ry = y - py;
+      t.d = pd + alpha * rd;
+      t.y = py + alpha * ry;
+      t.vd = (t.vd + beta * rd / dt).clamp(-45.0, 45.0).toDouble();
+      t.vy = (t.vy + beta * ry / dt).clamp(-15.0, 15.0).toDouble();
+      t.velN++;
+    } else {
+      if (dt > .05 && dt < 2.5) {
+        // 第一次量速度：和上一次位置比，扣掉本車轉向（靜止目標：dd/dt = ω·y、dy/dt = −ω·d）
+        t.vd = ((d - t.d) / dt - w * t.y).clamp(-45.0, 45.0).toDouble();
+        t.vy = ((y - t.y) / dt + w * t.d).clamp(-15.0, 15.0).toDouble();
+        t.velN = 1;
+      } else if (dt >= 2.5) {
+        t.velN = 0;
+      }
+      t.d = t.d * .5 + d * .5;
+      t.y = t.y * .5 + y * .5;
+    }
+    if (width != null) t.widthM = t.widthM == null ? width : t.widthM! * .6 + width * .4;
+    t.score = math.max(score, t.score * .8);
+    t.vote(cls, score);
+    t.hits++;
+    t.missed = 0;
+    t.lastSeen = now;
   }
 
   List<CameraObject> alive(DateTime now) =>
@@ -346,7 +478,9 @@ class ObjectDetectionService {
   //   ・辨識逾時連續 2 次（每次 8 秒）
   //   ・辨識太慢：第 2 張起最近 5 張的中位數 > 該辨識性能的門檻（最高 450、高 / 中 900、低 1500 ms；carrot 1200 ms）。
   //     先自動降一級（最高 → 高 → 中 → 低，[downgrade] 通知畫面改設定），「低」仍太慢才關閉
-  //   ・3D 畫面太重：每 90 格的平均 build + raster > 50 ms（< 20 fps），連續 3 次（約 15 秒）
+  //   ・3D 畫面太重：每 90 格的平均 build + raster > 50 ms（< 20 fps），連續 3 次（約 15 秒）。
+  //     （2026-11-23：SM6115 原本自動選 GPU 推論，和 3D 畫面搶 GPU，光柵化每格 50–120 ms 被關閉；
+  //      ObjectDetector.kt 改成 GPU 要比 CPU 快 10% 以上才用）
   //   ・非 Android（無法執行模型）
   // 成立時停止辨識、通知 augmented_road_view（關閉「車型 3D 辨識」、恢復相機畫面、提示原因）
   static const slowFrameMs = 50.0;
@@ -370,8 +504,16 @@ class ObjectDetectionService {
   int _frameCount = 0;
   double _frameSum = 0;
   int _slowWindows = 0;
+  /// 最近 90 格的平均畫面時間（build + raster，ms；log 用）
+  double lastFrameAvgMs = 0;
 
   final tracker = ObjectTracker();
+  /// 號誌路口偵測（2026-11-23：燈色不顯示，改用號誌框判斷前方路口）
+  final intersection = IntersectionCue();
+  /// 紅綠燈路口偵測（一律開啟，2026-11-24 起沒有顯示設定）
+  bool signalsEnabled = true;
+  /// 這張辨識到的號誌框數 / 其中在前方的框數、原生端判讀時間（log 用；燈色判讀已關閉，應為 0）
+  int lastSignalHeads = 0, lastSignalRead = 0, lastSignalMs = 0;
   UIState? _state;
   MediaStreamTrack? Function()? _track;
   bool _running = false;
@@ -552,9 +694,20 @@ class ObjectDetectionService {
   /// 目前要顯示的相機目標（已確認、未過期）
   List<CameraObject> objects([DateTime? now]) => _running ? tracker.alive(now ?? DateTime.now()) : const [];
 
+  /// 前方有號誌路口（2026-11-23）：辨識中、設定開啟才有；[vEgo] 用來累積看到後開過的距離
+  bool signalAhead(double vEgo, [DateTime? now]) {
+    if (!_running || !signalsEnabled) return false;
+    intersection.tick(now ?? DateTime.now(), vEgo);
+    return intersection.active;
+  }
+
   /// [want]：現在要不要辨識（設定開啟且有畫面）；[enabled]：設定「車型 3D 辨識」是否開啟
   void ensure(bool want, {bool? enabled, UIState? state, MediaStreamTrack? Function()? track, String? accel,
-      String? mode, String? model}) {
+      String? mode, String? model, bool? signals}) {
+    if (signals != null) {
+      if (!signals) intersection.clear();
+      signalsEnabled = signals;
+    }
     if (_offline) return; // 離線測試中：道路畫面的請求先不管（結束後由 endOffline 交還）
     if (accel != null && accel != this.accel) _needLoad = true; // 改了會在下一張由原生端重新載入
     if (accel != null) this.accel = accel;
@@ -600,6 +753,7 @@ class ObjectDetectionService {
     _timer?.cancel();
     _timer = null;
     tracker.clear();
+    intersection.clear();
     debugPrint('[opview] 車型 3D 辨識停止（$frames 張，推論 ${lastInferMs}ms）');
     _channel.invokeMethod('release').catchError((_) => null);
   }
@@ -641,6 +795,7 @@ class ObjectDetectionService {
         'mode': runMode,
         'centerX': vanishingPointX(st),
         'sensorAspect': detectionCamera(st).width / detectionCamera(st).height,
+        'signals': false, // 2026-11-23：燈色不顯示，原生端不判讀燈頭（省時間）；號誌框照常回傳
         // 載入模型＋比速的那一張給 30 秒（2026-11-20：實機第一張常超過 8 秒，連兩次逾時就被誤判性能不足）
       }).timeout(Duration(seconds: _needLoad ? 30 : 8));
       if (gen != _gen || res == null) return;
@@ -666,7 +821,21 @@ class ObjectDetectionService {
       ];
       final now = DateTime.now();
       final widths = <double?>[];
-      tracker.update(projectDetections(dets, st, widthsOut: widths), now, widths: widths);
+      // 本車轉向角速度（模型 orientationRate，沒有時用方向盤推算）：追蹤器扣掉本車轉向造成的視角移動
+      tracker.update(projectDetections(dets, st, widthsOut: widths), now, widths: widths, yawRate: st.egoYawRate);
+      // 紅綠燈燈頭（v2.0.13）
+      final cx = vanishingPointX(st);
+      var lights = 0, ahead = 0;
+      for (final o in (res['objects'] as List? ?? const [])) {
+        if (o is! Map || o['cls'] != 'traffic light') continue;
+        lights++;
+        double n(Object? v) => (v as num?)?.toDouble() ?? 0;
+        if (IntersectionCue.aheadBox(n(o['score']), n(o['x0']), n(o['y0']), n(o['x1']), n(o['y1']), centerX: cx)) ahead++;
+      }
+      lastSignalHeads = lights;
+      lastSignalRead = ahead;
+      lastSignalMs = (res['signalMs'] as num?)?.toInt() ?? 0;
+      if (signalsEnabled) intersection.observe(ahead > 0, now);
       frames++;
       _sessionFrames++;
       // 效能測試：記錄這一張（暖機不算；模式在這一張途中換段了也不算）
@@ -710,7 +879,10 @@ class ObjectDetectionService {
             '${dets.length} 個框、追蹤 ${tracker.alive(now).length} 個，雷達點 '
             '${st.radarPointsSeen ? '${st.freshRadarPoints.length} 個' : '無（comma 端 webrtcd 未更新）'}，'
             '分數門檻 ${minScore.toStringAsFixed(2)}（太陽仰角 ${solarElevationDeg(DateTime.now(), _lat, _lon).toStringAsFixed(1)}°，'
-            '${_hasFix ? '手機定位' : '預設台灣中部'}）');
+            '${_hasFix ? '手機定位' : '預設台灣中部'}），本車轉向角速度來源 ${st.egoYawRateSource}，'
+            '3D 畫面每格約 ${lastFrameAvgMs.toStringAsFixed(1)} ms，'
+            '號誌 ${signalsEnabled ? '$lastSignalHeads 個框、前方 $lastSignalRead 個，'
+                '${intersection.active ? '判定前方路口' : '未判定路口'}' : '關閉'}');
       }
       final (iv, ttl) = detectorTiming(runMode, lastTotalMs);
       tracker.ttl = ttl;
@@ -784,10 +956,12 @@ class ObjectDetectionService {
       final ms = (t.buildDuration + t.rasterDuration).inMicroseconds / 1000;
       _frameSum += ms;
       _frameCount++;
+
       if (pm != null) { _perfUiSum[pm] = (_perfUiSum[pm] ?? 0) + ms; _perfUiN[pm] = (_perfUiN[pm] ?? 0) + 1; }
     }
     if (_frameCount < 90) return;
     final avg = _frameSum / _frameCount;
+    lastFrameAvgMs = avg;
     _frameCount = 0;
     _frameSum = 0;
     if (avg > slowFrameMs) {

@@ -113,15 +113,14 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     }
   }
 
-  // ---- 背景執行（保留綠燈起步 / 前車起步語音）----
-  // 條件：顯示設定「背景執行」開啟、在 opview 畫面、前車或綠燈起步偵測至少一項開啟、聲音不是靜音。
+  // ---- 背景執行（保留所有語音 / 提示音）----
+  // 條件：顯示設定「背景執行」開啟、在 opview 畫面、至少一項會發出聲音的提醒開啟（[backgroundSoundWanted]）。
   // 符合時離開 App 不中斷連線（不呼叫 _pauseStream），Android 端啟動前景服務避免被系統凍結；
   // 不符合時維持原行為：離開 App 就暫停串流，回來再重連。
+  // 2026-11-24（v2.0.14，依使用者：語音都必須能在背景使用）：原本只看起步提醒，
+  // 只開 TDX 語音 / 車速驟降 / 近距離警示 / 巡航解除 / 煞車保持提示音時，離開 App 就斷線、不會響。
   bool get _wantBackground =>
-      _settings.backgroundRun &&
-      !_onHome &&
-      (_settings.greenLightAlert || _settings.leadDepartAlert) &&
-      _settings.alertSound != AlertSoundMode.mute;
+      _settings.backgroundRun && !_onHome && backgroundSoundWanted(_settings);
 
   void _syncBackgroundWish() {
     final want = _wantBackground;
@@ -134,7 +133,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     if (_inBackground) return;
     _inBackground = true;
     _connectionManager.backgroundMode = true;
-    debugPrint('[opview] 背景執行：保持連線，綠燈起步 / 前車起步照常播放語音');
+    debugPrint('[opview] 背景執行：保持連線，語音 / 提示音照常播放（${backgroundSoundList(_settings).join('、')}）');
   }
 
   void _leaveBackground() {

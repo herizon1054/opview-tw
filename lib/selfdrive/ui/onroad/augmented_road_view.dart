@@ -396,7 +396,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     final want = _model3d && s != null && !_stale && widget.videoRenderer != null;
     final svc = ObjectDetectionService.instance;
     svc.ensure(want, enabled: s?.objectDetection ?? false, state: widget.uiState, track: _videoTrack,
-        accel: s?.detectorAccel, mode: s?.detectorMode, model: s?.detectorModel);
+        accel: s?.detectorAccel, mode: s?.detectorMode, model: s?.detectorModel, signals: true); // 紅綠燈路口偵測：一律開啟（2026-11-24 依使用者，不再有顯示設定）
     svc.monitor3d(_model3d); // 3D 畫面顯示中：監看每格繪製時間
   }
 

@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -14,7 +16,7 @@ import android.os.IBinder
 import android.os.PowerManager
 
 /**
- * 背景執行（保留綠燈起步 / 前車起步語音）。
+ * 背景執行（保留所有語音 / 提示音：起步提醒、TDX 語音、車速驟降、近距離警示、巡航解除、煞車保持）。
  *
  * Android 會凍結背景 App（Android 12+ 幾秒內，各廠牌更積極），連線、資料處理與語音都會停止。
  * 離開 opview 畫面（MainActivity.onPause）時，若使用者開啟「背景執行」且起步提醒有開、聲音不是靜音，
@@ -25,6 +27,10 @@ import android.os.PowerManager
  *
  * 前景服務類型 connectedDevice：透過網路連接外部裝置（comma）。Android 14 需要
  * FOREGROUND_SERVICE_CONNECTED_DEVICE 權限，以及 CHANGE_NETWORK_STATE 等其中一項（皆為一般權限，安裝即授予）。
+ *
+ * 前景服務類型 location（v2.0.14）：TDX 路況用手機定位，Android 10+ 背景 App 只有在「前景服務帶 location 類型」時
+ * 才拿得到位置（使用者只給「使用應用程式時允許」也可以）。已允許位置權限才加這個類型——
+ * Android 14 沒有位置權限卻宣告 location 會讓 startForeground 失敗，整個背景執行就沒了。
  */
 class OpviewKeepAliveService : Service() {
     companion object {
@@ -61,10 +67,20 @@ class OpviewKeepAliveService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        var warn: String? = null
         try {
             val n = buildNotification()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+                var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                if (hasLocationPermission()) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                try {
+                    startForeground(NOTIF_ID, n, type)
+                } catch (e: Exception) {
+                    // 保險：加了 location 失敗就退回只用 connectedDevice（語音照常，只是背景 TDX 沒有定位）
+                    if (type == ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE) throw e
+                    startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+                    warn = "背景定位無法啟用（${e.javaClass.simpleName}），TDX 在背景不會更新"
+                }
             } else {
                 startForeground(NOTIF_ID, n)
             }
@@ -75,7 +91,7 @@ class OpviewKeepAliveService : Service() {
         }
         acquireLocks()
         running = true
-        lastError = null
+        lastError = warn
         return START_NOT_STICKY
     }
 
@@ -93,6 +109,10 @@ class OpviewKeepAliveService : Service() {
         wifi = null
         super.onDestroy()
     }
+
+    private fun hasLocationPermission(): Boolean =
+        checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+        checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     private fun acquireLocks() {
         try {
@@ -121,7 +141,7 @@ class OpviewKeepAliveService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(CHANNEL_ID) == null) {
             nm.createNotificationChannel(NotificationChannel(CHANNEL_ID, "opview 背景執行",
                 NotificationManager.IMPORTANCE_LOW).apply {
-                description = "離開 App 時保持連線，播放綠燈起步、前車起步語音"
+                description = "離開 App 時保持連線，照常播放語音與提示音"
                 setShowBadge(false)
             })
         }
@@ -136,7 +156,7 @@ class OpviewKeepAliveService : Service() {
                 else @Suppress("DEPRECATION") Notification.Builder(this)
         b.setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("opview 背景執行中")
-            .setContentText("保持連線，綠燈起步／前車起步會播放語音")
+            .setContentText("保持連線，語音與提示音照常播放")
             .setContentIntent(open)
             .setOngoing(true)
             .setShowWhen(false)

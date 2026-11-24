@@ -14,6 +14,8 @@ Map<String, dynamic> _lead(double d, double yRel, {double prob = .9, double a = 
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  // 車道 / 前車信心度平滑是全域狀態：每個測試從頭開始（前一個測試的 leadTwo 0.45 不能帶到下一個）
+  setUp(resetLaneEdgeState);
 
   test('groundPoint inverts the camera projection (flat ground, calibrated)', () {
     const cam = CameraConfig(1928, 1208, 2648.0);
@@ -197,15 +199,58 @@ void main() {
     s.leadTwo = null;
     s.visionLeads.clear();
     expect(buildLaneScene(s, const [], now: now), isEmpty);
-    // 50 m 外、雷達確認 → 照樣畫成未分類（遠處視覺信心度常偏低，v2.0.13）
+    // 50 m 外、雷達確認也不畫（2026-11-23 依使用者：一律要視覺信心度 ≥ 0.5）
     s.leadOne = _lead(60, 0.2, prob: .3);
-    final far = buildLaneScene(s, const [], now: now);
-    expect(far.length, 1);
-    expect(far.single.kind, SceneKind.lead1);
-    expect(far.single.classified, isFalse);
-    // 50 m 外但不是雷達確認（純視覺）→ 不畫
-    s.leadOne = {..._lead(60, 0.2, prob: .3), 'radar': false};
     expect(buildLaneScene(s, const [], now: now), isEmpty);
+  });
+
+  test('lead lock needs vision prob >= 0.5 (smoothed): single-frame spikes and camera-only matches do not lock', () {
+    resetLaneEdgeState();
+    var t = DateTime(2026, 11, 23, 22);
+    final s = UIState()
+      ..lastRadarAt = t
+      ..lastModelAt = t
+      ..leadOne = _lead(20, 0.0, prob: 0);
+    expect(buildLaneScene(s, const [], now: t), isEmpty);
+    // 夜間雜訊：單幀跳到 0.55（20 Hz）→ 平滑後不到 0.5，不畫
+    t = t.add(const Duration(milliseconds: 50));
+    s..lastRadarAt = t..lastModelAt = t..leadOne = _lead(20, 0.0, prob: .55);
+    expect(buildLaneScene(s, const [], now: t), isEmpty);
+    // 持續 0.8：約 0.3 秒後超過 0.5 → 畫、鎖定
+    SceneObject? lead;
+    for (var i = 0; i < 10; i++) {
+      t = t.add(const Duration(milliseconds: 50));
+      s..lastRadarAt = t..lastModelAt = t..leadOne = _lead(20, 0.0, prob: .8);
+      final sc = buildLaneScene(s, const [], now: t);
+      lead = sc.isEmpty ? null : sc.single;
+    }
+    expect(lead, isNotNull);
+    expect(lead!.locked, isTrue);
+    // 相機辨識出車種但視覺信心度低：畫車、不鎖定
+    resetLaneEdgeState();
+    final cam = [CameraObject(1, RoadClass.car, 20.5, 0.0, .7, t)..hits = 3];
+    s.leadOne = _lead(20, 0.0, prob: .2);
+    final sc = buildLaneScene(s, cam, now: t);
+    expect(sc.single.classified, isTrue);
+    expect(sc.single.locked, isFalse);
+  });
+
+  test('camera-only cars very close (hood reflections at night) are not drawn', () {
+    final now = DateTime.now();
+    final s = UIState()..lastModelAt = now;
+    final cam = [CameraObject(1, RoadClass.car, 4, 0.0, .7, now)..hits = 3,
+      CameraObject(2, RoadClass.car, 15, 0.0, .7, now)..hits = 3];
+    final sc = buildLaneScene(s, cam, now: now);
+    expect(sc.map((o) => o.d.round()).toList(), [15]);
+  });
+
+  test('display yaw: no side view unless crossing is confirmed', () {
+    double deg(double r) => r * 180 / math.pi;
+    expect(deg(displayYaw(math.pi / 2, crossing: false)), closeTo(20, 1e-6));
+    expect(deg(displayYaw(-math.pi / 2, crossing: false)), closeTo(-20, 1e-6));
+    expect(deg(displayYaw(.1, crossing: false)), closeTo(deg(.1), 1e-6));
+    expect(deg(displayYaw(math.pi * .8, crossing: false)).abs(), closeTo(160, 1e-6));
+    expect(displayYaw(math.pi / 2, crossing: true), math.pi / 2);
   });
 
   test('camera vehicles snap to radar points within 40 m; radar-only points are not drawn', () {
@@ -306,10 +351,64 @@ void main() {
     ln = laneLinesFrom(s, 3.6, path);
     expect(ln.noLeft, isFalse);
     expect(ln.noRight, isTrue);
-    expect(ln.l3(20), closeTo(2.5, 1e-9));
-    // 路緣比本車道線還靠內（模型誤差）→ 至少離本車道線 0.3 m
+    // 右路緣離右線只有 0.7 m（< 0.8）：合併成一條，l3 就是本車道右線（v2.0.13）
+    expect(ln.mergeR, isTrue);
+    expect(ln.l3(20), closeTo(1.8, 1e-9));
+    // 1.0 m（遲滯 1.1 m 內）：仍合併；1.2 m：分開，l3 = 路緣
+    edges(-2.8, 2.8);
+    expect(laneLinesFrom(s, 3.6, path).mergeR, isTrue);
+    edges(-2.8, 3.0);
+    ln = laneLinesFrom(s, 3.6, path);
+    expect(ln.mergeR, isFalse);
+    expect(ln.l3(20), closeTo(3.0, 1e-9));
+    // 路緣比本車道線還靠內（模型誤差）→ 合併（本車道線就是路緣）
     edges(-2.8, 1.6);
-    expect(laneLinesFrom(s, 3.6, path).l3(20), closeTo(1.8 + .3, 1e-9));
+    expect(laneLinesFrom(s, 3.6, path).l3(20), closeTo(1.8, 1e-9));
+    resetLaneEdgeState();
+  });
+
+  test('far road edge runs parallel to the lane line (no wobble beyond 30 m)', () {
+    resetLaneEdgeState();
+    final s = UIState();
+    final xs = [for (var i = 0; i <= 20; i++) i * 5.0];
+    final ys = [-5.4, -1.8, 1.8, 5.4];
+    for (var i = 0; i < 4; i++) {
+      s.laneLineX[i]..clear()..addAll(xs);
+      s.laneLineY[i]..clear()..addAll([for (final _ in xs) ys[i]]);
+    }
+    s.laneLineProbs.setAll(0, [.1, .9, .9, .1]);
+    // 右路緣近處 2 m 外、遠處往外甩（模型抖動）
+    s.roadEdgeX[1]..clear()..addAll(xs);
+    s.roadEdgeY[1]..clear()..addAll([for (final x in xs) 3.8 + (x > 30 ? (x - 30) * .3 : 0)]);
+    s.roadEdgeX[0]..clear()..addAll(xs);
+    s.roadEdgeY[0]..clear()..addAll([for (final _ in xs) -9.0]);
+    s.roadEdgeStds.setAll(0, [.3, .3]);
+    final ln = laneLinesFrom(s, 3.6, (d) => 0);
+    expect(ln.noRight, isTrue);
+    expect(ln.mergeR, isFalse);
+    final e30 = ln.l3(30);
+    expect(ln.l3(45), closeTo(e30, 1e-6)); // 30 m 外和本車道右線平行（右線是直的）
+    resetLaneEdgeState();
+  });
+
+  test('oncoming car on the left turns a road-edge left side into an opposite lane', () {
+    resetLaneEdgeState();
+    final ln = LaneLines((d) => -2.0, (d) => -1.8, (d) => 1.8, (d) => 5.4, true, noLeft: true, mergeL: true);
+    final t0 = DateTime(2026, 11, 23);
+    // 沒看到對向車：照原樣
+    expect(applyOncomingLane(ln, 3.6, const [], now: t0).oppositeL, isFalse);
+    const car = SceneObject(cls: RoadClass.car, kind: SceneKind.camera, d: 25, y: -3.6, heading: VehicleHeading.oncoming);
+    final o = applyOncomingLane(ln, 3.6, const [car], now: t0);
+    expect(o.oppositeL, isTrue);
+    expect(o.noLeft, isFalse);
+    expect(o.l0(10), closeTo(-1.8 - 3.6, 1e-9));
+    // 15 秒內持續有效、之後恢復
+    expect(applyOncomingLane(ln, 3.6, const [], now: t0.add(const Duration(seconds: 10))).oppositeL, isTrue);
+    expect(applyOncomingLane(ln, 3.6, const [], now: t0.add(const Duration(seconds: 16))).oppositeL, isFalse);
+    // 同向車不算
+    resetLaneEdgeState();
+    const same = SceneObject(cls: RoadClass.car, kind: SceneKind.camera, d: 25, y: -3.6);
+    expect(applyOncomingLane(ln, 3.6, const [same], now: t0).oppositeL, isFalse);
     resetLaneEdgeState();
   });
 
@@ -447,5 +546,138 @@ void main() {
       child: LaneModelView(state: state, stale: true, metric: false, cameraObjects: () => objs))));
     expect(tester.takeException(), isNull);
     state.dispose();
+  });
+
+  test('vehicles snap to the nearest lane centre and follow the lane direction', () {
+    // 本車道 −1.8…1.8，左右各一線；車道往右彎（每 10 m 往右 0.5 m）
+    double bend(double d) => .05 * d;
+    final ln = LaneLines((d) => -5.4 + bend(d), (d) => -1.8 + bend(d), (d) => 1.8 + bend(d), (d) => 5.4 + bend(d), true);
+    SceneObject car(double y, double yaw, [RoadClass cls = RoadClass.car]) =>
+        SceneObject(cls: cls, kind: SceneKind.camera, d: 20, y: y, yaw: yaw, classified: true);
+    // 右車道（中央 3.6 + 1.0）附近 0.8 m：吸到中央，車頭順著車道
+    final a = snapToLane(car(3.8, .1), ln, 3.6);
+    expect(a.y, closeTo(4.6, 1e-9));
+    expect(a.yaw, closeTo(math.atan(.05), 1e-9));
+    // 對向
+    final b = snapToLane(car(-3.0, math.pi - .1), ln, 3.6);
+    expect(b.y, closeTo(-2.6, 1e-9));
+    expect(b.yaw.abs(), closeTo(math.pi - math.atan(.05), 1e-9));
+    // 離車道中央太遠、橫越、機車：不動
+    expect(snapToLane(car(2.6, 0), ln, 3.6).y, 2.6);
+    expect(snapToLane(car(1.0, math.pi / 2), ln, 3.6).y, 1.0);
+    expect(snapToLane(car(1.4, 0, RoadClass.motorcycle), ln, 3.6).y, 1.4);
+  });
+
+  test('junction mark: first in line at a signal, stopped 1 s → stop line just ahead', () {
+    final t0 = DateTime(2026, 11, 24);
+    final s = UIState()..vEgo = 0;
+    expect(updateJunctionMark(s, signalAhead: true, now: t0), isNull);
+    final m = updateJunctionMark(s, signalAhead: true, now: t0.add(const Duration(milliseconds: 1100)));
+    expect(m, isNotNull);
+    expect(m!.x, closeTo(junctionStopAhead, 1e-9));
+    // 前方 10 m 有前車：不是第一台
+    resetLaneEdgeState();
+    s.leadOne = _lead(10, 0, prob: .9);
+    updateJunctionMark(s, signalAhead: true, now: t0);
+    expect(updateJunctionMark(s, signalAhead: true, now: t0.add(const Duration(seconds: 2))), isNull);
+  });
+
+  test('stopped: a vision-only lead (radar did not confirm) is not drawn; radar-confirmed is', () {
+    final now = DateTime.now();
+    final s = UIState()
+      ..lastRadarAt = now
+      ..lastModelAt = now
+      ..vEgo = 0
+      ..leadOne = {..._lead(31, 0.2, prob: .86), 'radar': false};
+    expect(buildLaneScene(s, const [], now: now), isEmpty);
+    s.leadOne = _lead(31, 0.2, prob: .86);
+    expect(buildLaneScene(s, const [], now: now).single.locked, isTrue);
+  });
+
+  test('camera-only car in the lead lane (behind or in front of the radar lead) is a duplicate and not drawn', () {
+    final now = DateTime.now();
+    final s = UIState()
+      ..lastRadarAt = now
+      ..lastModelAt = now
+      ..vEgo = 5
+      ..leadOne = _lead(8, 0, prob: 1);
+    final cam = [CameraObject(1, RoadClass.car, 20, 0.3, .7, now)..hits = 3,   // 同車道 20 m：重複
+      CameraObject(2, RoadClass.car, 20, 3.6, .7, now)..hits = 3];             // 右車道：照畫
+    final sc = buildLaneScene(s, cam, now: now);
+    expect(sc.where((o) => o.kind == SceneKind.camera).map((o) => o.y.round()).toList(), [4]);
+  });
+
+  test('lane change: lanes stay where they were and slide one lane width in 0.8 s', () {
+    final t0 = DateTime(2026, 11, 24);
+    final s = UIState();
+    updateLanePose(s, now: t0);
+    updateLanePose(s, now: t0.add(const Duration(milliseconds: 50)));
+    final a = LaneLines((d) => -5.4, (d) => -1.8, (d) => 1.8, (d) => 5.4, true);
+    expect(laneChangeSlide(a, 3.6).l1(10), -1.8);
+    // 換到右車道：模型車道線整組往左跳 3.6 m
+    final b = LaneLines((d) => -9.0, (d) => -5.4, (d) => -1.8, (d) => 1.8, true);
+    final r = laneChangeSlide(b, 3.6);
+    expect(r.l1(10), closeTo(-5.4 + 3.6 - 3.6 * .05 / .8, 1e-9)); // 還在原本的位置附近
+    // 0.8 秒後回到新位置
+    var t = t0.add(const Duration(milliseconds: 50));
+    LaneLines? last;
+    for (var k = 0; k < 20; k++) {
+      t = t.add(const Duration(milliseconds: 50));
+      updateLanePose(s, now: t);
+      last = laneChangeSlide(b, 3.6);
+    }
+    expect(last!.l1(10), -5.4);
+  });
+
+  test('camera lags the ego heading in a turn (car side visible), max 18°', () {
+    final t0 = DateTime(2026, 11, 24);
+    final s = UIState()..vEgo = 10..steeringAngleDeg = 150; // 左轉
+    updateLanePose(s, now: t0);
+    expect(updateCameraLag(), 0);
+    updateLanePose(s, now: t0.add(const Duration(milliseconds: 100)));
+    final lag = updateCameraLag();
+    expect(lag, lessThan(0)); // 左轉：本車在攝影機的左邊
+    final cam = LaneCamera(const Size(400, 780)).withYaw(lag);
+    // 正前方 20 m 的點在畫面中央的左邊
+    expect(cam.project(20, 0, 0)!.dx, lessThan(200));
+  });
+
+  test('path smoothing: a one-frame jump of the model path is damped', () {
+    final t0 = DateTime(2026, 11, 24);
+    final s = UIState()..vEgo = 0;
+    updateLanePose(s, now: t0);
+    updateLanePose(s, now: t0.add(const Duration(milliseconds: 50)));
+    final straight = [for (var d = 0.0; d <= 30; d += 1) (d, 0.0)];
+    smoothPathWorld(straight);
+    updateLanePose(s, now: t0.add(const Duration(milliseconds: 100)));
+    final jumped = smoothPathWorld([for (var d = 0.0; d <= 30; d += 1) (d, d * .2)]);
+    // 20 m 處：原始跳到 4 m，平滑後只動了一小部分（τ 0.35 s、50 ms → 13%）
+    final p20 = jumped.firstWhere((p) => p.$1 >= 19.5);
+    expect(p20.$2, inInclusiveRange(.3, 1.0));
+  });
+
+  test('path shape smoothing removes S wiggles but keeps the overall turn', () {
+    // 往左轉 90°（半徑 10 m）加上 ±0.6 m 的 S 形抖動
+    final pts = <(double, double)>[
+      for (var k = 0; k <= 40; k++)
+        () {
+          final th = k / 40 * math.pi / 2;
+          final w = .6 * math.sin(k * 1.3);
+          return (10 * math.sin(th) + w * math.sin(th), -10 * (1 - math.cos(th)) + w * math.cos(th));
+        }(),
+    ];
+    final sm = smoothPathShape(pts);
+    // 方向變化：每 1 m 之間的方向差都不大（沒有 S 形）
+    var maxTurn = 0.0;
+    for (var i = 2; i < sm.length; i++) {
+      final a = math.atan2(sm[i].$2 - sm[i - 1].$2, sm[i].$1 - sm[i - 1].$1);
+      final b = math.atan2(sm[i - 1].$2 - sm[i - 2].$2, sm[i - 1].$1 - sm[i - 2].$1);
+      maxTurn = math.max(maxTurn, wrapAngle(a - b).abs());
+    }
+    expect(maxTurn, lessThan(.26));
+    // 終點附近的方向仍接近往左（−90°）
+    final n = sm.length;
+    final endH = math.atan2(sm[n - 1].$2 - sm[n - 6].$2, sm[n - 1].$1 - sm[n - 6].$1);
+    expect(endH, lessThan(-1.0));
   });
 }

@@ -7,6 +7,7 @@
 import 'package:opview/services/stop_go_alerts.dart';
 import 'package:opview/services/proximity_alert.dart';
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:opview/services/tdx/tdx_traffic_core.dart' show tdxDistText, tdxDropAheadM, tdxDropDeltaKph;
 import 'package:opview/services/tdx/tdx_voice.dart' show TdxVoiceItem;
@@ -90,6 +91,25 @@ class UIState extends ChangeNotifier {
 
   double? steeringAngleDeg;
   double? aEgo;
+
+  // ── 本車轉向角速度（v2.0.13，車型 3D 辨識：追蹤目標的速度扣掉本車轉向、連續車頭角度）──
+  /// modelV2.orientationRate.z[0]（rad/s，右轉為正；openpilot 模型座標 z 向下）。comma 端 webrtcd 精簡 modelV2
+  /// 有帶 orientationRate 才有（2026-11-23 起），舊版為 null
+  double? modelYawRate;
+  DateTime? modelYawRateAt;
+  /// 本車轉向角速度（rad/s，右轉為正）：模型的 orientationRate 優先（0.5 秒內），沒有時用方向盤角度推算
+  /// （前輪轉角 = 方向盤角度 ÷ 15、軸距 2.7 m：ω = v·tan(δ) / L）。兩者都沒有回傳 null
+  double? get egoYawRate {
+    final at = modelYawRateAt;
+    if (modelYawRate != null && at != null && DateTime.now().difference(at).inMilliseconds <= 500) return modelYawRate;
+    return yawRateFromSteering(steeringAngleDeg, vEgo);
+  }
+  /// 目前 [egoYawRate] 的來源（log 用）：model / steering / none
+  String get egoYawRateSource {
+    final at = modelYawRateAt;
+    if (modelYawRate != null && at != null && DateTime.now().difference(at).inMilliseconds <= 500) return 'model';
+    return steeringAngleDeg != null ? 'steering' : 'none';
+  }
   bool leftBlinker = false, rightBlinker = false;
   bool leftBlindspot = false, rightBlindspot = false;
 
@@ -609,6 +629,13 @@ class UIState extends ChangeNotifier {
     }
     _fillDoublesFixed(roadEdgeStds, data['roadEdgeStds'], 2);
     _fillDoubles(accelerationX, data['acceleration']?['x']);
+    // 本車轉向角速度：orientationRate.z 的第一點（t = 0）
+    final orz = data['orientationRate'] is Map ? (data['orientationRate'] as Map)['z'] : null;
+    final yr = orz is List && orz.isNotEmpty && orz.first is num ? (orz.first as num).toDouble() : null;
+    if (yr != null && yr.isFinite) {
+      modelYawRate = yr.clamp(-1.5, 1.5).toDouble();
+      modelYawRateAt = lastModelAt;
+    }
 
     // smooth throttle blend: first-order filter (tau=0.25s at ~20Hz → k≈0.167)
     const k = 0.167; // dt / (tau + dt) = 0.05 / (0.25 + 0.05)
@@ -821,4 +848,12 @@ class UIState extends ChangeNotifier {
     return 0;
   }
 
+}
+
+/// 方向盤角度 → 本車轉向角速度（rad/s，右轉為正；openpilot steeringAngleDeg 左正）。
+/// 前輪轉角 = 方向盤 ÷ 15（opview 沒有 carParams，同 lane_model_view.dart egoSteerRatio）、軸距 2.7 m、限制 ±35°
+double? yawRateFromSteering(double? steeringDeg, double vEgo) {
+  if (steeringDeg == null || !steeringDeg.isFinite || !vEgo.isFinite) return null;
+  final wheel = (-steeringDeg / 15.0).clamp(-35.0, 35.0).toDouble() * math.pi / 180;
+  return vEgo * math.tan(wheel) / 2.7;
 }
