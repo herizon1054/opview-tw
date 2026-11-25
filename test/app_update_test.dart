@@ -119,9 +119,15 @@ void main() {
       expect(up.state.value.phase, UpdatePhase.upToDate);
       up.state.value = const UpdateState(UpdatePhase.idle);
       serve(500, 'oops');
-      expect(await up.autoCheck(), isTrue);
+      // 上面那次成功的檢查剛記下時間，所以這裡要 force（不然 6 小時內不會再檢查）
+      expect(await up.autoCheck(force: true), isTrue);
       expect(up.state.value.phase, UpdatePhase.idle); // 恢復原本狀態，不跳錯誤
-      expect(await up.autoCheck(), isTrue); // 失敗不算，馬上可以再試
+      // 失敗不算一次：不用 force 也馬上可以再試
+      expect(await up.autoCheck(), isTrue);
+      // 再試成功後就記下時間：6 小時內不再自動檢查
+      serve(200, _manifest(code: 216));
+      expect(await up.autoCheck(), isTrue);
+      expect(await up.autoCheck(), isFalse);
     });
 
     test('關閉自動檢查 → 不檢查、清掉提醒', () async {
