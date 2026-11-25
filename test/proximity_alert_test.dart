@@ -9,30 +9,35 @@ ProximityInput _in({double kph = 30, double? x = 3.0, double? y = 0.1, double? p
   pathX: const [0, 10, 20, 40], pathY: [pathY, pathY, pathY, pathY]);
 
 void main() {
-  test('speed 20–60 km/h', () {
+  test('speed 20–70 km/h', () {
     expect(proximityCheck(_in())!.dRel, closeTo(1.48, 1e-9));
     expect(proximityCheck(_in(kph: 19.9)), isNull);
     expect(proximityCheck(_in(kph: 20.0)), isNotNull);
     expect(proximityCheck(_in(kph: 20.1)), isNotNull);
     expect(proximityCheck(_in(kph: 49.9)), isNotNull);
     expect(proximityCheck(_in(kph: 59.9)), isNotNull);
-    expect(proximityCheck(_in(kph: 60.1)), isNull);
+    expect(proximityCheck(_in(kph: 60.1)), isNotNull);
+    expect(proximityCheck(_in(kph: 70.0)), isNotNull);
+    expect(proximityCheck(_in(kph: 70.1)), isNull);
   });
 
-  test('confidence band 0.2 ≤ prob < 0.5 (≥ 0.5 is already a lead for openpilot)', () {
+  test('confidence prob ≥ 0.2, no upper limit (2026-11-25)', () {
     expect(proximityCheck(_in(prob: 0.199)), isNull);
     expect(proximityCheck(_in(prob: 0.2)), isNotNull);
     expect(proximityCheck(_in(prob: 0.21)), isNotNull);
     expect(proximityCheck(_in(prob: 0.49)), isNotNull);
-    expect(proximityCheck(_in(prob: 0.5)), isNull);
-    expect(proximityCheck(_in(prob: 0.95)), isNull);
+    expect(proximityCheck(_in(prob: 0.5)), isNotNull);
+    expect(proximityCheck(_in(prob: 0.95)), isNotNull);
     expect(proximityCheck(_in(x: null)), isNull); // comma 端沒送 leadsV3
   });
 
-  test('distance threshold: 20 km/h 2 m → 60 km/h 3 m, linear', () {
+  test('distance threshold: 20 km/h 2 m → 70 km/h 3.25 m, linear (0.25 m / 10 km/h)', () {
     expect(proximityMaxDist(20), closeTo(2.0, 1e-9));
     expect(proximityMaxDist(40), closeTo(2.5, 1e-9));
     expect(proximityMaxDist(60), closeTo(3.0, 1e-9));
+    expect(proximityMaxDist(70), closeTo(3.25, 1e-9));
+    expect(proximityCheck(_in(kph: 70, x: 3.2 + 1.52)), isNotNull);
+    expect(proximityCheck(_in(kph: 70, x: 3.3 + 1.52)), isNull);
     // 20 km/h：1.98 m 成立、2.01 m 不成立
     expect(proximityCheck(_in(kph: 20.0, x: 3.5)), isNotNull);
     expect(proximityCheck(_in(kph: 20.0, x: 3.53)), isNull);

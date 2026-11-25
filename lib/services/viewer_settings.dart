@@ -66,7 +66,7 @@ class ViewerSettings extends ChangeNotifier {
   AutoHoldSoundMode autoHoldSound = AutoHoldSoundMode.mute; // 進入「煞車保持中」時的提示音（預設靜音）
   bool autoHoldSupported = false; // comma 曾回報此車支援 Auto Hold（記住；不支援的車款不顯示 Auto Hold 設定）
   bool testMode = false;          // 測試模式：設定裡顯示全部選項（含不支援車款、未偵測到的功能）
-  bool proximityAlert = false; // 近距離警示：20–60 km/h、低信心目標（0.2 ≤ 機率 < 0.5）在路徑 ±0.9 m、車頭 2 m（20 km/h）～3 m（60 km/h）內、連續 5 幀、30 秒內只嗶一次 → 箭頭 + 嗶一聲
+  bool proximityAlert = false; // 近距離警示：20–70 km/h、信心度 0.2 以上的目標（2026-11-25 拿掉 < 0.5 上限）在路徑 ±0.9 m、車頭 2 m（20 km/h）～3.25 m（70 km/h）內、連續 5 幀、30 秒內只嗶一次 → 箭頭 + 嗶一聲
   double? brightness;
   int hudEvery = 4; // HUD ~5 Hz when modelV2 is 20 Hz; path and alerts unchanged.
   SharedPreferences? _prefs;

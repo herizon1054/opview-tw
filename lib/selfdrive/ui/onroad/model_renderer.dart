@@ -157,7 +157,7 @@ class ModelRendererPainter extends CustomPainter {
     if (prox != null) _drawProximityArrow(canvas, prox);
   }
 
-  /// 近距離警示：低信心目標下方的大紅色向上箭頭＋距離，尖端指向目標底部；
+  /// 近距離警示：目標下方的大紅色向上箭頭＋距離（2026-11-25 起含高信心前車，文字改「近距離 X m」），尖端指向目標底部；
   /// 目標太近（投影在畫面下緣外）時夾在畫面下方。每 0.4 秒閃爍。
   void _drawProximityArrow(Canvas canvas, ProximityTarget t) {
     final r = contentRect;
@@ -187,7 +187,7 @@ class ModelRendererPainter extends CustomPainter {
       ..close();
     canvas.drawPath(path, Paint()..color = on ? const Color(0xFFFF3B30) : const Color(0xB3FF3B30));
     canvas.drawPath(path, Paint()..color = Colors.white..style = PaintingStyle.stroke..strokeWidth = 2.5 * scale);
-    final text = TextPainter(text: TextSpan(text: '低信心前車 ${t.dRel < 0 ? 0 : t.dRel.toStringAsFixed(1)} m',
+    final text = TextPainter(text: TextSpan(text: '近距離 ${t.dRel < 0 ? 0 : t.dRel.toStringAsFixed(1)} m',
         style: TextStyle(color: Colors.white, fontSize: 16 * scale, fontWeight: FontWeight.w800)),
         textDirection: TextDirection.ltr)..layout();
     final origin = Offset((cx - text.width / 2).clamp(r.left + 4, r.right - text.width - 4).toDouble(),

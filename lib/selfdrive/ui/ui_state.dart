@@ -277,7 +277,7 @@ class UIState extends ChangeNotifier {
     return (d: q.d, len: q.len, open: q.open, avg: u(q.avg), min: u(q.min));
   }
 
-  /// 近距離警示觸發中（低信心目標在 2–3 m 內）：事件列顯示「碰撞注意」，優先於 TDX 事件。
+  /// 近距離警示觸發中（信心度 0.2 以上的目標在 2–3.25 m 內）：事件列顯示「碰撞注意」，優先於 TDX 事件。
   /// 斷線時不顯示。空字串 = 沒有。
   String get collisionText {
     if (!isConnected) return '';

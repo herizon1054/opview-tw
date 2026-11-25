@@ -1,14 +1,14 @@
 // 近距離低信心目標警示（顯示設定「近距離警示」）
 //
-// 目的：行進中前方有車，但模型信心度未達 0.5（radard 不會把它當前車，openpilot 不會為它減速），
-// 而且距離已經過近。
+// 目的：行進中前方有車而且距離已經過近時提醒。
+// 2026-11-25 依使用者放寬：原本只管 openpilot 不會當成前車的低信心目標（0.2 ≤ prob < 0.5）、20–60 km/h；
+// 改成信心度 0.2 以上全部（含 ≥ 0.5，openpilot 已經在處理的前車也提醒）、20–70 km/h。
 //
 // 條件（全部成立）：
-//   1. 本車車速 20–60 km/h（carState.vEgo，含兩端）
-//   2. 純視覺目標機率 0.2 ≤ prob < 0.5：modelV2.leadsV3[0].prob。radard 的視覺前車要 prob > 0.5
-//      才會出現；≥ 0.5 時 openpilot 已經在處理，不警示
+//   1. 本車車速 20–70 km/h（carState.vEgo，含兩端）
+//   2. 視覺目標機率 prob ≥ 0.2：modelV2.leadsV3[0].prob（沒有上限）
 //   3. 位於預測路線內：目標橫向位置 y 與模型路徑（modelV2.position）同距離處相差 ≤ 0.9 m
-//   4. 車頭到目標 < 距離門檻：隨車速線性變化，20 km/h = 2 m、60 km/h = 3 m（每 10 km/h 加 0.25 m）。
+//   4. 車頭到目標 < 距離門檻：隨車速線性變化，每 10 km/h 加 0.25 m：20 km/h = 2 m、60 km/h = 3 m、70 km/h = 3.25 m。
 //      車頭距離 = leadsV3 的 x − 1.52 m（RADAR_TO_CAMERA，同 radard 的 dRel、畫面鎖定框的距離）
 // 穩定度（濾掉模型的假目標）：條件需連續 5 幀 modelV2（20 Hz 約 0.25 秒），且期間
 //   - 橫向位置與第一幀相差 ≤ 0.6 m
@@ -46,13 +46,12 @@ class ProximityInput {
 }
 
 const proximityMinKph = 20.0;
-const proximityMaxKph = 60.0;
-const proximityMinProb = 0.2;
-const proximityMaxProb = 0.5;
+const proximityMaxKph = 70.0; // 2026-11-25：60 → 70
+const proximityMinProb = 0.2; // 2026-11-25：拿掉上限（原本 < 0.5）
 const proximityDistAtMin = 2.0; // 20 km/h 時的距離門檻（m）
-const proximityDistAtMax = 3.0; // 60 km/h 時的距離門檻（m）
+const proximityDistAtMax = 3.25; // 70 km/h 時的距離門檻（m；維持每 10 km/h 加 0.25 m，60 km/h 仍是 3 m）
 
-/// 距離門檻（車頭到目標，m）：20 km/h 2 m → 60 km/h 3 m 線性
+/// 距離門檻（車頭到目標，m）：20 km/h 2 m → 70 km/h 3.25 m 線性
 double proximityMaxDist(double kph) {
   final f = ((kph - proximityMinKph) / (proximityMaxKph - proximityMinKph)).clamp(0.0, 1.0).toDouble();
   return proximityDistAtMin + f * (proximityDistAtMax - proximityDistAtMin);
@@ -82,7 +81,7 @@ ProximityTarget? proximityCheck(ProximityInput m) {
   if (kph < proximityMinKph || kph > proximityMaxKph) return null;
   final x = m.leadX, y = m.leadY, p = m.leadProb;
   if (x == null || y == null || p == null || !x.isFinite || !y.isFinite || !p.isFinite) return null;
-  if (p < proximityMinProb || p >= proximityMaxProb) return null;
+  if (p < proximityMinProb) return null;
   final d = x - radarToCamera;
   if (x <= 0 || d >= proximityMaxDist(kph)) return null;
   // 模型路徑同距離處 ±0.9 m
