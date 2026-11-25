@@ -5,6 +5,7 @@
 // 按「更新」直接下載並安裝（同設定裡的「下載並安裝」），提醒條改成顯示下載進度；開安裝畫面後消失。
 // 行車中（車速超過 2 km/h）不顯示，停下來才出現，避免開車時分心；子母畫面不顯示。
 // 放在 MaterialApp 的 builder（主畫面、opview 畫面都看得到）；這裡在 Navigator 上面，不能用 Tooltip。
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:opview/services/app_update.dart';
 
