@@ -99,6 +99,19 @@ class WeatherService {
     }
   }
 
+  /// 最近一次的手機定位（10 分鐘內），不主動定位、不跳權限；沒有回 null（附近地點搜尋用）
+  Future<({double lat, double lon})?> lastKnown() async {
+    try {
+      final perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) return null;
+      final p = await Geolocator.getLastKnownPosition();
+      if (p == null || DateTime.now().difference(p.timestamp) > const Duration(minutes: 10)) return null;
+      return (lat: p.latitude, lon: p.longitude);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 目前位置的路名與縣市（語音助理「現在在哪條路」在 TDX 沒在跑時用）
   Future<({String street, String? city})> locate() async {
     final pos = await _position();

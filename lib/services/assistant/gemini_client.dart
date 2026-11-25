@@ -117,6 +117,17 @@ const assistantFunctionDeclarations = <Map<String, dynamic>>[
     },
   },
   {
+    'name': 'search_nearby_places',
+    'description': '打開 Google 地圖 App 搜尋附近的地點（加油站、餐廳、拉麵、咖啡、廁所、醫院…），結果顯示在地圖上。'
+        '使用者問附近有什麼店、哪裡可以吃、哪裡加油時呼叫。你沒有地圖資料，不要自己列店名。',
+    'parameters': {
+      'type': 'OBJECT',
+      'properties': {
+        'query': {'type': 'STRING', 'description': '搜尋關鍵字（繁體中文，例如「拉麵」「加油站」「麥當勞」）'},
+      },
+    },
+  },
+  {
     'name': 'navigate_to_parking',
     'description': '用 Google 地圖導航到上一次 find_nearby_parking 查到的停車場。'
         '使用者說「帶我去第一個」「導航到那裡」時呼叫；沒指定就用第 1 個。',
@@ -149,6 +160,7 @@ const assistantSystemPrompt = '你是 opview 的開車語音助理，使用者�
     '2. 截圖、錄影、停止錄影要呼叫對應的函式，不要只用文字說已經做了。\n'
     '3. 車速、前車、警示先呼叫 get_vehicle_status；前方路況、塞車、事故施工先呼叫 get_traffic_ahead；'
     '天氣、下雨、氣溫先呼叫 get_weather。依結果回答，資料裡沒有就照實說（例如「目前沒有 TDX 路況資料」），不可以猜。\n'
+    '   附近的店家 / 地點（加油站、餐廳、廁所…）呼叫 search_nearby_places 打開 Google 地圖，不要自己編店名；\n'
     '   所在道路先呼叫 get_current_road；停車場先呼叫 find_nearby_parking，講最近的一到兩個（名稱、距離、空位），'
     '再問要不要導航；使用者要導航才呼叫 navigate_to_parking。\n'
     '   路況先講最重要的（事故 / 封閉 > 回堵 > 前方車速），距離用公里或公尺；天氣講現在天氣、氣溫和會不會下雨，溫度用「度」。\n'

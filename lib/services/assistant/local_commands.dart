@@ -111,7 +111,7 @@ int? parseChineseNumber(String s) {
 }
 
 /// 查詢類問題的種類：沒有 Gemini（沒金鑰）或 Gemini 失敗（額度用完 / 沒網路）時，改用手機直接組一句回答
-enum QueryIntent { traffic, weather, speed, road, parking, time }
+enum QueryIntent { traffic, weather, speed, road, parking, time, poi }
 
 const _weatherWords = [
   '天氣', '下雨', '會下雨', '降雨', '雨會停', '雨停', '出太陽', '太陽', '晴天', '陰天', '起霧', '大霧', '濃霧', '打雷', '雷雨',
@@ -181,8 +181,58 @@ String spokenTime(DateTime now, String text) {
   return wantDate ? '$clock，$date' : clock;
 }
 
-/// 問地點但不是問所在道路（加油站、餐廳…）：不在手機處理，交給 Gemini
-const _poiWords = ['加油站', '充電站', '餐廳', '吃飯', '廁所', '洗手間', '休息站', '便利商店', '超商', '醫院', '警察局', '銀行'];
+// ---- 附近地點（2026-11-25，方案 B：打開 Google 地圖搜尋，不用金鑰）----
+// 依序比對，先比對到的種類勝出；品牌（麥當勞、7-11、中油…）直接用品牌名搜尋。
+// 台語：Google 語音辨識（華語模型）會寫成台語漢字或諧音，常見寫法都列進來。
+typedef PoiCategory = ({String label, String query, List<String> words});
+const List<PoiCategory> _poiCategories = [
+  (label: '加油站', query: '加油站', words: [
+    '加油站', '油站', '要加油', '去加油', '哪裡加油', '加個油', '加油的地方', '沒油', '快沒油', '油快沒', '缺油',
+    // 台語：欲加油（要加油）、無油（沒油）、加油的所在（加油的地方）、油站
+    '欲加油', '無油矣', '油欲無', '加油的所在', '佗位加油',
+  ]),
+  (label: '充電站', query: '電動車充電站', words: ['充電站', '充電樁', '充電的地方', '欲充電', '充電的所在']), // 不收「沒電了」：常是講手機
+  (label: '便利商店', query: '便利商店', words: ['便利商店', '超商', '超市', '量販店', '欲買物件', '買東西']),
+  (label: '廁所', query: '公共廁所', words: [
+    '廁所', '洗手間', '化妝室', '上廁所', '尿急', '想尿尿', '想上大號', '想上小號',
+    // 台語：便所（廁所）、放尿（尿尿）、欲放尿 / 欲放屎
+    '便所', '放尿', '欲放尿', '欲放屎', '屎緊', '尿緊',
+  ]),
+  (label: '休息站', query: '休息站', words: ['休息站', '服務區', '歇睏']),
+  (label: '醫院', query: '醫院', words: ['醫院', '急診', '診所', '看醫生', '病院', '看先生']),
+  (label: '藥局', query: '藥局', words: ['藥局', '藥房', '買藥']),
+  (label: '警察局', query: '派出所', words: ['警察局', '派出所']), // 不收單獨「警察」：「前面有警察嗎」是問測速
+  (label: 'ATM', query: 'ATM', words: ['ATM', 'atm', '提款機', '領錢', '提錢', '銀行']),
+  (label: '洗車場', query: '洗車場', words: ['洗車']),
+  (label: '咖啡店', query: '咖啡店', words: ['咖啡', '啉咖啡']),
+  (label: '餐廳', query: '餐廳', words: [
+    '餐廳', '吃飯', '吃東西', '吃的', '好吃', '美食', '小吃', '夜市', '早餐', '午餐', '晚餐', '宵夜', '便當', '肚子餓', '好餓',
+    // 台語：食飯（吃飯）、食晝（午餐）、食暗（晚餐）、好食（好吃）、枵（餓）、腹肚枵（肚子餓）、呷飯（諧音）
+    '食飯', '欲食', '食晝', '食暗', '好食', '食物件', '腹肚枵', '枵矣', '真枵', '呷飯', '呷',
+  ]),
+];
+/// 品牌：說了品牌就直接搜品牌（「附近有沒有麥當勞」→ 麥當勞）
+const _poiBrands = {
+  '麥當勞': '麥當勞', '麥噹噹': '麥當勞', '肯德基': '肯德基', '摩斯': '摩斯漢堡', '漢堡王': '漢堡王', '頂呱呱': '頂呱呱',
+  '星巴克': '星巴克', '路易莎': '路易莎咖啡', '85度C': '85度C', 'cama': 'cama café',
+  '7-11': '7-ELEVEN', '711': '7-ELEVEN', '7-ELEVEN': '7-ELEVEN', '小七': '7-ELEVEN', '全家': '全家便利商店',
+  '萊爾富': '萊爾富', 'OK超商': 'OK超商', '美廉社': '美廉社', '全聯': '全聯福利中心', '家樂福': '家樂福', '好市多': '好市多',
+  '中油': '中油加油站', '台塑': '台塑石油加油站', '全國加油': '全國加油站', '台亞': '台亞加油站', '福懋': '福懋加油站',
+  '特斯拉': 'Tesla 超級充電站', 'Tesla': 'Tesla 超級充電站',
+};
+
+/// 問附近地點：回傳要搜尋的關鍵字與種類名稱；不是問地點回 null
+({String label, String query})? parsePoi(String text) {
+  final t = normalizeSpeech(text);
+  if (t.isEmpty) return null;
+  for (final e in _poiBrands.entries) {
+    if (t.contains(e.key)) return (label: e.value, query: e.value);
+  }
+  for (final c in _poiCategories) {
+    if (c.words.any(t.contains)) return (label: c.label, query: c.query);
+  }
+  return null;
+}
 
 QueryIntent? parseQueryIntent(String text) {
   final t = normalizeSpeech(text);
@@ -190,8 +240,9 @@ QueryIntent? parseQueryIntent(String text) {
   // 順序：天氣 > 停車（「停車場在哪」）> 路況（「哪裡塞車」、「前方車速」是 TDX 路段車速）> 所在道路 > 本車車速
   if (_weatherWords.any(t.contains)) return QueryIntent.weather;
   if (_parkingWords.any(t.contains)) return QueryIntent.parking;
+  // 附近地點（加油站、餐廳…）放在路況、所在道路之前：「前面有什麼好吃的」「哪裡有加油站」不是問路況 / 道路
+  if (parsePoi(t) != null) return QueryIntent.poi;
   if (_trafficWords.any(t.contains)) return QueryIntent.traffic;
-  if (_poiWords.any(t.contains)) return null;
   if (_roadWords.any(t.contains)) return QueryIntent.road;
   // 時間放在所在道路之後：「這是國道幾號」是問道路，不是問日期
   if (_timeWords.any(t.contains)) return QueryIntent.time;

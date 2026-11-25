@@ -125,7 +125,8 @@ void main() {
       final decls = ((b['tools'] as List).single as Map)['functionDeclarations'] as List;
       final names = decls.map((d) => (d as Map)['name']).toSet();
       expect(names, {'take_screenshot', 'start_recording', 'stop_recording', 'get_vehicle_status',
-          'get_traffic_ahead', 'get_weather', 'get_current_road', 'find_nearby_parking', 'navigate_to_parking'});
+          'get_traffic_ahead', 'get_weather', 'get_current_road', 'find_nearby_parking', 'navigate_to_parking',
+          'search_nearby_places'});
       for (final d in decls.cast<Map>()) {
         final params = d['parameters'] as Map?;
         if (params != null) expect((params['properties'] as Map).isNotEmpty, isTrue, reason: '${d['name']}');
@@ -285,7 +286,7 @@ void main() {
       expect(parseQueryIntent('阮這馬佇佗位'), QueryIntent.road);
       expect(parseQueryIntent('這是國道幾號'), QueryIntent.road);
       expect(parseQueryIntent('附近佗位通停'), QueryIntent.parking);
-      expect(parseQueryIntent('附近哪裡有加油站'), isNull);
+      expect(parseQueryIntent('附近哪裡有加油站'), QueryIntent.poi);
       expect(asksTomorrow('明仔載會落雨無'), isTrue);
       expect(weatherPlace('台南明仔載會落雨無'), '台南');
     });
@@ -311,7 +312,7 @@ void main() {
       expect(parseQueryIntent('明仔載拜幾'), QueryIntent.time);
       expect(parseQueryIntent('這是國道幾號'), QueryIntent.road);
       expect(parseQueryIntent('明天幾點會下雨'), QueryIntent.weather);
-      expect(parseQueryIntent('超商幾點關門'), isNull);
+      expect(parseQueryIntent('超商幾點關門'), QueryIntent.poi); // 打開地圖找超商
     });
     test('回答', () {
       expect(spokenTime(now, '現在幾點'), '現在是晚上 6 點 32 分');
@@ -327,6 +328,32 @@ void main() {
       final b = GeminiClient.requestBody([GeminiClient.userText('x')], now: now);
       final text = ((b['systemInstruction'] as Map)['parts'] as List).first['text'] as String;
       expect(text.endsWith('2026-11-24 星期二 18:32'), isTrue);
+    });
+  });
+
+  group('附近地點（打開 Google 地圖，國台語）', () {
+    test('種類與品牌', () {
+      for (final (q, label) in [
+        ('附近哪裡有加油站', '加油站'), ('快沒油了', '加油站'), ('佗位有油站', '加油站'), ('欲加油', '加油站'),
+        ('附近有沒有麥當勞', '麥當勞'), ('附近有7-11嗎', '7-ELEVEN'), ('附近的中油', '中油加油站'),
+        ('我想上廁所', '廁所'), ('欲放尿', '廁所'), ('便所佇佗', '廁所'),
+        ('附近有什麼好吃的', '餐廳'), ('前面有什麼好吃的', '餐廳'), ('腹肚枵矣', '餐廳'), ('欲食晝', '餐廳'),
+        ('附近有咖啡店嗎', '咖啡店'), ('最近的休息站', '休息站'),
+      ]) {
+        expect(parseQueryIntent(q), QueryIntent.poi, reason: q);
+        expect(parsePoi(q)?.label, label, reason: q);
+      }
+    });
+    test('不是問地點', () {
+      expect(parsePoi('前面有警察嗎'), isNull); // 問測速，不是找派出所
+      expect(parsePoi('手機沒電了'), isNull);
+      expect(parseQueryIntent('前面怎麼了'), QueryIntent.traffic);
+      expect(parseQueryIntent('附近停車場'), QueryIntent.parking);
+    });
+    test('Gemini 函式宣告有 search_nearby_places', () {
+      final b = GeminiClient.requestBody([GeminiClient.userText('x')]);
+      final decls = ((b['tools'] as List).single as Map)['functionDeclarations'] as List;
+      expect(decls.map((d) => (d as Map)['name']), contains('search_nearby_places'));
     });
   });
 }

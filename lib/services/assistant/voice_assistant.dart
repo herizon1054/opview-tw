@@ -12,6 +12,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' show MediaStreamTrack;
+import 'package:url_launcher/url_launcher.dart';
 
 import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/services/tdx/tdx_traffic_core.dart' show tdxDistText;
@@ -171,6 +172,17 @@ class VoiceAssistant {
     }
     // 查詢類問題本機優先（2026-11-24，預設、不設開關）：有金鑰也先用手機回答；
     // 要解釋 / 一句問好幾件事 / 句子太長才交給 Gemini（沒金鑰時一律本機）
+    // 附近地點（加油站、餐廳、廁所…）：一律在手機處理，打開 Google 地圖搜尋（Gemini 沒有位置也沒有地圖資料）
+    if (intent == QueryIntent.poi) {
+      final poi = parsePoi(text)!;
+      phase.value = AssistantPhase.thinking;
+      debugPrint('[opview] 語音助理：本機指令 附近地點（${poi.label}）');
+      final msg = await openMapsSearch(poi.query, label: poi.label);
+      if (s != _session) return;
+      _saveHistory([GeminiClient.userText(text)], null, msg);
+      speak(msg, label: msg);
+      return;
+    }
     if (intent != null && (!gemini || localQueryFirst(text))) {
       phase.value = AssistantPhase.thinking;
       debugPrint('[opview] 語音助理：本機回答 ${intent.name}${gemini ? '' : '（沒有 Gemini 金鑰）'}');
@@ -184,6 +196,7 @@ class VoiceAssistant {
         QueryIntent.road => '所在道路',
         QueryIntent.parking => '附近停車場',
         QueryIntent.time => msg,
+        QueryIntent.poi => msg,
       });
       return;
     }
@@ -399,12 +412,38 @@ class VoiceAssistant {
         final r = await ParkingVoice.instance.nearest(count: (c.args['count'] as num?)?.round() ?? 3);
         if (ParkingVoice.instance.last.isNotEmpty) _parkingOfferAt = DateTime.now();
         return _ExecResult('', r, query: true);
+      case 'search_nearby_places':
+        final q = (c.args['query'] as String?)?.trim() ?? '';
+        if (q.isEmpty) return const _ExecResult('請說要找什麼地方', {'ok': false});
+        final msg = await openMapsSearch(q);
+        return _ExecResult(msg, {'message': msg});
       case 'navigate_to_parking':
         final msg = await _navigateParking((c.args['index'] as num?)?.round() ?? 1);
         return _ExecResult(msg, {'message': msg});
       default:
         return _ExecResult('', {'error': '沒有這個功能：${c.name}'}, query: true);
     }
+  }
+
+  /// 附近地點（2026-11-25，方案 B）：打開 Google 地圖 App 搜尋 [query]，結果在地圖上看、點一下導航。
+  /// 有定位時用 geo:緯度,經度?q=關鍵字（以目前位置為中心搜尋）；沒有定位用 Google 地圖網址（App 會以目前位置搜尋）。
+  /// 不用金鑰、不耗任何額度；opview 會切到背景（開背景執行才保留連線）。
+  Future<String> openMapsSearch(String query, {String? label}) async {
+    final name = label ?? query;
+    final pos = await WeatherService.instance.lastKnown();
+    final uris = <Uri>[
+      if (pos != null) Uri.parse('geo:${pos.lat.toStringAsFixed(6)},${pos.lon.toStringAsFixed(6)}?q=${Uri.encodeComponent(query)}'),
+      Uri.https('www.google.com', '/maps/search/', {'api': '1', 'query': query}),
+    ];
+    for (final u in uris) {
+      try {
+        if (await launchUrl(u, mode: LaunchMode.externalApplication)) {
+          debugPrint('[opview] 語音助理：打開地圖搜尋（${u.scheme}，$name）');
+          return '幫你打開 Google 地圖，找附近的$name';
+        }
+      } catch (_) {}
+    }
+    return '無法開啟 Google 地圖';
   }
 
   /// 導航到停車場：還沒查過（或查詢結果超過 5 分鐘）就先查一次再導航
@@ -495,6 +534,10 @@ class VoiceAssistant {
         return '${ParkingVoice.spokenSummary(r)}。要導航嗎？';
       case QueryIntent.time:
         return spokenTime(DateTime.now(), text);
+      case QueryIntent.poi:
+        final poi = parsePoi(text);
+        if (poi == null) return '請說要找什麼地方';
+        return openMapsSearch(poi.query, label: poi.label);
       case QueryIntent.speed:
         final v = vehicleStatus();
         if (v['connected_to_comma'] != true) return '目前沒有連上 comma';
