@@ -27,6 +27,8 @@ import 'package:opview/services/assistant/gemini_config.dart';
 import 'package:opview/services/assistant/road_capture.dart';
 import 'package:opview/services/assistant/voice_assistant.dart';
 import 'package:opview/selfdrive/ui/tdx_voice_synth_banner.dart';
+import 'package:opview/selfdrive/ui/update_notice_banner.dart';
+import 'package:opview/services/app_update.dart';
 import 'package:opview/selfdrive/ui/settings/op_settings_link.dart'
     show opSettingsGuardState;
 
@@ -58,6 +60,14 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   StreamSubscription<void>? _autoHoldSoundSub;
   StreamSubscription<bool>? _autoHoldSupportSub;
   StreamSubscription<void>? _assistantSpokeSub;
+  /// 有新版提醒（v2.0.16）：行車中不顯示。只在「停 / 動」改變時更新，避免每幀重建
+  final _noticeSpeed = ValueNotifier<double>(0);
+  Timer? _autoUpdateTimer;
+  void _syncNoticeSpeed() {
+    final v = _uiState.started ? _uiState.vEgo : 0.0;
+    final moving = v > updateNoticeMaxSpeed;
+    if (moving != (_noticeSpeed.value > updateNoticeMaxSpeed)) _noticeSpeed.value = moving ? v : 0;
+  }
   int _lifecycleEpoch = 0;
   AppLifecycleState _lifecycle = AppLifecycleState.resumed;
   bool _inBackground = false; // 背景執行中（保持連線、播放起步語音）
@@ -261,6 +271,10 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) ParkingStartup.instance.start();
     });
+    // 自動檢查更新（v2.0.16）：打開 App 10 秒後（先讓連線 comma 跑起來）；之後每次回到前景再檢查（至少隔 6 小時）
+    _uiState.addListener(_syncNoticeSpeed);
+    unawaited(AppUpdater.instance.loadPrefs()); // 設定畫面的「自動檢查更新」開關
+    _autoUpdateTimer = Timer(const Duration(seconds: 10), () => unawaited(AppUpdater.instance.autoCheck()));
   }
 
   @override
@@ -273,6 +287,9 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _autoHoldSoundSub?.cancel();
     _autoHoldSupportSub?.cancel();
     _assistantSpokeSub?.cancel();
+    _autoUpdateTimer?.cancel();
+    _uiState.removeListener(_syncNoticeSpeed);
+    _noticeSpeed.dispose();
     if (RoadCapture.instance.isRecording) unawaited(RoadCapture.instance.stopRecording(reason: 'App 結束'));
     system.setBackgroundKeepAlive(false);
     WidgetsBinding.instance.removeObserver(this);
@@ -300,6 +317,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     }
     if (state == AppLifecycleState.resumed) {
       ParkingStartup.instance.foreground(true);
+      if (_autoUpdateTimer?.isActive != true) unawaited(AppUpdater.instance.autoCheck());
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
@@ -347,7 +365,12 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
         builder: (context, pip, _) =>
             _SystemUiSync(onHome: _onHome, pip: pip,
                 // TDX 語音合成進度（v2.0.12）：只在合成中 / 剛完成時顯示，子母畫面不顯示
-                child: Stack(fit: StackFit.expand, children: [child!, if (!pip) const TdxVoiceSynthBanner()])),
+                child: Stack(fit: StackFit.expand, children: [
+                  child!,
+                  if (!pip) const TdxVoiceSynthBanner(),
+                  // 有新版提醒（v2.0.16）：行車中不顯示
+                  if (!pip) UpdateNoticeBanner(speed: _noticeSpeed),
+                ])),
       ),
       theme: _theme(),
       home: !_ready

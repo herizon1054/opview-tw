@@ -439,7 +439,10 @@ class VoiceAssistant {
       try {
         if (await launchUrl(u, mode: LaunchMode.externalApplication)) {
           debugPrint('[opview] 語音助理：打開地圖搜尋（${u.scheme}，$name）');
-          return '幫你打開 Google 地圖，找附近的$name';
+          // 廁所：地圖上的公廁不一定多，提醒超商、加油站通常可以借
+          return name == '廁所'
+              ? '幫你打開 Google 地圖，找附近的廁所。便利商店和加油站通常也可以借'
+              : '幫你打開 Google 地圖，找附近的$name';
         }
       } catch (_) {}
     }

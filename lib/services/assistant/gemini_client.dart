@@ -118,12 +118,13 @@ const assistantFunctionDeclarations = <Map<String, dynamic>>[
   },
   {
     'name': 'search_nearby_places',
-    'description': '打開 Google 地圖 App 搜尋附近的地點（加油站、餐廳、拉麵、咖啡、廁所、醫院…），結果顯示在地圖上。'
+    'description': '打開 Google 地圖 App 搜尋附近的地點（加油站、充電站、早餐店、拉麵、咖啡、廁所、醫院、景點、老街…），結果顯示在地圖上。'
         '使用者問附近有什麼店、哪裡可以吃、哪裡加油時呼叫。你沒有地圖資料，不要自己列店名。',
     'parameters': {
       'type': 'OBJECT',
       'properties': {
-        'query': {'type': 'STRING', 'description': '搜尋關鍵字（繁體中文，例如「拉麵」「加油站」「麥當勞」）'},
+        'query': {'type': 'STRING', 'description': '搜尋關鍵字（繁體中文）。照使用者要的種類越具體越好，'
+            '例如「早餐店」「牛肉麵」「火鍋」「飲料店」「加油站」「電動車充電站」「老街」「溫泉」「麥當勞」；使用者沒講吃什麼才用「餐廳」'},
       },
     },
   },

@@ -417,6 +417,11 @@ const _helpUpdate = '從 GitHub 下載新版 opview 並安裝。\n\n'
     '・按「檢查更新」比對版本\n'
     '・有新版時按「下載並安裝」，由 Android 系統下載（通知列顯示進度），下載完會核對檔案檢查碼\n'
     '・系統跳出安裝畫面後按「安裝」；設定與資料會保留\n\n'
+    '【自動檢查（預設開啟）】\n'
+    '・打開 App、回到 App 時自動檢查，最多每 6 小時一次\n'
+    '・有新版時畫面上方出現提醒，可直接按「更新」；按 × 這次不再提醒，按「略過此版」這一版都不再提醒\n'
+    '・開車中（車速超過 2 km/h）不顯示提醒，停下來才出現\n'
+    '・自動檢查失敗不會跳錯誤，下次再試\n\n'
     '【注意】\n'
     '・第一次更新時 Android 會要求允許 opview「安裝未知應用程式」，允許後返回再按一次\n'
     '・Android 不允許 App 自己靜默安裝，一定要手動按「安裝」\n'
@@ -730,6 +735,11 @@ class ViewerSettingsDialog extends StatelessWidget {
                 onPressed: () => up.downloadAndInstall(info)),
           ],
         ]),
+        // 自動檢查更新（v2.0.16）：有新版時畫面上方提醒（行車中不顯示）
+        Row(children: [
+          const Expanded(child: Text('自動檢查更新，有新版就提醒', style: TextStyle(fontSize: 13))),
+          Switch(value: up.autoCheckEnabled.value, onChanged: (v) => up.setAutoCheck(v)),
+        ]),
         if (info != null && info.notes.isNotEmpty && st.phase != UpdatePhase.upToDate)
           Padding(padding: const EdgeInsets.only(top: 4),
             child: Text(info.notes.length > 400 ? '${info.notes.substring(0, 400)}…' : info.notes, style: _muted)),
@@ -739,7 +749,8 @@ class ViewerSettingsDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([settings, system.pipSupported, system.brightnessSupported, _logResult, devOptionsUnlocked,
-      TdxTrafficService.instance.status, ParkingConfig.instance, AppUpdater.instance.state]),
+      TdxTrafficService.instance.status, ParkingConfig.instance, AppUpdater.instance.state,
+      AppUpdater.instance.autoCheckEnabled]),
     builder: (context, _) {
       final classic = settings.layout == ViewerLayout.classic;
       final test = settings.testMode; // 測試模式：顯示全部選項

@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:opview/services/app_update.dart';
@@ -61,6 +62,74 @@ void main() {
       expect((await up.check()).phase, UpdatePhase.error);
       serve(200, _manifest(url: 'https://evil.example/x.apk'));
       expect((await up.check()).phase, UpdatePhase.error);
+    });
+  });
+
+  // v2.0.16：自動檢查更新，有新版就提醒
+  group('autoCheck', () {
+    final up = AppUpdater.instance;
+    void serve(int status, Object? body) {
+      up.clientFactory = () => MockClient((req) async =>
+          http.Response.bytes(utf8.encode(body is String ? body : jsonEncode(body)), status));
+    }
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      up.currentBuild = () async => 216;
+      up.state.value = const UpdateState(UpdatePhase.idle);
+      up.notice.value = null;
+    });
+
+    test('有新版 → 提醒；6 小時內不再自動檢查；force 可以', () async {
+      await up.setAutoCheck(true);
+      var t = DateTime(2026, 11, 26, 8);
+      up.now = () => t;
+      serve(200, _manifest(code: 300));
+      expect(await up.autoCheck(), isTrue);
+      expect(up.notice.value?.versionCode, 300);
+      t = t.add(const Duration(hours: 5));
+      expect(await up.autoCheck(), isFalse);
+      t = t.add(const Duration(hours: 2));
+      expect(await up.autoCheck(), isTrue);
+      expect(await up.autoCheck(force: true), isTrue);
+    });
+
+    test('略過此版 / 稍後', () async {
+      await up.setAutoCheck(true);
+      up.now = DateTime.now;
+      serve(200, _manifest(code: 301));
+      await up.autoCheck(force: true);
+      expect(up.notice.value?.versionCode, 301);
+      await up.dismissNotice(skipVersion: true);
+      await up.autoCheck(force: true);
+      expect(up.notice.value, isNull); // 略過的這一版不再提醒
+      serve(200, _manifest(code: 302));
+      await up.autoCheck(force: true);
+      expect(up.notice.value?.versionCode, 302); // 更新的版本照樣提醒
+      await up.dismissNotice(); // 稍後：這次打開 App 不再提醒這一版
+      await up.autoCheck(force: true);
+      expect(up.notice.value, isNull);
+    });
+
+    test('已是最新版 → 不提醒；檢查失敗不顯示錯誤，也不算一次', () async {
+      await up.setAutoCheck(true);
+      up.now = DateTime.now;
+      serve(200, _manifest(code: 216));
+      await up.autoCheck(force: true);
+      expect(up.notice.value, isNull);
+      expect(up.state.value.phase, UpdatePhase.upToDate);
+      up.state.value = const UpdateState(UpdatePhase.idle);
+      serve(500, 'oops');
+      expect(await up.autoCheck(), isTrue);
+      expect(up.state.value.phase, UpdatePhase.idle); // 恢復原本狀態，不跳錯誤
+      expect(await up.autoCheck(), isTrue); // 失敗不算，馬上可以再試
+    });
+
+    test('關閉自動檢查 → 不檢查、清掉提醒', () async {
+      up.notice.value = UpdateInfo.fromJson(_manifest(code: 400));
+      await up.setAutoCheck(false);
+      expect(up.notice.value, isNull);
+      expect(await up.autoCheck(force: true), isFalse);
+      await up.setAutoCheck(true);
     });
   });
 

@@ -14,6 +14,13 @@
 //      回到 App 時進度接著顯示。沒有 DownloadManager（測試、非 Android、系統停用）才用 App 內下載（cache/updates/）
 //   4. 呼叫 Android 系統安裝畫面（FileProvider），使用者按「安裝」完成；設定與資料保留
 //
+// 自動檢查（v2.0.16）：
+//   - 打開 App 約 10 秒後、以及每次回到前景時檢查；兩次自動檢查至少隔 6 小時（不浪費流量、不打擾）
+//   - 有新版 → notice 設成那一版，畫面上方顯示提醒（UpdateNoticeBanner）；行車中（車速 > 2 km/h）不顯示，停下來才出現
+//   - 提醒可按「稍後」（這次打開 App 不再提醒）或「略過此版」（這一版不再提醒，有更新的版本才提醒）
+//   - 自動檢查失敗不顯示錯誤（狀態恢復成原本的），只有手動按「檢查更新」才顯示錯誤
+//   - 顯示設定「App 更新」可關閉自動檢查（預設開啟）
+//
 // 限制：Android 不允許 App 靜默安裝，一定要使用者確認；第一次需允許「安裝未知應用程式」。
 // 新舊版必須用同一把金鑰簽章（CI 的 ANDROID_KEYSTORE_* secrets），否則系統拒絕覆蓋安裝。
 import 'dart:async';
@@ -26,12 +33,20 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// 公開的 APK 發佈 repo（只放 Release，不放原始碼）
 const updateReleasesRepo = 'herizon1054/opview-releases';
 const updateManifestUrl = 'https://github.com/$updateReleasesRepo/releases/latest/download/opview-update.json';
 
 const _logChannel = MethodChannel('org.dragonpilot.opview/log');
+
+/// 自動檢查的偏好設定
+const _prefAutoCheck = 'update_auto_check';
+const _prefLastAutoCheck = 'update_last_auto_check_ms';
+const _prefSkipCode = 'update_skip_version_code';
+/// 兩次自動檢查的最短間隔
+const updateAutoCheckInterval = Duration(hours: 6);
 const _systemChannel = MethodChannel('org.dragonpilot.opview/system');
 
 class UpdateInfo {
@@ -82,6 +97,90 @@ class AppUpdater {
 
   final state = ValueNotifier(const UpdateState(UpdatePhase.idle));
   String currentVersion = '';
+
+  /// 自動檢查找到、還沒被關掉的新版（畫面上方提醒用）；null = 不提醒
+  final notice = ValueNotifier<UpdateInfo?>(null);
+  /// 自動檢查開關（預設開）
+  final autoCheckEnabled = ValueNotifier<bool>(true);
+  bool _prefsLoaded = false;
+  bool _autoChecking = false;
+  /// 這次打開 App 按過「稍後」的版本（不寫入偏好設定）
+  int? _laterCode;
+  @visibleForTesting
+  DateTime Function() now = DateTime.now;
+
+  Future<SharedPreferences> _prefs() async {
+    final p = await SharedPreferences.getInstance();
+    if (!_prefsLoaded) {
+      _prefsLoaded = true;
+      autoCheckEnabled.value = p.getBool(_prefAutoCheck) ?? true;
+    }
+    return p;
+  }
+
+  /// 讀取自動檢查開關（設定畫面顯示用）
+  Future<void> loadPrefs() async => _prefs();
+
+  Future<void> setAutoCheck(bool on) async {
+    final p = await _prefs();
+    autoCheckEnabled.value = on;
+    await p.setBool(_prefAutoCheck, on);
+    if (!on) notice.value = null;
+  }
+
+  /// 自動檢查：開關關閉、距上次自動檢查不到 [updateAutoCheckInterval]、正在下載 / 安裝時不檢查。
+  /// 回傳是否真的去檢查了。失敗不顯示錯誤（狀態恢復成原本的）。
+  Future<bool> autoCheck({bool force = false}) async {
+    if (_autoChecking) return false;
+    final p = await _prefs();
+    if (!autoCheckEnabled.value) return false;
+    final ph = state.value.phase;
+    if (ph == UpdatePhase.checking || ph == UpdatePhase.downloading || ph == UpdatePhase.installing) return false;
+    final t = now();
+    final last = p.getInt(_prefLastAutoCheck);
+    if (!force && last != null) {
+      final since = t.difference(DateTime.fromMillisecondsSinceEpoch(last));
+      if (!since.isNegative && since < updateAutoCheckInterval) return false;
+    }
+    _autoChecking = true;
+    final before = state.value;
+    try {
+      await p.setInt(_prefLastAutoCheck, t.millisecondsSinceEpoch);
+      final r = await check();
+      if (r.phase == UpdatePhase.error) {
+        state.value = before; // 自動檢查失敗：不打擾，下次再試
+        await p.remove(_prefLastAutoCheck); // 失敗不算一次，下次回到前景再試
+        debugPrint('[opview] 自動檢查更新失敗：${r.message}');
+        return true;
+      }
+      final info = r.info;
+      if (r.phase == UpdatePhase.available && info != null) {
+        final skip = p.getInt(_prefSkipCode) ?? 0;
+        if (info.versionCode > skip && info.versionCode != _laterCode) {
+          notice.value = info;
+          debugPrint('[opview] 自動檢查更新：有新版 v${info.versionName}');
+        }
+      } else {
+        notice.value = null;
+      }
+      return true;
+    } finally {
+      _autoChecking = false;
+    }
+  }
+
+  /// 關掉提醒：skipVersion = 這一版不再提醒（寫入偏好設定）；否則只是這次打開 App 不再提醒
+  Future<void> dismissNotice({bool skipVersion = false}) async {
+    final info = notice.value;
+    notice.value = null;
+    if (info == null) return;
+    if (skipVersion) {
+      final p = await _prefs();
+      await p.setInt(_prefSkipCode, info.versionCode);
+    } else {
+      _laterCode = info.versionCode;
+    }
+  }
   bool _cancel = false;
 
   /// 用系統 DownloadManager 下載（Android）；測試設 false 走 App 內下載
