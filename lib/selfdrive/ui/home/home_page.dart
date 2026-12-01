@@ -1,6 +1,7 @@
 // opview 主畫面
 //   最上方：車型選擇（品牌 / 車型）→ 確認按鈕 → 顯示目前 comma 車型
-//   下方四個按鈕：進入 opview / 顯示設定 / 裝置設定（瀏覽器開啟 comma IP:5088）/ 離開程式
+//   下方按鈕：尋找愛車（2026-12-02）/ 進入 opview / 顯示設定 / 裝置設定（瀏覽器開啟 comma IP:5088）/ 離開程式
+//   尋找愛車：車輛打 P 檔時自動記錄的手機 GPS 座標 → Google Maps 標點（services/parked_car.dart）
 //
 // 車型讀寫透過 comma 的 dashy serverd（lib/services/comma_models_api.dart），offroad 也能用；
 // 寫入 dp_dev_model_selected，comma 重新開機後生效。
@@ -13,6 +14,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:opview/services/comma_models_api.dart';
+import 'package:opview/services/parked_car.dart';
 import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/selfdrive/ui/settings/viewer_settings_dialog.dart';
 import 'package:opview/selfdrive/ui/settings/op_settings_link.dart';
@@ -275,7 +277,7 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _button(IconData icon, String label, VoidCallback onTap, {Color? color, Color? fill}) {
+  Widget _button(IconData icon, String label, VoidCallback onTap, {Color? color, Color? fill, String? sub}) {
     return Expanded(child: Padding(
       padding: const EdgeInsets.symmetric(horizontal: 5),
       child: Material(
@@ -288,6 +290,9 @@ class _HomePageState extends State<HomePage> {
             Icon(icon, size: 30, color: color ?? _teal),
             const SizedBox(height: 6),
             FittedBox(child: Text(label, style: const TextStyle(fontSize: 15))),
+            if (sub != null)
+              Padding(padding: const EdgeInsets.only(top: 2, left: 6, right: 6),
+                child: FittedBox(child: Text(sub, style: const TextStyle(fontSize: 11, color: Colors.white60)))),
           ])),
         ),
       ),
@@ -333,6 +338,48 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  /// 尋找愛車：有記錄 → 開 Google Maps；沒有 → 提示怎麼記錄
+  bool _findingCar = false; // 開地圖中：連點不重複開
+
+  Future<void> _findCar() async {
+    if (_findingCar) return;
+    final messenger = ScaffoldMessenger.of(context);
+    final car = ParkedCar.instance;
+    await car.load();
+    if (!mounted) return;
+    final s = car.spot;
+    // 連點時提示不排隊：先清掉目前和排隊中的提示，只顯示最新一則
+    messenger.clearSnackBars();
+    if (s == null) {
+      messenger.showSnackBar(const SnackBar(content: Text(
+          '尚未記錄停車位置：在 opview 連線中，車輛打 P 檔時會自動記錄')));
+      return;
+    }
+    _findingCar = true;
+    final bool ok;
+    try {
+      ok = await car.openInMaps();
+    } finally {
+      _findingCar = false;
+    }
+    if (!mounted) return;
+    messenger.clearSnackBars();
+    messenger.showSnackBar(SnackBar(content: Text(ok
+        ? '停車位置記錄於 ${s.timeText(DateTime.now())}${s.accuracy == null ? '' : '（誤差約 ${s.accuracy!.round()} 公尺）'}'
+        : '無法開啟 Google Maps：${s.lat.toStringAsFixed(6)}, ${s.lon.toStringAsFixed(6)}')));
+  }
+
+  /// 尋找愛車按鈕下方的小字：記錄時間 / 記錄中 / 失敗原因 / 尚未記錄
+  String _findCarSub() {
+    final car = ParkedCar.instance;
+    if (car.recording) return '記錄位置中…';
+    final s = car.spot;
+    final t = s == null ? null : s.timeText(DateTime.now());
+    // 這次記錄失敗：按鈕仍會開上一筆記錄，小字標明沿用哪一筆
+    if (car.lastError != null) return t == null ? '記錄失敗：${car.lastError}' : '記錄失敗，沿用 $t';
+    return t == null ? '尚未記錄（P 檔自動記錄）' : '$t 記錄';
+  }
+
   Future<void> _openSettings() => showDialog<void>(context: context,
       builder: (_) => ViewerSettingsDialog(settings: widget.settings, opHost: widget.hostGetter));
 
@@ -340,6 +387,11 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final portrait = size.height > size.width;
+    // 尋找愛車：記錄狀態改變時（打 P 檔記錄完成）跟著更新小字
+    // （ListenableBuilder 不是 RenderObject，裡面的 Expanded 仍直接作用在外層 Row）
+    final findCar = ListenableBuilder(listenable: ParkedCar.instance, builder: (_, __) =>
+        _button(Icons.where_to_vote_outlined, '尋找愛車', _findCar,
+            color: UiPalette.current.multi(3), fill: UiPalette.current.homeTile(3), sub: _findCarSub()));
     final buttons = [
       // 多彩配色（糖果色）：三顆按鈕圖示輪流用不同糖果色；單色配色 multi() 為 null → 主色
       // 糖果色：每顆按鈕底色也各染一種糖果色（homeTile）；單色配色 homeTile = 原本卡片底
@@ -366,13 +418,16 @@ class _HomePageState extends State<HomePage> {
             ])),
           _modelSection(portrait: portrait),
           const SizedBox(height: 14),
-          // 直向 2×2，橫向一排四個
+          // 直向：尋找愛車一整排 + 2×2；橫向：一排五個（尋找愛車在離開程式前面；
+          // 橫向手機高度只有 ~390，多一排會把按鈕擠出畫面）
           if (portrait) ...[
+            Row(children: [findCar]),
+            const SizedBox(height: 10),
             Row(children: [buttons[0], buttons[1]]),
             const SizedBox(height: 10),
             Row(children: [buttons[2], buttons[3]]),
           ] else
-            Row(children: buttons),
+            Row(children: [buttons[0], buttons[1], buttons[2], findCar, buttons[3]]),
         ]),
       )),
     );

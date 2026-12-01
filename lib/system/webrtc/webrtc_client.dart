@@ -13,9 +13,26 @@ import 'package:opview/services/transport.dart' show VideoCounters;
 import 'package:opview/system/webrtc/webrtcd_api.dart';
 import 'package:opview/system/webrtc/lifecycle_queue.dart';
 
+/// 專業除錯模式的資料通道 label（comma 端 webrtcd OPVIEW_DEBUG_LABEL）
+const debugChannelLabel = 'opviewDebug';
+
 class WebRTCClient {
   RTCPeerConnection? _pc;
   RTCDataChannel? _dataChannel;
+  // 專業除錯模式（2026-11-27）：另一條通道「opviewDebug」，只在除錯模式開啟時建立。主通道「data」完全不變。
+  // 2026-11-28：改成可靠、有序（同主通道的設定）。原本不排序、不重傳（ordered = false、maxRetransmits = 0），
+  //   dragonpilot 的 aiortc 1.14 部分可靠（partial reliability）有已知問題（aiortc 1.16 修正
+  //   「could lose messages or stall a stream」），實車只收到開頭約 1 秒就停。除錯通道是獨立的 SCTP stream，
+  //   重傳只影響自己這條，不會卡住主通道；comma 端送出佇列超過 64 KB 會自己丟點雲（見 webrtcd.py）。
+  // SDP 已經有 data channel（application m-line），之後再開新通道不需要重新協商，所以連線中也能隨時開關。
+  RTCDataChannel? _debugChannel;
+  // 除錯通道是否已開啟。不能只看 dc.state：連線後才建立的通道幾毫秒內就 open，flutter_webrtc 的事件串流
+  // 在 createDataChannel 回來後才訂閱，open 事件可能已經錯過，dc.state 一直是 null（2026-12-01 實車：
+  // 點雲收得到，但 ping 一筆都沒送出，pong 0/0）。收到任何除錯訊息也代表通道已開啟。
+  bool _debugOpen = false;
+  bool _debugWanted = false;
+  final _debugController = StreamController<String>.broadcast();
+  Stream<String> get debugStream => _debugController.stream;
   final ValueNotifier<RTCVideoRenderer?> renderer = ValueNotifier(null);
   RTCVideoRenderer? get videoRenderer => renderer.value;
   final _lifecycle = LifecycleQueue();
@@ -68,6 +85,7 @@ class WebRTCClient {
     // also handle server-created data channel (fallback)
     _pc!.onDataChannel = (channel) {
       if (gen != _connectGen) return;
+      if (channel.label == debugChannelLabel) return; // 除錯通道一律由手機建立
       _dataChannel = channel;
       _setupDataChannel(channel, gen);
     };
@@ -143,6 +161,112 @@ class WebRTCClient {
     if (gen != _connectGen) return;
     final early = pendingStream;
     if (early != null && r.srcObject == null) r.srcObject = early;
+    if (_debugWanted) await _openDebugChannel(gen);
+  }
+
+  /// 專業除錯模式：開 / 關除錯通道（連線中也可以切換；未連線時只記住，下次連線建立）
+  Future<void> setDebugChannel(bool on) {
+    _debugWanted = on;
+    return _serial(() async {
+      if (_disposed) return;
+      if (on) {
+        if (_pc != null && _debugChannel == null) await _openDebugChannel(_connectGen);
+      } else {
+        await _closeDebugChannel();
+      }
+    });
+  }
+
+  Future<void> _openDebugChannel(int gen) async {
+    final pc = _pc;
+    if (pc == null || _debugChannel != null) return;
+    try {
+      final dc = await pc.createDataChannel(debugChannelLabel, RTCDataChannelInit());
+      if (gen != _connectGen || !identical(pc, _pc) || !_debugWanted) {
+        await dc.close();
+        return;
+      }
+      _debugChannel = dc;
+      _debugOpen = dc.state == RTCDataChannelState.RTCDataChannelOpen;
+      dc.onDataChannelState = (s) {
+        if (identical(dc, _debugChannel)) _debugOpen = s == RTCDataChannelState.RTCDataChannelOpen;
+        if (gen == _connectGen) debugPrint('[opview] debug channel ${s.name}');
+      };
+      dc.onMessage = (msg) {
+        if (gen != _connectGen || _disposed || !identical(dc, _debugChannel)) return;
+        _debugOpen = true;
+        try {
+          final text = msg.isBinary ? utf8.decode(msg.binary) : msg.text;
+          if (text.isNotEmpty) _debugController.add(text);
+        } catch (_) {}
+      };
+    } catch (e) {
+      debugPrint('[opview] debug channel create failed: $e');
+    }
+  }
+
+  Future<void> _closeDebugChannel() async {
+    final dc = _debugChannel;
+    _debugChannel = null;
+    _debugOpen = false;
+    if (dc == null) return;
+    try {
+      await dc.close();
+    } catch (_) {}
+  }
+
+  /// 除錯通道送出（ping）；通道未開回傳 false
+  Future<bool> sendDebug(String text) async {
+    final dc = _debugChannel;
+    if (dc == null || !(_debugOpen || dc.state == RTCDataChannelState.RTCDataChannelOpen)) return false;
+    try {
+      await dc.send(RTCDataChannelMessage(text));
+      return identical(dc, _debugChannel);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 除錯模式用的原始統計（每秒一次）：各資料通道、影像、ICE RTT 的累計值。未連線 = null
+  Future<Map<String, dynamic>?> debugStats() async {
+    final pc = _pc;
+    if (pc == null) return null;
+    try {
+      final reports = await pc.getStats();
+      if (!identical(pc, _pc)) return null;
+      int n(dynamic x) => x is num ? x.toInt() : int.tryParse('$x') ?? 0;
+      double? f(dynamic x) => x is num ? x.toDouble() : double.tryParse('$x');
+      final dc = <String, List<int>>{};
+      final out = <String, dynamic>{'dc': dc};
+      for (final r in reports) {
+        final v = r.values;
+        if (r.type == 'data-channel') {
+          final label = '${v['label'] ?? r.id}';
+          final e = dc.putIfAbsent(label, () => [0, 0, 0, 0]);
+          e[0] += n(v['bytesReceived']);
+          e[1] += n(v['messagesReceived']);
+          e[2] += n(v['bytesSent']);
+          e[3] += n(v['messagesSent']);
+        } else if (r.type == 'candidate-pair' && (v['nominated'] == true || v['nominated'] == 'true') &&
+            '${v['state']}' == 'succeeded') {
+          out['rtt'] = f(v['currentRoundTripTime']);
+          out['pairBytesReceived'] = n(v['bytesReceived']);
+          out['pairBytesSent'] = n(v['bytesSent']);
+        } else if (r.type == 'inbound-rtp' && ('${v['kind'] ?? v['mediaType']}' == 'video')) {
+          out['videoBytes'] = n(v['bytesReceived']);
+          out['videoPackets'] = n(v['packetsReceived']);
+          out['videoLost'] = n(v['packetsLost']);
+          out['framesDecoded'] = n(v['framesDecoded']);
+          out['framesDropped'] = n(v['framesDropped']);
+          out['jbDelay'] = f(v['jitterBufferDelay']) ?? 0.0;
+          out['jbEmitted'] = n(v['jitterBufferEmittedCount']);
+          out['fps'] = f(v['framesPerSecond']);
+        }
+      }
+      return out;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// WebRTC 統計摘要（log 用）：實際使用的網路位址、影像收包/解碼數
@@ -241,6 +365,7 @@ class WebRTCClient {
     final pc = _pc;
     final dc = _dataChannel;
     final output = renderer.value;
+    await _closeDebugChannel();
     _pc = null;
     _dataChannel = null;
     lastVideoCounters = null;
@@ -272,6 +397,7 @@ class WebRTCClient {
       await _cleanup();
       renderer.dispose();
       await _dataController.close();
+      await _debugController.close();
       await _stateController.close();
     });
   }

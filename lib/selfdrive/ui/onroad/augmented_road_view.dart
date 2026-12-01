@@ -41,6 +41,9 @@ import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/selfdrive/ui/onroad/model_renderer.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_renderer.dart';
 import 'package:opview/selfdrive/ui/onroad/alert_renderer.dart';
+import 'package:opview/selfdrive/ui/onroad/debug_overlay.dart' show AccelTrendChart;
+import 'package:opview/selfdrive/ui/onroad/sp_onroad.dart';
+import 'package:opview/services/debug_link.dart';
 
 // -- border colors (augmented_road_view.py:23-27) --
 
@@ -162,12 +165,12 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
       widget.settings?.setDetectorMode(svc.mode);
       ScaffoldMessenger.maybeOf(context)
         ?..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text('$reason，車型 3D 辨識已改用辨識性能「${detectorModeParams(svc.mode).label}」'),
+        ..showSnackBar(SnackBar(content: Text('$reason，3D 道路畫面已改用辨識性能「${detectorModeParams(svc.mode).label}」'),
           duration: const Duration(seconds: 6)));
     });
   }
 
-  /// 車型 3D 辨識判定性能不足：關閉設定（恢復相機道路畫面）並提示原因
+  /// 3D 道路畫面判定性能不足：關閉設定（恢復相機道路畫面）並提示原因
   void _onDetectFallback() {
     final reason = ObjectDetectionService.instance.fallbackReason;
     if (!mounted || reason == null) return;
@@ -176,7 +179,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
       widget.settings?.setObjectDetection(false);
       ScaffoldMessenger.maybeOf(context)
         ?..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text('$reason，已關閉車型 3D 辨識並切回道路畫面'),
+        ..showSnackBar(SnackBar(content: Text('$reason，已關閉 3D 道路畫面並切回道路畫面'),
           duration: const Duration(seconds: 6)));
     });
   }
@@ -191,6 +194,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     // Watchdog runs on the phone, with no polling or network requests.
     _freshnessTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted && _stale) setState(() {});
+      _checkExpStatusRefresh();
     });
     _checkAutoFullscreen();
     if (!widget.pip) _addDetectListeners();
@@ -306,6 +310,49 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   bool get _expShown => widget.uiState.isConnected ? widget.uiState.experimentalMode
       : (_expFromComma ?? widget.uiState.experimentalMode);
 
+  // 能不能開（2026-11-28，三個問題第 2 節）：comma :5088 GET 回報 available / reason。
+  //   false：按鈕變灰，按下直接顯示 reason、不送 POST（已經開著的話仍可以關）
+  //   null ：舊版 comma 沒有 available 欄位 / 還沒讀到 → 維持原本行為
+  // 進入畫面約 1 秒後讀一次（看門狗計時器），之後每次串流重新連上（可能換車 / 剛發動）再讀一次；
+  // POST 被 403 拒絕時也標成不能開。
+  bool? _expAvailable;
+  String _expReason = '';
+  bool _expWasConnected = false;
+  bool _expStatusBusy = false;
+  bool _expStatusTried = false;
+
+  bool get _expGrayed => _expAvailable == false && !_expShown;
+
+  void _checkExpStatusRefresh() {
+    final c = widget.uiState.isConnected;
+    if (!_expStatusTried || (c && !_expWasConnected)) _refreshExpStatus();
+    _expWasConnected = c;
+  }
+
+  Future<void> _refreshExpStatus() async {
+    if (_expStatusBusy || widget.pip || !mounted) return;
+    final host = widget.opHost?.call();
+    if (host == null || host.isEmpty) return;
+    _expStatusTried = true;
+    _expStatusBusy = true;
+    try {
+      final st = await getCommaExperimentalStatus(host);
+      if (!mounted) return;
+      if (st.available != _expAvailable || st.reason != _expReason) {
+        debugPrint('[opview] 實驗模式 available=${st.available}${st.reason.isEmpty ? '' : '（${st.reason}）'}');
+      }
+      setState(() {
+        _expAvailable = st.available;
+        _expReason = st.reason;
+        if (!widget.uiState.isConnected) _expFromComma = st.enabled;
+      });
+    } catch (e) {
+      debugPrint('[opview] 讀取實驗模式狀態失敗：$e'); // 讀不到時維持原本行為（不變灰）
+    } finally {
+      _expStatusBusy = false;
+    }
+  }
+
   /// 實驗模式開關（2026-11-17 修正）：
   ///   原本要求 uiState.isConnected（WebRTC 影像通道 connected）才送出，但切換走的是 :5088 設定服務，與影像串流無關；
   ///   串流重新協商 / 重連的空檔（畫面仍停在最後一格）會被擋下並誤報「未連線」。
@@ -323,18 +370,40 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
       say('找不到 comma 的 IP，無法切換實驗模式');
       return;
     }
+    if (_expGrayed) {
+      say(_expReason.isNotEmpty ? _expReason : experimentalUnavailableFallback);
+      unawaited(_refreshExpStatus()); // 背景再確認一次（換車 / 剛發動後就會恢復）
+      return;
+    }
     final streaming = widget.uiState.isConnected;
     setState(() => _expBusy = true);
     try {
       final current = streaming ? widget.uiState.experimentalMode : await getCommaExperimentalMode(host);
       final want = !current;
-      final now = await setCommaExperimentalMode(host, want);
-      _expFromComma = now;
+      var now = await setCommaExperimentalMode(host, want);
       debugPrint('[opview] 實驗模式：串流${streaming ? '連線中' : '未連線（改讀 :5088）'}，'
           '要求 ${want ? '開' : '關'} → comma 回報 ${now ? '開' : '關'}');
+      // 2026-11-30：實車 log（dplcc）HTTP 回應的值與要求相反，但 selfdriveState 隨即切換（攝影機也跟著換）。
+      //   串流連線中以 selfdriveState.experimentalMode 為準：回應不一致時最多等 1.5 秒看 selfdriveState。
+      if (now != want && streaming) {
+        for (var i = 0; i < 15 && mounted && widget.uiState.experimentalMode != want; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        if (mounted && widget.uiState.experimentalMode == want) {
+          debugPrint('[opview] 實驗模式：HTTP 回應與要求不同，但 selfdriveState 已是 ${want ? '開' : '關'}（以它為準）');
+          now = want;
+        }
+      }
+      _expFromComma = now;
       say(now == want ? (now ? '已開啟實驗模式' : '已關閉實驗模式') : 'comma 未切換實驗模式');
     } catch (e) {
       debugPrint('[opview] 實驗模式切換失敗（串流${streaming ? '連線中' : '未連線'}）：$e');
+      if (e is CommaExperimentalRefused && e.unavailable && mounted) {
+        setState(() {
+          _expAvailable = false;
+          _expReason = e.message;
+        });
+      }
       say(e is CommaApiException ? e.message : '連不到 comma，實驗模式未切換');
     } finally {
       if (mounted) setState(() => _expBusy = false);
@@ -390,8 +459,10 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     return s.landscapeHud;
   }
 
-  /// 「車型 3D 辨識」：開啟 + 有畫面資料時執行辨識（所有道路畫面），其他情況停止
-  bool get _model3d => (widget.settings?.objectDetection ?? false) && !ObjectDetectionService.instance.failed;
+  /// 「3D 道路畫面」：開啟 + 有畫面資料時執行辨識（所有道路畫面），其他情況停止
+  /// 3D 道路畫面：顯示設定開啟、辨識沒有失敗；專業除錯模式一律不使用（直向、橫向都是，2026-11-27 依使用者）
+  bool get _model3d => (widget.settings?.objectDetection ?? false) && !(widget.settings?.debugMode ?? false) &&
+      !ObjectDetectionService.instance.failed;
 
   void _syncDetection(LandscapeHud style) {
     final s = widget.settings;
@@ -444,8 +515,8 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
           Positioned(right: 0, top: 0, bottom: 0, child: IgnorePointer(child: BlindspotGlow(left: false,
             fastBlink: st.rightBlinker, width: screenW * .06))),
         ..._connectingLayers(scale),
-        // Gemini 語音助理（橫向）：REC 計時、處理狀態、全螢幕時的圓形麥克風鈕（側欄不放語音按鈕）
-        AssistantOverlay(showMic: !_showRail && widget.showControls, portrait: false),
+        // Gemini 語音助理（橫向 HUD）：麥克風鈕在左上角、錄影計時貼在鈕下緣（左側中間會擋到車速表，2026-11-26 移到左上）
+        AssistantOverlay(showMic: !_showRail && widget.showControls, portrait: false, hudStyle: style),
         if (!_showRail && widget.showControls) _exitFullscreenButton(bottom: style == LandscapeHud.jimmy,
             compact: style == LandscapeHud.lambo),
       ]),
@@ -517,11 +588,12 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     // 第一顆：實驗模式開關（寫入 comma 的 ExperimentalMode，見 comma_experimental_api.dart）。
     // 顯示的狀態：串流連線中以 selfdriveState.experimentalMode 為準，否則用最後一次從 comma :5088 讀到的值（_expShown）。
     // （km/h 按鈕已移除，單位在顯示設定切換；介面 / 儀表卡片也只在顯示設定切換）
+    // comma 回報不能開（available == false）時變灰，按下只顯示原因
     _RailItem(
       _expShown ? Icons.science : Icons.science_outlined,
-      _expBusy ? '切換中…' : _expShown ? '實驗 開' : '實驗 關',
+      _expBusy ? '切換中…' : _expGrayed ? '實驗 不可用' : _expShown ? '實驗 開' : '實驗 關',
       _toggleExperimental,
-      color: _expShown ? Colors.amberAccent : null),
+      color: _expShown ? Colors.amberAccent : _expGrayed ? Colors.grey : null),
     // TDX 路況顯示開關已移到「顯示設定」
     if (widget.settings != null && widget.uiState.alertSize == 0)
       _RailItem(Icons.settings_outlined, '顯示設定', _openSettings),
@@ -679,7 +751,10 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
         //   直向：道路畫面左側中上（圖示中心在畫面高度 35%），左緣 12
         //   橫向：右上角（同 openpilot）。全螢幕時右上角是叫回按鈕 → 排在按鈕下方；
         //   起步提醒圈、車輛資訊框再往下排（_rightStackTop），互不重疊
-        final expShown = !widget.pip && !_stale && widget.uiState.experimentalMode;
+        // 專業除錯模式（直向）：sunnypilot 道路畫面元件（HUD、雷達點、前車目標、方向燈 / 盲點、轉向角 / 橫向加速度），見 sp_onroad.dart
+        final spDebug = portrait && !widget.pip && !_stale && (widget.settings?.debugMode ?? false);
+        // 專業除錯模式改用 sunnypilot HUD 右上角的實驗模式鈕（SpHud），不顯示 opview 的實驗模式圖示
+        final expShown = !widget.pip && !_stale && widget.uiState.experimentalMode && !spDebug;
         final expSize = portrait ? 34.0 : (88 * scale).clamp(36.0, 56.0).toDouble();
         final hudH = screenH - 2 * borderSize;
         final expTop = portrait ? hudH * .35 - expSize / 2 : _rightTop;
@@ -706,7 +781,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // layer 0 + 1a: video + model overlay（「車型 3D 辨識」：改成三線道 3D 模型，不畫相機與路徑）
+              // layer 0 + 1a: video + model overlay（「3D 道路畫面」：改成三線道 3D 模型，不畫相機與路徑）
               if (_model3d && !widget.pip)
                 Positioned.fromRect(rect: contentRect, child: ClipRect(child: LaneModelView(
                   state: widget.uiState, stale: _stale, metric: widget.uiState.isMetric,
@@ -721,9 +796,21 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                     state: widget.uiState,
                     carSpaceTransform: transform,
                     contentRect: contentRect,
+                    spStyle: spDebug, // 專業除錯模式：原版前車三角與路徑顏色（同 sunnypilot）
                   ),
                 ),
               ),
+
+              // layer 1a': 專業除錯模式：雷達點 + 前車目標（投影到道路畫面）
+              if (spDebug && (widget.settings!.proRadar || widget.settings!.proLeads)) IgnorePointer(child: ClipRect(
+                clipper: _ContentClipper(contentRect),
+                child: CustomPaint(
+                  size: Size(screenW, screenH),
+                  painter: SpRadarLeadPainter(state: widget.uiState, link: DebugLink.instance,
+                      transform: transform, contentRect: contentRect,
+                      showRadar: widget.settings!.proRadar, showLeads: widget.settings!.proLeads),
+                ),
+              )),
 
               // layer 1b: HUD + alerts — always visible
               // RepaintBoundary isolates widget rebuilds from the video/model layer
@@ -752,7 +839,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                               // 直向（方案 B）：儀表卡片與兩側方向燈都在影像下方的 PortraitPanel
                               if (widget.uiState.modernOverlay) ...[
                                 if (!portrait) DashboardHud(state: widget.uiState, stale: _stale),
-                              ] else if (!_stale) HudRenderer(uiState: widget.uiState, scale: scale),
+                              ] else if (!_stale && !spDebug) HudRenderer(uiState: widget.uiState, scale: scale),
                               if (widget.settings?.layout == ViewerLayout.detailed)
                                 VehicleDetails(state: widget.uiState, stale: _stale, top: detailsTop),
                             ]),
@@ -782,12 +869,27 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                 ),
               ),
 
+              // 專業除錯模式：方向燈 / 盲點圖示（中央兩側）、轉向角 / 橫向加速度（右上）、onroadEvents（中央，comma 警示框樣式）
+              if (spDebug)
+                Positioned.fromRect(rect: contentRect, child: Stack(fit: StackFit.expand, children: [
+                  // sunnypilot HUD：上方漸層、MAX 框、目前車速、實驗模式鈕（最底層，其他元件畫在上面，同 HudRendererSP._render 順序）
+                  SpHud(state: widget.uiState, width: contentRect.width),
+                  if (widget.settings!.proSignals) SpTurnSignals(state: widget.uiState, width: contentRect.width),
+                  // 轉向角 / 橫向加速度：sunnypilot 右側開發者欄位的位置（實驗模式鈕下方），自己換算位置
+                  if (widget.settings!.proLateral)
+                    Positioned.fill(child: SpLateralPanel(link: DebugLink.instance, width: contentRect.width)),
+                  // comma onroadEvents：comma 警示框樣式，道路畫面垂直置中（下緣是 comma 本身的警示）
+                  if (widget.settings!.proEvents)
+                    Positioned.fill(child: Center(child: SpOnroadEvents(link: DebugLink.instance, width: contentRect.width))),
+                ])),
+
               // layer 1c: 盲點邊緣光暈（從螢幕邊緣向內淡化）；盲點 + 同側方向燈 → 快閃
-              if (!widget.pip && !_stale && widget.uiState.leftBlindspot)
+              // 專業除錯模式改用 sunnypilot 的盲點圖示（SpTurnSignals），不重複顯示光暈
+              if (!(spDebug && widget.settings!.proSignals) && !widget.pip && !_stale && widget.uiState.leftBlindspot)
                 Positioned(left: borderSize, top: borderSize, bottom: borderSize,
                   child: IgnorePointer(child: BlindspotGlow(left: true,
                     fastBlink: widget.uiState.leftBlinker, width: screenW * .09))),
-              if (!widget.pip && !_stale && widget.uiState.rightBlindspot)
+              if (!(spDebug && widget.settings!.proSignals) && !widget.pip && !_stale && widget.uiState.rightBlindspot)
                 Positioned(right: borderSize, top: borderSize, bottom: borderSize,
                   child: IgnorePointer(child: BlindspotGlow(left: false,
                     fastBlink: widget.uiState.rightBlinker, width: screenW * .09))),
@@ -829,10 +931,17 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     }
     // 直向（方案 B）：影像依相機比例完整顯示在上方 → 儀表 / TDX / 警示區 → 操作列
     final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final debugMode = !widget.pip && (widget.settings?.debugMode ?? false);
     return Scaffold(
       backgroundColor: Colors.black,
       body: SafeArea(bottom: false, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         AspectRatio(aspectRatio: _videoAspect(), child: videoStack),
+        // 專業除錯模式：加速度趨勢圖在道路畫面正下方（Candy0707 sunnypilot trend_ui 的三條線，20 Hz 自己重畫）
+        if (debugMode && widget.settings!.proAccel)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
+            child: SizedBox(height: 104, child: AccelTrendChart(link: DebugLink.instance)),
+          ),
         Expanded(child: Padding(
           padding: EdgeInsets.only(bottom: showBar ? 0 : bottomInset),
           child: MediaQuery(
@@ -847,7 +956,8 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                 widget.uiState.tdxEventText, widget.uiState.collisionText, widget.uiState.gearShifter,
                 widget.uiState.tdxDropText, freewayInfoKey(widget.uiState),
                 widget.uiState.leftBlinker, widget.uiState.rightBlinker,
-                widget.settings?.lineNotify ?? false, ParkingConfig.instance.enabled,
+                widget.settings?.lineNotify ?? false, ParkingConfig.instance.enabled, debugMode,
+                widget.settings?.proDevice, widget.settings?.proDebugBlock,
                 widget.uiState.hideHudCard,
                 // Auto Hold 按鈕：出現 / 消失、顏色、保持中、送出中都要立即重畫（不等儀表節流）
                 (PortraitPanel.showAutoHold(widget.uiState,
@@ -856,7 +966,11 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                 // 語音助理按鈕出現 / 消失（按鈕內的狀態動畫自己更新）
                 GeminiConfig.instance.enabled),
               builder: () => PortraitPanel(state: widget.uiState, stale: _stale,
-                  lineEnabled: widget.settings?.lineNotify ?? false,
+                  // 專業除錯模式：LINE、停車查詢、儀表卡片不顯示，下方給除錯區塊
+                  lineEnabled: !debugMode && (widget.settings?.lineNotify ?? false),
+                  debugMode: debugMode,
+                  showDevice: widget.settings?.proDevice ?? true,
+                  showDebugBlock: widget.settings?.proDebugBlock ?? true,
                   autoHoldEnabled: widget.settings?.autoHoldButton ?? false,
                   autoHoldBusy: _autoHoldBusy,
                   onAutoHold: _toggleAutoHold,

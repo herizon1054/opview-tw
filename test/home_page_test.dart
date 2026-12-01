@@ -8,7 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  testWidgets('home page shows model section and four buttons on a landscape phone', (tester) async {
+  testWidgets('home page shows model section and five buttons on a landscape phone', (tester) async {
     tester.view.physicalSize = const Size(844, 390);
     tester.view.devicePixelRatio = 1;
     addTearDown(() { tester.view.resetPhysicalSize(); tester.view.resetDevicePixelRatio(); });
@@ -21,11 +21,26 @@ void main() {
     expect(find.text('確認變更'), findsOneWidget); // 尚未讀到車型：按鈕停用
     expect(find.text('未連線'), findsOneWidget);  // 標題旁狀態
     expect(find.textContaining('目前車型'), findsOneWidget);
-    for (final t in ['進入 opview', '顯示設定', '裝置設定', '離開程式']) {
+    for (final t in ['尋找愛車', '進入 opview', '顯示設定', '裝置設定', '離開程式']) {
       expect(find.text(t), findsOneWidget, reason: t);
     }
     expect(find.textContaining('尋找 comma'), findsOneWidget);
+    expect(find.text('尚未記錄（P 檔自動記錄）'), findsOneWidget);
     expect(tester.takeException(), isNull);
+    // 尋找愛車沒有記錄：連點只留一則提示，不排隊
+    // 點圖示（比文字高，不會被底部提示列蓋住，確保 5 次都點到按鈕本身）
+    for (var i = 0; i < 5; i++) {
+      await tester.tap(find.byIcon(Icons.where_to_vote_outlined));
+      await tester.pump();
+    }
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.textContaining('尚未記錄停車位置'), findsOneWidget);
+    ScaffoldMessenger.of(tester.element(find.text('尋找愛車'))).clearSnackBars();
+    // 收起動畫跑完後要再一幀才會從畫面移除（主畫面有 3 秒輪詢，不用 pumpAndSettle）
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.textContaining('尚未記錄停車位置'), findsNothing);
     await tester.tap(find.text('進入 opview'));
     expect(entered, 1);
     await tester.pumpWidget(const SizedBox.shrink());

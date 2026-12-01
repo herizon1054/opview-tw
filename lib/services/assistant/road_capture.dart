@@ -1,7 +1,7 @@
 // 道路畫面截圖 / 錄影（2026-11-24，Gemini 語音助理用；GEMINI_ASSISTANT_zh-TW.md 第 11 節）
 // 來源：comma 傳來的 WebRTC 影像軌（目前顯示的道路相機，road 或 wideRoad），不含 opview 介面與聲音。
 //   截圖：flutter_webrtc 原生 captureFrame（取下一張畫面存 JPEG）→ 相簿 Pictures/opview
-//         （自己指定暫存檔名：flutter_webrtc 的 captureFrame() 固定寫 captureFrame.png，會和車型 3D 辨識搶同一個檔）
+//         （自己指定暫存檔名：flutter_webrtc 的 captureFrame() 固定寫 captureFrame.png，會和 3D 道路畫面搶同一個檔）
 //   錄影：flutter_webrtc MediaRecorder（原生 VideoFileRenderer：H.264 MP4，原始解析度、最高 6 Mbps）
 //         → 錄完從 App 快取搬到相簿 Movies/opview
 // 自動停止：到錄影上限、連線中斷 / 換了影像軌（重新連線、回主畫面、App 進背景暫停串流）。
@@ -59,6 +59,10 @@ class RoadCapture {
   Timer? _tick;
   bool _starting = false, _stopping = false, _shooting = false;
   bool _cleaned = false;
+  /// 開始錄影後 [emptyCheckSec] 秒檢查暫存檔：仍是 0 位元組 = 編碼器沒有啟動（MP4 muxer 一啟動就會寫檔頭），提早停止
+  bool _emptyChecked = false;
+  static const emptyCheckSec = 8;
+  static const _reasonNotStarted = '沒有啟動成功';
 
   bool get isRecording => recording.value != null;
 
@@ -150,6 +154,7 @@ class RoadCapture {
       _tmpPath = path;
       _trackId = track.id;
       elapsed.value = 0;
+      _emptyChecked = false;
       recording.value = RecordingInfo(t0, limit, note, 'opview_${captureFileStamp(t0)}.mp4');
       _tick?.cancel();
       _tick = Timer.periodic(const Duration(seconds: 1), (_) => _onTick());
@@ -175,6 +180,20 @@ class RoadCapture {
       unawaited(_autoStop('畫面中斷'));
     } else if (sec >= info.limitSec) {
       unawaited(_autoStop('到時間'));
+    } else if (!_emptyChecked && sec >= emptyCheckSec) {
+      _emptyChecked = true;
+      final path = _tmpPath;
+      var size = -1;
+      try {
+        if (path != null) size = File(path).lengthSync();
+      } catch (_) {}
+      if (size == 0) {
+        // 不要錄滿上限才說失敗：編碼器沒有輸出（log 的 [webrtc] recording … 會寫原因）
+        debugPrint('[opview] 語音助理：錄影 $emptyCheckSec 秒後暫存檔仍是 0 位元組，編碼器沒有啟動，提早停止');
+        unawaited(_autoStop(_reasonNotStarted));
+      } else {
+        debugPrint('[opview] 語音助理：錄影 $emptyCheckSec 秒檢查：暫存檔 ${size < 0 ? '讀不到' : '${(size / 1024).round()} KB'}');
+      }
     }
   }
 
@@ -182,7 +201,7 @@ class RoadCapture {
     if (_stopping) return;
     final r = await stopRecording(reason: why);
     _autoStopped.add(why == '畫面中斷' && r.ok
-        ? CaptureResult(true, '畫面中斷，錄影已存到相簿', r.location)
+        ? CaptureResult(true, '畫面中斷，錄影已存到相簿的 opview 資料夾', r.location)
         : r);
   }
 
@@ -202,16 +221,30 @@ class RoadCapture {
       } catch (e) {
         debugPrint('[opview] 語音助理：停止錄影時錯誤 ${e.runtimeType} $e（照樣嘗試存檔）');
       }
+      // 空檔：講清楚「沒有存檔」，避免使用者到相簿找資料夾
+      var size = -1;
+      try {
+        size = File(path).lengthSync();
+      } catch (_) {}
+      if (size == 0) {
+        debugPrint('[opview] 語音助理：錄影沒有錄到畫面（暫存檔 0 位元組，$reason），沒有存檔');
+        try {
+          File(path).deleteSync();
+        } catch (_) {}
+        return CaptureResult(false, reason == _reasonNotStarted
+            ? '錄影沒有啟動成功，已經停止，沒有存檔'
+            : '沒有錄到畫面，所以沒有存檔');
+      }
       final r = await _assistantChannel
-          .invokeMapMethod<String, dynamic>('saveVideo', {'path': path, 'name': info.name});
+          .invokeMapMethod<String, dynamic>('saveVideo', {'path': path, 'name': info.name, 'seconds': sec});
       final ok = r?['ok'] as String?;
       if (ok == null) {
         debugPrint('[opview] 語音助理：錄影存檔失敗（${r?['error'] ?? '無回應'}）');
-        return const CaptureResult(false, '錄影存檔失敗');
+        return const CaptureResult(false, '錄影存檔失敗，沒有存到相簿');
       }
       final mb = ((r?['bytes'] as num?)?.toDouble() ?? 0) / 1024 / 1024;
       debugPrint('[opview] 語音助理：錄影停止（$reason），$sec 秒，${mb.toStringAsFixed(1)} MB → $ok');
-      return CaptureResult(true, '錄影已停止，存到相簿', ok);
+      return CaptureResult(true, '錄影已停止，存到相簿的 opview 資料夾', ok);
     } catch (e) {
       debugPrint('[opview] 語音助理：錄影存檔失敗 ${e.runtimeType} $e');
       return const CaptureResult(false, '錄影存檔失敗');

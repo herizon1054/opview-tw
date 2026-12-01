@@ -93,13 +93,19 @@ class ModelRendererPainter extends CustomPainter {
   final UIState state;
   final List<List<double>> carSpaceTransform;
   final Rect contentRect;
+  /// 專業除錯模式：照 sunnypilot / openpilot 原版畫法（前車用原版紅色三角 chevron、原版路徑顏色），
+  /// 不用 opview 新介面的鎖定框與彩虹路徑
+  final bool spStyle;
   final int _version;
 
   ModelRendererPainter({
     required this.state,
     required this.carSpaceTransform,
     required this.contentRect,
+    this.spStyle = false,
   }) : _version = state.version;
+
+  bool get _modern => state.modernOverlay && !spStyle;
 
   // working data — rebuilt each paint
   late Rect _clipRegion;
@@ -225,7 +231,7 @@ class ModelRendererPainter extends CustomPainter {
 
     // 2026-11-17：預測線顏色與 openpilot 原版 UI 相同（selfdrive/ui/onroad/model_renderer.py _draw_path），不跟介面配色。
     // 彩虹模式只在 openpilot 啟用（UIStatus.engaged）時畫；駕駛介入（override_）或未啟用時回到原版畫法。
-    if (state.modernOverlay && state.rainbowPath && state.status == UIStatus.engaged) {
+    if (_modern && state.rainbowPath && state.status == UIStatus.engaged) {
       _drawRainbowPath(canvas, pathPoly, maxDist);
       _drawPathEdges(canvas, pathPoly);
       return;
@@ -417,7 +423,7 @@ class ModelRendererPainter extends CustomPainter {
       final point = _mapToScreen(dRel, -yRel, z + _pathOffsetZ);
       if (point == null) continue;
 
-      if (state.modernOverlay) {
+      if (_modern) {
         if (li == 0) {
           // leadOne：鎖定框（含十字線）+ 下方距離 / 速度標籤
           // 前車速度：radarState LeadData.vLead（m/s，絕對速度）；沒有時以 vEgo + vRel 推算
@@ -789,5 +795,6 @@ class ModelRendererPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(ModelRendererPainter oldDelegate) =>
-    oldDelegate._version != _version || !identical(oldDelegate.carSpaceTransform, carSpaceTransform);
+    oldDelegate._version != _version || oldDelegate.spStyle != spStyle ||
+    !identical(oldDelegate.carSpaceTransform, carSpaceTransform);
 }

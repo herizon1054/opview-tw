@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:http/http.dart' as http;
 
 import 'parking_catalog.dart';
 import 'parking_model.dart';
 import 'parking_local.dart';
 import 'parking_quota.dart';
+import '../tdx/tdx_auth.dart';
 
 class ParkingApiError implements Exception {
   final String message;
@@ -110,6 +112,9 @@ class ParkingApi {
   }
 
   Future<String> _authorization(String id, String secret, int gen) async {
+    // 金鑰去掉所有空白 / 換行 / 全形空白 / 零寬字元（v2.0.16，tdx_auth.dart）
+    id = cleanTdxCredential(id);
+    secret = cleanTdxCredential(secret);
     _credentials(id, secret);
     final fingerprint = sha256
         .convert(utf8.encode('$id\u0000$secret'))
@@ -135,10 +140,7 @@ class ParkingApi {
       }
       final request = http.Request(
         'POST',
-        Uri.https(
-          'tdx.transportdata.tw',
-          '/auth/realms/TDXConnect/protocol/openid-connect/token',
-        ),
+        Uri.https('tdx.transportdata.tw', tdxTokenPath),
       );
       request.bodyFields = {
         'grant_type': 'client_credentials',
@@ -206,6 +208,19 @@ class ParkingApi {
       );
       throw ParkingApiError('$source 頻率或額度受限，請稍後手動查詢；未自動重試', 429);
     }
+    // Token 請求失敗：解讀 Keycloak 錯誤代碼，訊息與路況相同；不要套用資料 API 的「400 = 查詢條件錯誤」
+    if (response.statusCode != 200 && tdx && isTdxTokenRequest(request.url)) {
+      var body = '';
+      try {
+        body = (await http.Response.fromStream(response)).body;
+      } catch (_) {}
+      final (code, desc) = parseTdxTokenError(body);
+      _token = null;
+      await writeSecret('parking_token_v3', '{}');
+      // 只記代碼與英文說明，不記金鑰
+      debugPrint('[parking] TDX Token HTTP ${response.statusCode}${code.isEmpty ? '' : ' $code'}${desc.isEmpty ? '' : '（$desc）'}');
+      throw ParkingApiError(tdxTokenErrorMessage(response.statusCode, code), response.statusCode);
+    }
     if (response.statusCode != 200) {
       await response.stream.listen((_) {}).cancel();
       if (tdx && response.statusCode == 401) {
@@ -213,9 +228,8 @@ class ParkingApi {
         await writeSecret('parking_token_v3', '{}');
       }
       throw ParkingApiError(switch (response.statusCode) {
-        401 =>
-          tdx ? 'TDX 認證失敗，請檢查 Client ID 與 Client Secret' : '地方政府資料來源拒絕存取（401）',
-        403 => '查詢失敗／IP鎖定：請確認 IP 或帳戶權限（403 不一定代表 IP 已鎖定）',
+        401 => tdx ? tdxAuthFailedMessage : '地方政府資料來源拒絕存取（401）',
+        403 => tdxForbiddenMessage,
         400 => '$source 不接受此查詢條件',
         _ => '$source 暫時無法使用（${response.statusCode}）',
       }, response.statusCode);

@@ -42,7 +42,9 @@ bool leadTwoSeparate(Map<String, dynamic>? one, Map<String, dynamic>? two) {
 /// leadsV3 有三筆（0 / 2 / 4 秒後會成為前車的目標），多數時間是同一台車，切入時才會不同。
 class VisionLead {
   final double x, y, prob;
-  const VisionLead(this.x, this.y, this.prob);
+  /// 在 modelV2.leadsV3 裡的索引（專業除錯模式的前車目標標示「lead[i]」用）
+  final int index;
+  const VisionLead(this.x, this.y, this.prob, {this.index = 0});
 }
 
 /// 雷達點（comma 端 webrtcd 附在 radarState 的 opviewTracks，v2.0.9）：
@@ -92,7 +94,7 @@ class UIState extends ChangeNotifier {
   double? steeringAngleDeg;
   double? aEgo;
 
-  // ── 本車轉向角速度（v2.0.13，車型 3D 辨識：追蹤目標的速度扣掉本車轉向、連續車頭角度）──
+  // ── 本車轉向角速度（v2.0.13，3D 道路畫面：追蹤目標的速度扣掉本車轉向、連續車頭角度）──
   /// modelV2.orientationRate.z[0]（rad/s，右轉為正；openpilot 模型座標 z 向下）。comma 端 webrtcd 精簡 modelV2
   /// 有帶 orientationRate 才有（2026-11-23 起），舊版為 null
   double? modelYawRate;
@@ -149,6 +151,8 @@ class UIState extends ChangeNotifier {
   /// Auto Hold 按鈕顯示條件（不含顯示設定開關與連線狀態）：comma 端可用、車速 60 km/h 以下、openpilot / 巡航未啟用
   bool get autoHoldButtonEligible => autoHoldAvailable && vEgo * 3.6 < 60 && !enabled && !cruiseEnabled;
   bool experimentalMode = false;
+  /// selfdriveState.engageable（sp HUD 實驗模式鈕：不能啟用時圖示半透明）
+  bool engageable = false;
   String alertText1 = '';
   String alertText2 = '';
   int alertSize = 0;     // 0=none, 1=small, 2=mid, 3=full
@@ -300,6 +304,10 @@ class UIState extends ChangeNotifier {
   /// 測試用：替換目前時間
   @visibleForTesting
   DateTime Function() clock = DateTime.now;
+  final _parkEvents = StreamController<void>.broadcast();
+  /// 打 P 檔時發出一次（P 以外的已知檔位 → park；app.dart 記錄停車位置，見 services/parked_car.dart）。
+  /// 一開始就在 P（剛連上、檔位還是 unknown）不算。
+  Stream<void> get parkEvents => _parkEvents.stream;
   final _disengageEvents = StreamController<void>.broadcast();
   /// 巡航解除時發出一次（app.dart 播滴滴兩聲）
   Stream<void> get disengageEvents => _disengageEvents.stream;
@@ -564,9 +572,11 @@ class UIState extends ChangeNotifier {
     rightBlinker = data['rightBlinker'] == true;
     leftBlindspot = data['leftBlindspot'] == true;
     rightBlindspot = data['rightBlindspot'] == true;
+    final prevGear = gearShifter;
     final gear = data['gearShifter'];
     gearShifter = gear is String ? gear
         : gear is int && gear >= 0 && gear < _gearNames.length ? _gearNames[gear] : 'unknown';
+    if (gearShifter == 'park' && prevGear != 'park' && prevGear != 'unknown') _parkEvents.add(null);
     vEgo = (data['vEgo'] as num?)?.toDouble() ?? 0.0;
     standstill = data['standstill'] == true;
     gasPressed = data['gasPressed'] == true;
@@ -590,6 +600,7 @@ class UIState extends ChangeNotifier {
     enabled = data['enabled'] as bool? ?? false;
     _checkDisengage(wasEnabled, enabled);
     experimentalMode = data['experimentalMode'] as bool? ?? false;
+    engageable = data['engageable'] as bool? ?? false;
     alertText1 = data['alertText1'] as String? ?? '';
     alertText2 = data['alertText2'] as String? ?? '';
     alertSize = _alertSizeFromString(data['alertSize']);
@@ -658,12 +669,13 @@ class UIState extends ChangeNotifier {
     visionLeadProb = l0 == null ? null : (l0['prob'] as num?)?.toDouble();
     visionLeads.clear();
     if (leads is List) {
-      for (final l in leads) {
+      for (var i = 0; i < leads.length; i++) {
+        final l = leads[i];
         if (l is! Map) continue;
         final x = first(l['x']), y = first(l['y']);
         final prob = l['prob'];
         if (x == null || y == null || prob is! num || !x.isFinite || !y.isFinite) continue;
-        visionLeads.add(VisionLead(x, y, prob.toDouble()));
+        visionLeads.add(VisionLead(x, y, prob.toDouble(), index: i));
       }
     }
     if (l0 != null) visionLeadSeen = true;

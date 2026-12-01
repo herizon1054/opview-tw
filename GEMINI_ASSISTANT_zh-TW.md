@@ -61,7 +61,7 @@ Gemini Live API 的函式呼叫：App 先宣告有哪些函式（名稱、說明
 
 | 函式 | 說明 | 風險 / 備註 |
 |---|---|---|
-| `set_view` | 切換介面樣式、子母畫面、車型 3D 辨識開關 | 只改手機畫面，低風險 |
+| `set_view` | 切換介面樣式、子母畫面、3D 道路畫面開關 | 只改手機畫面，低風險 |
 | `share_log` | 分享 log | 會開系統分享畫面，開車時不適合，建議停車才允許 |
 | `look_ahead` | 擷取一張前鏡頭畫面送給 Gemini（「前面那個牌子寫什麼」） | 隱私：畫面會上傳 Google；預設關閉 |
 | `nearby_parking` | 附近停車場空位（opview 已有停車功能） | 讀現有資料 |
@@ -224,8 +224,8 @@ Gemini Live API 的函式呼叫：App 先宣告有哪些函式（名稱、說明
 
 ### 11.3 截圖 / 錄影的內容
 
-- 來源：comma 傳到手機的 WebRTC 影像軌（目前顯示的 road 或 wideRoad 相機），**不含 opview 介面、沒有聲音**，解析度同串流（comma 端 `max_frame_width = 1440`）。
-- 截圖：flutter_webrtc 原生 `captureFrame`（取下一張畫面存 JPEG）。**自己指定暫存檔名**：flutter_webrtc 的 `captureFrame()` 固定寫 `captureFrame.png`，車型 3D 辨識也在用，同時截會搶同一個檔。
+- 來源：comma 傳到手機的 WebRTC 影像軌（目前顯示的 road 或 wideRoad 相機），**不含 opview 介面、沒有聲音**，解析度同串流（comma 端一律最大 720p：comma 3 / 3X 1152×720、comma 4 1280×720）。
+- 截圖：flutter_webrtc 原生 `captureFrame`（取下一張畫面存 JPEG）。**自己指定暫存檔名**：flutter_webrtc 的 `captureFrame()` 固定寫 `captureFrame.png`，3D 道路畫面也在用，同時截會搶同一個檔。
 - 錄影：flutter_webrtc `MediaRecorder`（原生 `VideoFileRenderer`：H.264 MP4，依串流解析度、最高 6 Mbps，約每分鐘 45 MB）。錄在 App 快取，停止後搬到相簿再刪暫存檔。
 - 自動停止並存檔：到時間、影像軌消失或換了（斷線重連、回主畫面、App 進背景暫停串流），會念「錄影已停止，存到相簿」/「畫面中斷，錄影已存到相簿」。
 - App 被系統關掉時沒收尾的暫存檔（沒有 MP4 索引，播不了）在下次啟動刪除。
@@ -276,7 +276,7 @@ Gemini Live API 的函式呼叫：App 先宣告有哪些函式（名稱、說明
   1. 第一次按「語音」會跳麥克風權限；允許後說「截圖」→ 相簿 `Pictures/opview` 有圖。
   2. 「錄 10 秒」→ 10 秒後念「錄影已停止，存到相簿」，`Movies/opview` 的 MP4 能播放、解析度正確。
   3. 錄影中回主畫面 / 拔網路 → 自動存檔。
-  4. 錄影與車型 3D 辨識同時開，畫面是否掉格（SM6225 同時解碼 + 編碼）。
+  4. 錄影與 3D 道路畫面同時開，畫面是否掉格（SM6225 同時解碼 + 編碼）。
   5. 有金鑰時「現在車速多少」能正確回答；額度用完 / 金鑰錯 / 模型名錯各念對應的一句話。
   6. Google 語音辨識對台灣口音「截圖」「錄影」的辨識率（若常聽錯，可在 `local_commands.dart` 加同音詞）。
 
@@ -530,3 +530,52 @@ Gemini Live API 的函式呼叫：App 先宣告有哪些函式（名稱、說明
 - 背景使用（前景服務加 `microphone` 類型）。
 - 升級成 Live API 原生語音（做法 A）。
 
+
+### 11.22 錄影完成通知（v2.0.16）
+
+錄影存好（說「停止錄影」、時間到、或畫面中斷）後，系統通知欄出現一則通知：
+- 標題：「錄影已儲存（長度、大小）」。
+- 內容：存放位置，例如「內部儲存空間/Movies/opview/opview_20261126_085612.mp4」。
+- 點一下：用相簿或影片 App 直接播放。
+
+設計細節：
+- 通知管道「錄影完成」**不出聲、不震動**，因為語音助理已經念「錄影已停止，存到相簿的 opview 資料夾」。
+- Android 13 以上需要通知權限。詢問時機（各只問一次）：第一次要麥克風權限時一併詢問、在顯示設定開啟語音助理時、打開「錄影查詢」時（原生 `askNotifyPermission`）。刻意不在「開始錄影」時問，那時多半在開車。沒有允許就不顯示通知，存檔照常；錄影查詢頁首會提示。
+- Android 9 以下檔案存在 App 專屬目錄，其他 App 讀不到，所以點通知改成打開 opview。
+- 截圖不跳通知（次數多、不需要）。
+
+### 11.23 橫向 HUD 的麥克風位置（v2.0.16）
+
+原本麥克風鈕在畫面左側中間，橫向 HUD 時會擋到車速表。改成放在左上角，對應右上角的「退出全螢幕」鈕：
+- 尺寸維持原本的 62 dp。
+- 依各 HUD 版面決定左邊距（頂端 4 dp），避開手機狀態列的時鐘：
+
+| HUD | 左邊距 | 避開的資訊 |
+|---|---|---|
+| 吉米 | 0.225 × u | 左上「SPEED」字、下方 MEM / CPU、上方中央圖示列 |
+| BMW | 0.13 × u | 錶框內的數字（只會碰到錶框外的裝飾斜線） |
+| 賓士 | 左錶圓心 + 0.17 × 錶半徑 | 左車速錶外圈與上方資訊框（圓鈕與錶圈不相交） |
+| 藍寶堅尼 | 8 dp | 左錶上方的溫度字 |
+
+（u = min(螢幕寬, 螢幕高 × 2)）
+
+- 錄影時，計時（紅點 + 分:秒）疊在麥克風鈕的下半部，不超出鈕的範圍，點一下停止錄影。
+- 處理狀態（聆聽中 / 回答文字）暫時顯示在鈕的下方，最寬為畫面寬的 30%、最多兩行。
+- 一般道路畫面（沒有 HUD）維持原本的左側中間。
+
+### 11.24 顯示設定「錄影查詢」（v2.0.16）
+- 起因：使用者回報小米手機錄影後找不到資料夾。存檔本身正常（MediaStore `Movies/opview`、`Pictures/opview`），但小米相簿把 App 建的資料夾收在「相簿」分頁最下面的「其他相簿」，不容易找。
+- 入口：顯示設定 →「Gemini 語音助理」→「錄影上限」下方的「錄影查詢」（語音助理開啟時才顯示），打開 `lib/selfdrive/ui/home/captures_page.dart`。
+  - 2026-11-27 依使用者：取消主畫面的「錄影查詢」「截圖查詢」兩顆按鈕（主畫面回到四顆），截圖查詢沒有入口。頁面與原生端仍支援截圖（`CaptureKind.image`），之後要加回入口只要呼叫 `CapturesPage.open(context, CaptureKind.image)`。
+  - 列表：縮圖、時間（今天 / 月日 / 年月日）、錄影長度、檔案大小；新的在前，最多 500 筆；下拉重新整理。
+  - 點一下：`ACTION_VIEW` 交給相簿 / 影片 App 開啟。長按：開啟 / 刪除（刪除前確認）。
+  - 頁首顯示存放位置與「小米等手機在其他相簿」提示；沒有通知權限時另外提示。
+- 原生端（`VoiceAssistant.kt`，同一個 `org.dragonpilot.opview/assistant` channel）：
+  - `listCaptures {kind}`：Android 10+ 查 MediaStore，條件 `RELATIVE_PATH IN ('Movies/opview/', 'Movies/opview')` 且 `IS_PENDING = 0`；Android 9 以下列 App 專屬目錄。`DURATION` 只在查影片時放進 projection（Android 10 的 Images 表不一定接受 duration 欄位）。
+  - `captureThumb {id, kind}`：Android 10+ `loadThumbnail(320×180)`；Android 9 以下 `ThumbnailUtils` / `BitmapFactory`。單一執行緒排隊，JPEG 80。
+  - `openCapture {id, kind}`：content URI 直接開；Android 9 以下的檔案經 FileProvider（沿用 `${applicationId}.updates`，`update_paths.xml` 新增 `Movies/opview/`、`Pictures/opview/`）。
+  - `deleteCapture {id}`：只刪 opview 自己存的檔案。
+- 權限：**不新增任何權限**。Android 10+ App 可以查詢、刪除自己建立的媒體檔，不需要儲存權限。
+  - 限制：App 解除安裝再重裝後，舊檔的擁有者不再是 opview，這頁列不出來（檔案還在，相簿 / 檔案管理看得到）。一般覆蓋更新不受影響。要列出重裝前的檔案就得要求「讀取相片和影片」權限，目前刻意不做。
+- 存檔時加寫 `DATE_TAKEN = 現在`（截圖、錄影都寫），避免部分相簿依拍攝時間排序時把檔案放到很後面。
+- 隱私：只在手機本機查詢與顯示；縮圖只快取在這頁的記憶體，不上傳、不寫 log（log 只記錯誤類型）。

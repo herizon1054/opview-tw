@@ -1,4 +1,4 @@
-// 車型 3D 辨識效能測試的報告對話框（v2.0.11；離線測試畫面用）
+// 3D 道路畫面效能測試的報告對話框（v2.0.11；離線測試畫面用）
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:opview/services/detector_perf.dart' show PerfReport;

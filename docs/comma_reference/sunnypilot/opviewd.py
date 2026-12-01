@@ -11,8 +11,9 @@ dragonpilot 系（dp0111pre）由 dashy serverd（:5088）提供車型讀寫；s
   GET  /api/models          → {"model_list": {品牌: [車型名稱, …]}, "selected_model": "<車型名稱>" | "",
                                "apply_hint": "<設定後何時生效>"}
   POST /api/models/select   body {"selected_model": "<車型名稱>" | "[AUTO]" | ""}
-  GET  /api/experimental_mode → {"experimental_mode": bool, "available": bool, "confirmed": bool}
-  POST /api/experimental_mode   body {"enabled": bool} → 200 {"experimental_mode": bool} | 400 / 409 {"error": "<原因>"}
+  GET  /api/experimental_mode → {"experimental_mode": bool, "available": bool, "confirmed": bool, "reason": "<不能開的原因>" | ""}
+  POST /api/experimental_mode   body {"enabled": bool} → 200 {"experimental_mode": bool}
+                              | 400 / 403（不能開）/ 409（尚未確認實驗模式說明）{"error": "<原因>"}
                               （opview 側欄第一顆按鈕；與 dp serverd 相同介面）
   GET  /api/auto_hold       → {"paused": bool, "available": bool, "holding": bool}
   POST /api/auto_hold         body {"paused": bool} → 200 {"paused", "available", "holding"} | 400 / 409 {"error": "<原因>"}
@@ -21,12 +22,13 @@ dragonpilot 系（dp0111pre）由 dashy serverd（:5088）提供車型讀寫；s
 車型寫入 sunnypilot 的 CarPlatformBundle（與 設定 → 車輛 → 車型選擇 相同：{**car_list[name], "name": name}），
 card.py 在每次 onroad 開始時讀取 → 不需重新開機，下次發動生效。
 
-只在 OpviewEnabled 開啟時由 manager 啟動（offroad 也執行）。
+只在 opview 開啟時（opview_enabled：OpviewEnabled）由 manager 啟動（offroad 也執行）。
 """
 import argparse
 import json
 import logging
 import os
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from collections.abc import Callable
@@ -35,6 +37,9 @@ from urllib.parse import urlparse
 
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
+from openpilot.system.opview.common import (
+  auto_hold_status, experimental_long_available, experimental_mode_status, handle_auto_hold, handle_experimental_mode,
+)
 
 OPVIEWD_PORT = 5088
 AUTO_MODEL = "[AUTO]"
@@ -121,73 +126,15 @@ def handle_select(params: Params, cars: CarList, payload: Any) -> tuple[int, dic
 #   - 需要 ExperimentalModeConfirmed（設定頁的實驗模式說明確認；這裡不代替使用者確認）
 #   - 關閉一律允許
 # selfdrived 的 params_thread 每 0.1 秒重讀 ExperimentalMode，寫入後即生效（與原廠設定頁 / onroad 按鈕相同）。
-def experimental_long_available(params: Params) -> bool | None:
-  """openpilot 縱向控制是否可用；還沒有 CarParamsPersistent（從未發動）時回傳 None。"""
-  cp_bytes = params.get("CarParamsPersistent")
-  if not cp_bytes:
-    return None
-  from openpilot.cereal import messaging
-  from opendbc.car.structs import car
-  cp = messaging.log_from_bytes(cp_bytes, car.CarParams)
-  if cp.alphaLongitudinalAvailable:
-    return params.get_bool("AlphaLongitudinalEnabled")
-  return bool(cp.openpilotLongitudinalControl)
-
-
+# --- opview：實驗模式、Auto Hold ---
+# 判斷與回應格式在共用模組 openpilot/system/opview/common.py（dplcc、dp0111pre、Candy0707 test 同一份），
+# 這裡只接 HTTP（ThreadingHTTPServer）。
 def handle_experimental_status(params: Params, long_available: bool | None) -> tuple[int, dict]:
-  return 200, {
-    "experimental_mode": params.get_bool("ExperimentalMode"),
-    "available": bool(long_available),
-    "confirmed": params.get_bool("ExperimentalModeConfirmed"),
-  }
+  return 200, experimental_mode_status(params, long_available)
 
 
-def handle_experimental_mode(params: Params, payload: Any, long_available: bool | None) -> tuple[int, dict]:
-  if not isinstance(payload, dict) or not isinstance(payload.get("enabled"), bool):
-    return 400, {"error": 'body 需為 {"enabled": true | false}'}
-  enabled = payload["enabled"]
-  if enabled:
-    if long_available is None:
-      return 409, {"error": "尚未取得車輛資訊，請先發動一次再開啟實驗模式"}
-    if not long_available:
-      return 409, {"error": "此車未使用 openpilot 縱向控制，無法開啟實驗模式"}
-    if not params.get_bool("ExperimentalModeConfirmed"):
-      return 409, {"error": "請先在 comma 設定頁開啟一次實驗模式並確認說明"}
-  params.put_bool("ExperimentalMode", enabled)
-  now = params.get_bool("ExperimentalMode")
-  logger.warning("opviewd: ExperimentalMode=%s", now)
-  return 200, {"experimental_mode": now}
-
-
-# --- opview: Auto Hold 按鈕（暫停 / 恢復豐田自動煞車維持 ToyotaEnableAutoHold） ---
-# 寫入 OpviewAutoHoldPaused（每次發動重置為「恢復」），card 的 params_thread 每 0.1 秒讀取並交給 Toyota carcontroller：
-#   暫停 → 不允許保持，狀態機回到 IDLE，保持中立即放開；恢復 → 重新計時 2 秒才保持。
-#   暫停中車速超過 30 km/h 時 card 會自動清除暫停旗標（自動恢復）。
-# 實際狀態由 card 寫入 OpviewAutoHoldState（bit0 可用、bit1 已暫停、bit2 保持中），webrtcd 附在 carState 送給 opview；
-# opview 的按鈕顏色以 webrtcd 回報為準，不以這裡的 HTTP 回應為準。
-# 恢復一律允許；暫停只在 comma 回報「可用」時允許（ToyotaEnableAutoHold 開啟、TSS2、已發動）。
 def handle_auto_hold_status(params: Params) -> tuple[int, dict]:
-  try:
-    state = int(params.get("OpviewAutoHoldState") or 0)
-  except (TypeError, ValueError):
-    state = 0
-  return 200, {
-    "paused": params.get_bool("OpviewAutoHoldPaused"),
-    "available": bool(state & 1),
-    "holding": bool(state & 4),
-  }
-
-
-def handle_auto_hold(params: Params, payload: Any) -> tuple[int, dict]:
-  if not isinstance(payload, dict) or not isinstance(payload.get("paused"), bool):
-    return 400, {"error": 'body 需為 {"paused": true | false}'}
-  paused = payload["paused"]
-  if paused and not handle_auto_hold_status(params)[1]["available"]:
-    return 409, {"error": "comma 端自動煞車維持未啟用（需開啟設定並發動車輛）"}
-  params.put_bool("OpviewAutoHoldPaused", paused)
-  status = handle_auto_hold_status(params)
-  logger.warning("opviewd: OpviewAutoHoldPaused=%s", status[1]["paused"])
-  return status
+  return 200, auto_hold_status(params)
 
 
 class OpviewdHandler(BaseHTTPRequestHandler):
@@ -231,6 +178,8 @@ class OpviewdHandler(BaseHTTPRequestHandler):
         except ValueError:
           payload = None
         result = handle_experimental_mode(params, payload, self.server.long_available(params))
+        if result[0] == 200:
+          logger.warning("opviewd: ExperimentalMode=%s", result[1]["experimental_mode"])
       elif self.command in ("GET", "HEAD") and path == "/api/auto_hold":
         result = handle_auto_hold_status(params)
       elif self.command == "POST" and path == "/api/auto_hold":
@@ -264,13 +213,26 @@ class OpviewdHandler(BaseHTTPRequestHandler):
 class OpviewdHTTPServer(ThreadingHTTPServer):
   daemon_threads = True
   allow_reuse_address = True
+
+  def server_bind(self) -> None:
+    # IPv6 socket 同時收 IPv4（::ffff:a.b.c.d）：手機熱點時 opview 可能用 comma 的 IPv6 位址連 :5088
+    if self.address_family == socket.AF_INET6 and hasattr(socket, "IPV6_V6ONLY"):
+      try:
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+      except OSError:
+        pass
+    super().server_bind()
   params: Params
   cars: CarList
   long_available: Callable[[Params], bool | None]
 
 
 def make_server(host: str, port: int, params: Params | None = None, cars: CarList | None = None) -> OpviewdHTTPServer:
-  server = OpviewdHTTPServer((host, port), OpviewdHandler)
+  if ":" in host:  # IPv6 位址（"::" = IPv4 + IPv6 雙協定）
+    server_cls = type("OpviewdHTTPServer6", (OpviewdHTTPServer,), {"address_family": socket.AF_INET6})
+    server = server_cls((host, port), OpviewdHandler)
+  else:
+    server = OpviewdHTTPServer((host, port), OpviewdHandler)
   server.params = params or Params()
   server.cars = cars or CarList(server.params)
   server.long_available = experimental_long_available
@@ -279,12 +241,19 @@ def make_server(host: str, port: int, params: Params | None = None, cars: CarLis
 
 def main():
   parser = argparse.ArgumentParser(description="opview helper daemon")
-  parser.add_argument("--host", type=str, default="0.0.0.0", help="Host to listen on")
+  parser.add_argument("--host", type=str, default="::", help="Host to listen on（預設 :: = IPv4 + IPv6）")
   parser.add_argument("--port", type=int, default=OPVIEWD_PORT, help="Port to listen on")
   args = parser.parse_args()
 
   logging.basicConfig(level=logging.INFO)
-  server = make_server(args.host, args.port)
+  try:
+    server = make_server(args.host, args.port)
+  except OSError as e:
+    if ":" not in args.host:
+      raise
+    logger.warning("opviewd: IPv6 不可用（%s），改只聽 IPv4", e)
+    args.host = "0.0.0.0"
+    server = make_server(args.host, args.port)
   logger.info("opviewd listening on %s:%d", args.host, args.port)
   server.serve_forever()
 

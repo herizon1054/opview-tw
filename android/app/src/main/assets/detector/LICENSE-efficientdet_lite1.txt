@@ -1,4 +1,4 @@
-EfficientDet-Lite1（opview 車型 3D 辨識，v2.0.13）
+EfficientDet-Lite1（opview 3D 道路畫面，v2.0.13）
 
 來源：https://github.com/google-coral/test_data
   efficientdet_lite1_384_ptq.tflite（Copyright Google LLC，Apache License 2.0）

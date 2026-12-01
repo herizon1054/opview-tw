@@ -11,6 +11,8 @@ import 'services/parking/parking_system_ui.dart';
 
 import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/selfdrive/ui/onroad/augmented_road_view.dart';
+import 'package:opview/services/parked_car.dart';
+import 'package:opview/services/debug_link.dart';
 import 'package:opview/selfdrive/ui/home/home_page.dart';
 import 'package:opview/services/connection_manager.dart';
 import 'package:opview/services/viewer_settings.dart';
@@ -48,6 +50,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   bool _streamPaused = false;
   bool? _pipOffered;
   StreamSubscription<StopGoKind>? _stopGoSub;
+  StreamSubscription<void>? _parkSub; // 尋找愛車：打 P 檔記錄停車位置
   StreamSubscription<ProximityTarget>? _proximitySub;
   StreamSubscription<String>? _tdxDropSub;
   StreamSubscription<void>? _tdxVoiceSub;
@@ -94,11 +97,14 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _uiState.isMetric = _settings.metric;
     _uiState.tdxEnabled = _settings.tdx;
     _syncTdx();
-    LineNotifications.instance.setEnabled(_settings.lineNotify);
+    // 專業除錯模式：LINE 通知關閉（不讀、不顯示）
+    LineNotifications.instance.setEnabled(_settings.lineNotify && !_settings.debugMode);
     _uiState.modernOverlay = _settings.layout != ViewerLayout.classic;
     _uiState.rainbowPath = _settings.rainbowPath;
     _uiState.hideHudCard = _settings.hideHudCard;
     _uiState.disengageAlert = _settings.disengageAlert;
+    _connectionManager.debugMode = _settings.debugMode; // 專業除錯模式：開 / 關除錯通道
+    DebugLink.instance.radarFilter = _settings.proRadarFilter; // 專業模式：雷達點只顯示動態 / 靜態 / 全部
     ProximityAlert.instance.configure(enabled: _settings.proximityAlert);
     StopGoAlerts.instance.configure(greenLight: _settings.greenLightAlert,
         leadDepart: _settings.leadDepartAlert, standstillTimer: _settings.standstillTimer);
@@ -231,10 +237,14 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
       if (_settings.alertSound != AlertSoundMode.mute) _markOtherSound();
       playStopGoSound(k, _settings.alertSound);
     });
-    // 近距離警示：一律嗶一聲（不受起步提醒的聲音設定影響）
-    _proximitySub = ProximityAlert.instance.events.listen((_) {
+    // 近距離警示：20–70 km/h 嗶一聲；低速（1–19 km/h）語音「注意碰撞」（語速同起步提醒）。都不看起步提醒的聲音開關
+    _proximitySub = ProximityAlert.instance.events.listen((t) {
       _markOtherSound();
-      playProximityBeep();
+      if (t.low) {
+        playCollisionVoice();
+      } else {
+        playProximityBeep();
+      }
     });
     // 國道車速驟降（TDX）：開關在顯示設定；TDX 語音播報開啟時改用語音
     _tdxDropSub = _uiState.tdxDropEvents.listen((_) {
@@ -268,6 +278,9 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
       return tracks == null || tracks.isEmpty ? null : tracks.first;
     });
     _assistantSpokeSub = VoiceAssistant.instance.spoke.listen((_) => _markOtherSound());
+    // 尋找愛車（2026-12-02）：打 P 檔時用手機 GPS 記錄停車位置；主畫面按鈕開 Google Maps 標點
+    unawaited(ParkedCar.instance.load());
+    _parkSub = _uiState.parkEvents.listen((_) => unawaited(ParkedCar.instance.record()));
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) ParkingStartup.instance.start();
     });
@@ -280,6 +293,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     _stopGoSub?.cancel();
+    _parkSub?.cancel();
     _proximitySub?.cancel();
     _tdxDropSub?.cancel();
     _tdxVoiceSub?.cancel();
@@ -378,7 +392,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
           : _onHome
           ? HomePage(
               settings: _settings,
-              hostGetter: () => _connectionManager.lastKnownHost,
+              hostGetter: () => _connectionManager.commaApiHost,
               onHostUnreachable: _connectionManager.refreshHost,
               onEnterOpview: _enterOpview,
             )
@@ -403,7 +417,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
                   pip: system.pipMode.value,
                   uiState: _uiState,
                   videoRenderer: _connectionManager.videoRenderer,
-                  opHost: () => _connectionManager.lastKnownHost,
+                  opHost: () => _connectionManager.commaApiHost,
                   onExit: _goHome,
                   onReconnect: () => _connectionManager.reconnect(),
                 ),

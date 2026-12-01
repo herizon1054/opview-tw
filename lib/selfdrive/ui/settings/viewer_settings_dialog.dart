@@ -31,6 +31,7 @@ import 'package:opview/services/tdx/tdx_traffic_service.dart';
 import 'package:opview/services/parking/parking_config.dart';
 import 'package:opview/services/line_notifications.dart';
 import 'package:opview/selfdrive/ui/settings/help_text.dart';
+import 'package:opview/selfdrive/ui/home/captures_page.dart' show CapturesPage, CaptureKind, askCaptureNotifyPermission;
 import 'about.dart';
 import 'offline_perf_test_page.dart';
 import 'replay_test_page.dart';
@@ -51,7 +52,7 @@ const _helpLayout = '選擇行車畫面的版面。\n\n'
     '【注意】\n'
     '・直向、橫向都套用\n'
     '・橫向另外選了「橫向 HUD」時，橫向改用 HUD 畫面';
-const _helpLandscapeHud = '橫向時改用車用儀表風格的畫面，中央為相機影像（「車型 3D 辨識」開啟時改為 3D 模型；藍寶堅尼裁成寶石形）。\n\n'
+const _helpLandscapeHud = '橫向時改用車用儀表風格的畫面，中央為相機影像（「3D 道路畫面」開啟時改為 3D 模型；藍寶堅尼裁成寶石形）。\n\n'
     '【樣式】\n'
     '・吉米：左 SPEED、右 GEAR 兩塊斜切面板；上方巡航、前車距離、方向盤角度、跟車個性、GPU\n'
     '・BMW 經典：六角錶框；左車速刻度與 G 力，右加速 / 回收力道與 OP 裝置狀態卡；下角溫度與 CPU 小錶\n'
@@ -71,17 +72,17 @@ const _helpLandscapeHud = '橫向時改用車用儀表風格的畫面，中央�
     '・本車在下方三角形，前方 80 公尺到頂；橫向放大 4 倍，虛線是車道\n'
     '・實心圓：雷達前車 L1（主色，20 公尺內紅）、L2（琥珀）\n'
     '・藍色空心圈：leadsV3 三個時間點，越淡信心度越低\n'
-    '・白點：雷達點雲（comma 端 webrtcd 更新後才有）；彩色小方塊：車型 3D 辨識的相機目標\n\n'
+    '・白點：雷達點雲（comma 端 webrtcd 更新後才有）；彩色小方塊：3D 道路畫面的相機目標\n\n'
     '【注意】\n'
     '・只在橫向套用，直向不受影響\n'
     '・橫向側欄「HUD」按鈕或雙擊 HUD 畫面可直接切換樣式\n'
-    '・中央改成 3D 模型：畫面 →「車型 3D 辨識」\n'
+    '・中央改成 3D 模型：畫面 →「3D 道路畫面」\n'
     '・長條螢幕會自動拉開，左右錶框維持比例\n'
     '・沒有引擎轉速，轉速錶位置改顯示加速 / 減速力道\n'
     '・橫向 G 由模型預測路徑推算，不是實測值\n'
     '・不顯示車輛資訊框與近距離警示箭頭\n'
     '・MEM / CPU / 溫度、跟車個性、eGPU 需要 comma 端 webrtcd 更新，舊版顯示「--」';
-const _helpDetectorMode = '選擇車型 3D 辨識的辨識範圍與更新速度。\n\n'
+const _helpDetectorMode = '選擇 3D 道路畫面的辨識範圍與更新速度。\n\n'
     '【選項】\n'
     '・最高：左右兩塊涵蓋整個畫面，每張推論 2 次，最快每 0.45 秒更新一次，適合高階手機\n'
     '・高：左右兩塊涵蓋整個畫面，每張推論 2 次，最慢每 0.9 秒更新一次\n'
@@ -95,25 +96,25 @@ const _helpDetectorMode = '選擇車型 3D 辨識的辨識範圍與更新速度�
     '・耗時：最高、高約為中、低的兩倍\n\n'
     '【注意】\n'
     '・每張辨識超過門檻（最近 5 張的中位數；最高 0.45 秒、高與中 0.9 秒、低 1.5 秒）時自動降一級並提示：最高 → 高 → 中 → 低\n'
-    '・低仍超過 1.5 秒才關閉車型 3D 辨識\n'
+    '・低仍超過 1.5 秒才關閉 3D 道路畫面\n'
     '・中、低：車子被方塊左右邊緣切到一半時不顯示，整台進到方塊內才出現\n'
     '・車輛漏抓一次不會馬上消失，保留時間約為更新間隔的 2.5 倍\n'
     '・車機較慢（例如 UIS7862、全志 A537）建議用中或低\n'
-    '・「車型 3D 辨識」狀態的每張毫秒數是這張影像全部推論的總和\n'
+    '・「3D 道路畫面」狀態的每張毫秒數是這張影像全部推論的總和\n'
     '・切換後下一張辨識生效';
 const _helpReplay = '把行車紀錄（rlog / qlog）和道路鏡頭影像轉成重播檔，在手機上照原本的時間重播：'
-    '車道、轉彎動畫、路口、前車、雷達點、車型辨識都和實車連線時走同一條路，不必每次開車出去測。\n\n'
+    '車道、轉彎動畫、路口、前車、雷達點、手機影像辨識都和實車連線時走同一條路，不必每次開車出去測。\n\n'
     '【產生重播檔】\n'
     '・在電腦（Windows，要裝 Python）或 comma 上執行 opview 原始碼的 scripts/export_opview_replay.py（說明在重播測試畫面）\n'
     '・給路線名稱就會把整條路線（一分鐘一段）接成一個檔\n'
     '・預設取 fcamera（1928×1208）縮成 1280×720，每秒 10 張；只有 qlog 時加 --camera q 用 qcamera\n\n'
     '【操作】\n'
     '・播放 / 暫停、前後 5 秒、拖曳時間軸；右上角小畫面是同一時間的鏡頭影像\n'
-    '・車型辨識用目前的辨識硬體與性能設定\n\n'
+    '・手機影像辨識用目前的辨識硬體與性能設定\n\n'
     '【注意】\n'
     '・轉彎動畫的本車位置用手機的實際時間推算，請在播放中看（暫停時仍會依當下車速前進）\n'
     '・重播期間道路畫面的辨識暫停，離開重播畫面就恢復';
-const _helpDetectorModel = '選擇車型 3D 辨識用的模型：越大越準、看得越遠，但每張越慢。\n\n'
+const _helpDetectorModel = '選擇 3D 道路畫面用的辨識模型：越大越準、看得越遠，但每張越慢。\n\n'
     '【選項】\n'
     '・Lite0（預設）：輸入 320×320，最快；原本的模型\n'
     '・Lite1：輸入 384×384，約慢 2 倍；遠處小車比較認得出來\n\n'
@@ -129,14 +130,14 @@ const _helpDetectorModel = '選擇車型 3D 辨識用的模型：越大越準、
     '・換模型後第一張會重新載入模型並重新比較辨識硬體速度（幾秒）；比速結果依模型分開記住\n'
     '・三個模型都辨識同樣的車種，只差準確度與速度\n'
     '・Lite1 來自 Google Coral 公開的 EfficientDet-Lite 模型（Apache-2.0），已改成與 Lite0 相同的輸出格式';
-const _helpDetectorAccel = '選擇車型 3D 辨識的模型用手機的 NPU、GPU 還是 CPU 執行。\n\n'
+const _helpDetectorAccel = '選擇 3D 道路畫面的辨識模型用手機的 NPU、GPU 還是 CPU 執行。\n\n'
     '【選項】\n'
     '・自動（預設）：第一次辨識時用當下的畫面把可用的硬體都試跑一遍，選最佳配置並記住\n'
     '・NPU：一律用 NPU（經 Android NNAPI 交給晶片廠的 AI 加速器）；不支援或建立失敗時改用 CPU\n'
     '・GPU：一律用 GPU；裝置不支援或建立失敗時改用 CPU\n'
     '・CPU：一律用 CPU（2 個執行緒）\n\n'
     '【顯示位置】\n'
-    '・「車型 3D 辨識」狀態顯示目前使用的硬體與每張毫秒數\n'
+    '・「3D 道路畫面」狀態顯示目前使用的硬體與每張毫秒數\n'
     '・這裡顯示比速結果；NPU 或 GPU 沒用上時顯示原因\n\n'
     '【自動怎麼選】\n'
     '・試跑：CPU 2 執行緒、CPU 4 執行緒（6 核以上）、GPU、NPU，各暖機 2 次再跑 7 次，取中位數比速度\n'
@@ -187,7 +188,8 @@ String? _accelStatus() {
   return t.isEmpty ? null : t;
 }
 
-const _helpObjectDetection = '道路畫面改成三線道 3D 模型，並在手機上辨識車型，周圍車輛用對應的車型模型顯示。\n\n'
+const _helpObjectDetection = '道路畫面改成三線道 3D 模型。周圍車輛的種類（小車、貨車、機車…）由這支手機用相機影像自己判斷，'
+    'comma 端不會辨識車型；判斷結果用對應的車型模型顯示。\n\n'
     '【樣式】\n'
     '・追車視角：本車在下方中央，三條車道照模型偵測到的車道線位置畫，車道線依車速捲動\n'
     '・本車車頭隨方向盤角度轉向（方向盤 90° 約轉 6°）\n'
@@ -201,13 +203,13 @@ const _helpObjectDetection = '道路畫面改成三線道 3D 模型，並在手�
     '・打方向燈：目標車道出現黃色箭頭\n'
     '・盲點有車：相鄰車道本車旁染紅\n\n'
     '【出現條件】\n'
-    '・車型辨識分數：白天 30% 以上、晚上 20% 以上，清晨與黃昏依太陽高度漸變；連續看到 2 次、相機前方 1–75 公尺\n'
+    '・手機影像辨識分數：白天 30% 以上、晚上 20% 以上，清晨與黃昏依太陽高度漸變；連續看到 2 次、相機前方 1–75 公尺\n'
     '・行人的分數打五折再比（機車常被認成行人）：同一個框機車和行人分數接近時算機車，行人要更明確才顯示\n'
     '・前車 L1 / L2、模型目標：位置和辨識到的車型相符時，改用那個車型\n'
     '・車型沒認出來時：openpilot 視覺信心度 50% 以上畫成灰白色「未分類」小客車，未達 50% 不畫\n'
     '・未分類小客車和辨識性能無關：「中 / 低」只辨識正中央時，兩側的目標也照樣顯示\n\n'
     '【需要】\n'
-    '・車型辨識：Android 手機（模型 EfficientDet-Lite0 / Lite1，見「辨識模型」；在手機上執行，不上傳影像）\n'
+    '・手機影像辨識：Android 手機（模型 EfficientDet-Lite0 / Lite1，見「辨識模型」；在手機上執行，不上傳影像）\n'
     '・雷達點雲：comma 端 webrtcd 更新（openpilot-test、openpilot-dp0111pre），舊版只用前車資料\n\n'
     '【辨識方式】\n'
     '・影像保持比例辨識，車子不會被壓扁；範圍與耗時見「辨識性能」\n'
@@ -246,10 +248,6 @@ const _helpRainbow = 'openpilot 啟用時，行駛預測線改為流動彩虹色
     '【注意】\n'
     '・駕駛介入（踩油門、轉方向盤）或未啟用時，回到原版顏色\n'
     '・只在儀表介面有效，原版介面與橫向 HUD 看不到';
-const _helpMetric = '速度單位：開啟顯示 km/h，關閉顯示 mph。\n\n'
-    '【注意】\n'
-    '・側欄沒有單位按鈕，只在這裡切換\n'
-    '・儀表卡片、橫向 HUD、前車標籤一起切換';
 const _helpBrightness = 'opview 畫面的螢幕亮度。\n\n'
     '【選項】\n'
     '・開啟：跟隨系統亮度\n'
@@ -261,22 +259,28 @@ const _helpHudEvery = '儀表文字約每秒更新 5 次，省電、減少發熱
     '【注意】\n'
     '・行駛路徑、前車標記與警示不降頻\n'
     '・關閉後儀表跟著每筆資料更新（約每秒 20 次）';
-const _helpProximity = '前方目標太靠近時提醒（包含 openpilot 不會當成前車的低信心目標）。\n\n'
+const _helpProximity = '前方目標太靠近時提醒。\n'
+    '（含 openpilot 不會當前車的低信心度目標）\n\n'
+    // 觸發條件分「中高速」「低速」兩組，組名獨立一行、兩組之間空一行（v2.0.17）
     '【觸發條件】\n'
-    '・車速 20–70 km/h\n'
+    '中高速（20–70 km/h）\n'
     '・模型信心度 0.2 以上\n'
     '・在行駛路徑左右 0.9 公尺內\n'
-    '・距車頭 2 公尺（20 km/h）～3.25 公尺（70 km/h）內\n'
+    '・距車頭 2～3.25 公尺（20～70 km/h）內\n'
     '・連續 5 幀（約 0.25 秒）\n\n'
+    '低速（1–19 km/h）\n'
+    '・模型信心度 0.5 以上\n'
+    '・在行駛路徑左右 0.9 公尺內\n'
+    '・距車頭 1.5 公尺內\n'
+    '・持續 0.5 秒\n\n'
     '【提醒方式】\n'
     '・道路畫面顯示紅色箭頭\n'
     '・上方警示列顯示「碰撞注意」\n'
-    '・嗶一聲（1.6 kHz；30 秒內只嗶一次）\n\n'
-    '【需要】\n'
-    '・comma 端 webrtcd 已更新（送出 leadsV3）\n\n'
+    '・中高速：嗶一聲（30 秒內只嗶一次）\n'
+    '・低速：語音「注意碰撞」（30 秒一次）\n\n'
     '【注意】\n'
     '・直向、橫向都有；橫向 HUD 只顯示「碰撞注意」，不畫箭頭\n'
-    '・不受起步提醒聲音設定影響\n'
+    '・不受起步提醒聲音的開關影響\n'
     '・僅供參考，不會控制車輛';
 const _helpDisengage = '行駛中 openpilot 解除時提醒（踩煞車、按取消、系統解除）。\n\n'
     '【提醒方式】\n'
@@ -324,7 +328,7 @@ const _helpAlertSound = '前車起步、綠燈起步提醒要播的聲音，按�
     '・嗶嗶聲\n\n'
     '【注意】\n'
     '・男聲或女聲由系統決定，要換請到系統「文字轉語音」設定\n'
-    '・近距離警示、巡航解除、車速驟降的提示音不受這個設定影響';
+    '・近距離警示（含低速的「注意碰撞」語音）、巡航解除、車速驟降的提示音不受這個設定影響';
 const _helpBackground = '切到其他 App 或關閉螢幕時，繼續連線並播放所有語音與提示音。\n\n'
     '【包含】\n'
     '・前車起步、綠燈起步（起步提醒聲音不是靜音）\n'
@@ -427,12 +431,38 @@ const _helpUpdate = '從 GitHub 下載新版 opview 並安裝。\n\n'
     '・Android 不允許 App 自己靜默安裝，一定要手動按「安裝」\n'
     '・下載中可以切到其他 App，系統在背景繼續下載；網路中斷會等恢復後自動續傳，回到 opview 時接著顯示進度、下載完跳出安裝畫面\n'
     '・更新來源：github.com/$updateReleasesRepo（公開，只放安裝檔）';
+const _helpDebugMode = '另外開一條除錯通道，在道路畫面疊加連線與車輛資訊；下方各項可以分別開關，雷達點可選只顯示動態或靜態。\n\n'
+    '【畫面】\n'
+    '・直向：道路畫面下方是加速度趨勢圖（aEgo / 控制命令 / 實際送出，10 秒）；不顯示儀表卡片、LINE、停車查詢，'
+    '下方空間給除錯區塊（Auto Hold、語音按鈕、TDX 路況卡照舊）\n'
+    '・直向道路畫面：雷達點、前車目標（信心度）、方向燈 / 盲點、轉向角 / 橫向加速度（sunnypilot 樣式）；'
+    '畫面中央用 comma 警示框樣式顯示目前最嚴重的 onroadEvent\n'
+    '・直向下方：裝置狀態橫條圖（CPU 溫度 / 110°C、RAM、風扇、磁碟剩餘）在除錯區塊上方\n'
+    '・橫向：不顯示\n'
+    '・直向、橫向都不使用 3D 道路畫面（關掉專業模式後恢復原本設定）\n'
+    '・除錯區塊右上角「分享」：把完整報告（含錯誤 traceback）用系統分享送出\n\n'
+    '【錯誤】\n'
+    '・comma 端任何程序的錯誤（含程序崩潰的 traceback）、程序異常停止（例如 segfault），dp / sp 都收得到\n'
+    '・只收得到連線中發生的；App 關閉才清空，重新連線不清\n\n'
+    '【顯示】\n'
+    '・對時 RTT、各項資料的端到端延遲（comma 發出 → 手機收到，p50 / p95 / 最大）\n'
+    '・comma 端每項資料實際送出的頻寬、壅塞與略過次數\n'
+    '・手機端各通道、影像的接收頻寬與丟幀\n'
+    '・雷達點雲俯視圖 0–120 m（虛線 = 相機融合用的 45 m 範圍）\n\n'
+    '【說明】\n'
+    '・除錯通道不排序、不重傳，掉了就丟，不會拖慢原本的畫面；相機融合仍只用主通道的 45 m 點雲。\n'
+    '・需要 comma 端 webrtcd 支援（dplcc、dp0111pre、Candy test 已更新）；未更新時面板會顯示「comma 未回應」，其他功能不受影響。\n'
+    '・開關立即生效，不需重新連線。\n'
+    '・每 10 秒在 log 記一筆「debug 10s」摘要。';
+
 const _helpTestMode = '開發測試用：設定畫面顯示全部選項。\n\n'
     '【選項】\n'
     '・自動煞車維持按鈕／提示音（平常只有 comma 回報支援的車款才顯示）\n'
     '・亮度跟隨系統（平常只有支援的手機才顯示）\n'
     '・國道車速驟降提醒（平常要先開 TDX 路況）\n'
-    '・OP 設定網頁（平常要先找到 comma）\n\n'
+    '・OP 設定網頁（平常要先找到 comma）\n'
+    '・TDX 測試模式、重播測試（顯示在測試模式下方）\n'
+    '・3D 道路畫面的效能測試\n\n'
     '【注意】\n'
     '・只影響設定畫面的顯示，不會讓不支援的功能在車上生效\n'
     '・測試完請關閉';
@@ -444,7 +474,7 @@ const _helpAbout = 'opview 是 openpilot 的手機顯示 App，原始碼公開�
     '・opview：非商業用途授權；可使用、複製、修改、散布，但必須保留版權聲明與授權條款，未經書面同意不得商業使用\n'
     '・openpilot（設計參考）：MIT License，Copyright (c) 2018 comma.ai\n'
     '・flutter_webrtc 1.3.0：MIT License\n'
-    '・車型辨識模型 EfficientDet-Lite0（Google MediaPipe）、EfficientDet-Lite1（Google Coral test_data，移除後處理）、LiteRT（Google）：Apache License 2.0\n'
+    '・影像辨識模型 EfficientDet-Lite0（Google MediaPipe）、EfficientDet-Lite1（Google Coral test_data，移除後處理）、LiteRT（Google）：Apache License 2.0\n'
     '・紅綠燈燈色判讀、追蹤器參考 sunnypilot-carrot-cockpit-tw v0.6.5：MIT License\n'
     '・停車資料：交通部 TDX；新北市、新竹市政府開放資料（政府資料開放授權條款第 1 版）\n\n'
     '【注意】\n'
@@ -578,13 +608,19 @@ class _GeminiSectionState extends State<_GeminiSection> {
     if (mounted) setState(() { _editKey = false; _result = '金鑰已儲存'; });
   }
 
+  /// 開啟語音助理時順便要通知權限（Android 13+，錄影完成通知用；只問一次）
+  void _setAssistant(bool v) {
+    cfg.setEnabled(v);
+    if (v) askCaptureNotifyPermission();
+  }
+
   Future<void> _clearKey() async {
     await cfg.setApiKey('');
     if (mounted) setState(() { _editKey = false; _result = '金鑰已清除'; });
   }
 
   // 排版（2026-11-24 整理）：
-  //   Gemini 語音助理（開關，下一行「試說一句」）→ 說話速度 → 錄影上限 → Gemini 金鑰 → Gemini 模型 → 失敗時自動換模型
+  //   Gemini 語音助理（開關，下一行「試說一句」）→ 說話速度 → 錄影上限 → 錄影查詢（v2.0.16）→ Gemini 金鑰 → Gemini 模型 → 失敗時自動換模型
   //   狀態列只寫一句；金鑰已設定時只顯示「更換」，按了才出現輸入框；不顯示今天用量、測試連線
   @override
   Widget build(BuildContext context) => ListenableBuilder(listenable: cfg, builder: (context, _) {
@@ -594,7 +630,7 @@ class _GeminiSectionState extends State<_GeminiSection> {
       _Opt(icon: const Icon(Icons.mic_none, color: Color(0xFF4FC3F7)), title: 'Gemini 語音助理',
         help: helpGeminiAssistant,
         status: on ? '直向在 Auto Hold 下方，橫向全螢幕在左側' : '語音截圖、錄影，問路況、天氣、停車',
-        control: _compactSwitch(on, cfg.setEnabled), onTap: () => cfg.setEnabled(!on),
+        control: _compactSwitch(on, _setAssistant), onTap: () => _setAssistant(!on),
         below: !on ? null : TextButton.icon(icon: const Icon(Icons.mic_none, size: 18), label: const Text('試說一句'),
           onPressed: () { cfg.setModel(_modelCtl.text); VoiceAssistant.instance.trigger(); })),
       // 說話速度：語音助理、起步提醒、TDX 播報共用，助理關閉時也顯示
@@ -617,6 +653,11 @@ class _GeminiSectionState extends State<_GeminiSection> {
             items: [for (final s in recordLimitChoices)
               DropdownMenuItem(value: s, child: Text('${s ~/ 60} 分鐘'))],
             onChanged: (v) { if (v != null) cfg.setRecordLimit(v); })),
+        // 錄影查詢（v2.0.16，2026-11-27 依使用者從主畫面移到這裡）：語音錄影存的檔案，部分手機相簿不好找
+        _Opt(icon: const Icon(Icons.video_library_outlined), indent: true, title: '錄影查詢',
+          status: '語音錄影存的檔案：點一下播放、長按刪除',
+          control: const Icon(Icons.chevron_right),
+          onTap: () => CapturesPage.open(context, CaptureKind.video)),
         // 金鑰：已設定時只有「更換」；沒設定或按了更換才顯示輸入框
         _Opt(icon: Icon(Icons.vpn_key_outlined, color: cfg.hasKey ? null : _warnColor), indent: true,
           title: 'Gemini 金鑰', help: helpGeminiKey,
@@ -667,6 +708,11 @@ Widget _resultLine(String text, {bool indent = false}) => Padding(
   child: Text(text, style: _muted, maxLines: 2, overflow: TextOverflow.ellipsis));
 
 /// 開關選項（點整行也會切換）
+/// 專業模式子項目的開關（縮排）
+_Opt _proSwitch(ViewerSettings s, String key, IconData icon, String title, bool value, {String? status}) =>
+    _switch(icon: Icon(icon), indent: true, title: title, status: status, value: value,
+        onChanged: (v) => s.setPro(key, v));
+
 _Opt _switch({Widget? icon, required String title, String? status, Color? statusColor, String? help,
     required bool value, required ValueChanged<bool> onChanged, bool indent = false}) =>
   _Opt(icon: icon, title: title, status: status, statusColor: statusColor, help: help, indent: indent,
@@ -790,9 +836,7 @@ class ViewerSettingsDialog extends StatelessWidget {
             _switch(icon: const Icon(Icons.gradient), title: '彩虹模式', help: _helpRainbow,
               status: classic ? '原版介面不適用' : null,
               value: settings.rainbowPath, onChanged: settings.setRainbowPath),
-            // 側欄 / 操作列的 km/h 按鈕已移除，單位只在這裡切換
-            _switch(icon: const Icon(Icons.straighten), title: '公制 km/h', help: _helpMetric,
-              value: settings.metric, onChanged: settings.setMetric),
+            // 速度單位固定 km/h（2026-12-01 依使用者取消「公制 km/h」開關）
             if (system.brightnessSupported.value || test) ...[
               _switch(icon: const Icon(Icons.brightness_6_outlined), title: '亮度跟隨系統', help: _helpBrightness,
                 value: settings.brightness == null, onChanged: (v) => settings.setBrightness(v ? null : .6)),
@@ -806,9 +850,10 @@ class ViewerSettingsDialog extends StatelessWidget {
             _switch(icon: const Icon(Icons.battery_saver_outlined), title: '降低儀表板更新頻率', help: _helpHudEvery,
               status: settings.hudEvery == 4 ? '儀表文字約每秒 5 次' : '儀表文字約每秒 20 次',
               value: settings.hudEvery == 4, onChanged: (v) => settings.setHudEvery(v ? 4 : 1)),
-            // 車型 3D 辨識（v2.0.11 起從「性能模式」分組搬到「畫面」，預設關閉）
-            _switch(icon: const Icon(Icons.view_in_ar_outlined), title: '車型 3D 辨識', help: _helpObjectDetection,
-              status: !settings.objectDetection
+            // 3D 道路畫面（v2.0.11 起從「性能模式」分組搬到「畫面」，預設關閉）
+            _switch(icon: const Icon(Icons.view_in_ar_outlined), title: '3D 道路畫面', help: _helpObjectDetection,
+              status: settings.objectDetection && settings.debugMode ? '專業除錯模式中不使用'
+                  : !settings.objectDetection
                   ? (ObjectDetectionService.instance.fallbackReason != null
                       ? '已自動關閉：${ObjectDetectionService.instance.fallbackReason}' : null)
                   : !ObjectDetectionService.supported ? '只支援 Android'
@@ -844,7 +889,8 @@ class ViewerSettingsDialog extends StatelessWidget {
                     DropdownMenuItem(value: 'mid', child: Text('中（推論 1 次）')),
                     DropdownMenuItem(value: 'low', child: Text('低（推論 1 次）')),
                   ], onChanged: (v) { if (v != null) settings.setDetectorMode(v); })),
-            if (settings.objectDetection || test)
+            // 效能測試：只在測試模式顯示（2026-12-01 依使用者）
+            if (test)
               _Opt(icon: const Icon(Icons.timer_outlined), indent: true, title: '效能測試', help: _helpDetectorPerf,
                 status: ObjectDetectionService.instance.perfRunning ? '測試中'
                     : ObjectDetectionService.instance.lastPerfReport?.summary ?? '約 2 分鐘，不連 comma、不必開車',
@@ -1024,24 +1070,57 @@ class ViewerSettingsDialog extends StatelessWidget {
               below: OutlinedButton.icon(icon: const Icon(Icons.description_outlined, size: 18),
                 label: const Text('開源授權'),
                 onPressed: () => showOpviewLicenses(context, AppUpdater.instance.currentVersion))),
-            if (devOptionsUnlocked.value || test) ...[
+            // 開發者選項（2026-11-30 依使用者整理）：
+            //   測試模式（開啟後下面多出「TDX 測試模式」「重播測試」）→ 專業模式（開啟後下面多出各區塊開關）
+            //   專業模式開著時開發者選項一律顯示，方便關閉
+            if (devOptionsUnlocked.value || test || settings.debugMode) ...[
+              const _Section('開發者選項'),
               _switch(icon: Icon(Icons.science_outlined, color: test ? const Color(0xFFFF9500) : null), indent: true,
                 title: '測試模式', status: test ? '顯示全部選項' : null, help: _helpTestMode,
                 value: test, onChanged: settings.setTestMode),
-              _Opt(icon: const Icon(Icons.local_parking_outlined), indent: true, title: 'TDX 測試模式',
-                help: _helpTdxTestMode, control: const Icon(Icons.chevron_right),
-                onTap: () => showParkingSettings(context, testMode: true)),
-              // 重播測試（2026-11-24 依使用者：放在開發人員選項）
-              _Opt(icon: const Icon(Icons.movie_outlined), indent: true, title: '重播測試', help: _helpReplay,
-                status: '載入 openpilot 紀錄與影像重播，不必開車',
-                below: Align(alignment: Alignment.centerLeft, child: TextButton.icon(
-                  icon: const Icon(Icons.folder_open_rounded),
-                  label: const Text('選擇重播檔'),
-                  onPressed: ObjectDetectionService.instance.perfRunning ? null : () {
-                    final nav = Navigator.of(context);
-                    nav.pop();
-                    nav.push(MaterialPageRoute<void>(builder: (_) => ReplayTestPage(settings: settings)));
-                  }))),
+              if (test) ...[
+                _Opt(icon: const Icon(Icons.local_parking_outlined), indent: true, title: 'TDX 測試模式',
+                  help: _helpTdxTestMode, control: const Icon(Icons.chevron_right),
+                  onTap: () => showParkingSettings(context, testMode: true)),
+                // 重播測試：只在測試模式顯示（2026-12-01 依使用者）
+                _Opt(icon: const Icon(Icons.movie_outlined), indent: true, title: '重播測試', help: _helpReplay,
+                  status: '載入 openpilot 紀錄與影像重播，不必開車',
+                  below: Align(alignment: Alignment.centerLeft, child: TextButton.icon(
+                    icon: const Icon(Icons.folder_open_rounded),
+                    label: const Text('選擇重播檔'),
+                    onPressed: ObjectDetectionService.instance.perfRunning ? null : () {
+                      final nav = Navigator.of(context);
+                      nav.pop();
+                      nav.push(MaterialPageRoute<void>(builder: (_) => ReplayTestPage(settings: settings)));
+                    }))),
+              ],
+              _switch(icon: Icon(Icons.bug_report_outlined, color: settings.debugMode ? const Color(0xFFFF9500) : null), indent: true,
+                title: '專業模式', status: settings.debugMode ? '只在直向顯示' : '頻寬、延遲、雷達點雲、錯誤、裝置狀態（直向）',
+                help: _helpDebugMode, value: settings.debugMode, onChanged: settings.setDebugMode),
+              if (settings.debugMode) ...[
+                _proSwitch(settings, 'radar', Icons.radar, '雷達點', settings.proRadar, status: '道路畫面上的雷達點雲（0–120 m）'),
+                if (settings.proRadar)
+                  _Opt(icon: const Icon(Icons.filter_alt_outlined), indent: true, title: '雷達點顯示',
+                    status: '動態：絕對速度 ≥ 3.6 km/h；靜態：其餘（含停住的車）',
+                    below: DropdownButton<String>(value: settings.proRadarFilter, underline: const SizedBox.shrink(),
+                      items: const [
+                        DropdownMenuItem(value: 'all', child: Text('全部')),
+                        DropdownMenuItem(value: 'moving', child: Text('只顯示動態')),
+                        DropdownMenuItem(value: 'static', child: Text('只顯示靜態')),
+                      ],
+                      onChanged: (v) { if (v != null) settings.setProRadarFilter(v); })),
+                _proSwitch(settings, 'leads', Icons.directions_car_outlined, '前車目標', settings.proLeads,
+                    status: 'leadsV3 信心度（lead[i]NN%）'),
+                _proSwitch(settings, 'signals', Icons.turn_left, '方向燈 / 盲點', settings.proSignals),
+                _proSwitch(settings, 'lateral', Icons.rotate_right, '轉向角 / 橫向加速度', settings.proLateral),
+                _proSwitch(settings, 'events', Icons.warning_amber_outlined, 'onroadEvents 警示', settings.proEvents,
+                    status: '道路畫面中央，comma 警示框樣式'),
+                _proSwitch(settings, 'accel', Icons.show_chart, '加速度趨勢圖', settings.proAccel, status: '道路畫面下方'),
+                _proSwitch(settings, 'device', Icons.memory, '裝置狀態', settings.proDevice,
+                    status: 'CPU 溫度、RAM、風扇、磁碟剩餘'),
+                _proSwitch(settings, 'debug_block', Icons.terminal, '除錯區塊', settings.proDebugBlock,
+                    status: '延遲、頻寬、錯誤、分享'),
+              ],
             ],
             const SizedBox(height: 8),
           ],

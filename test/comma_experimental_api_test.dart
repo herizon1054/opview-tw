@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:opview/services/comma_experimental_api.dart';
+import 'package:opview/services/comma_host.dart';
 import 'package:opview/services/comma_models_api.dart';
 
 void main() {
@@ -56,5 +57,75 @@ void main() {
         throwsA(isA<CommaApiException>().having((e) => e.message, 'message', contains('請更新 comma 分支'))));
     final bad = MockClient((_) async => http.Response('{}', 200));
     expect(() => getCommaExperimentalMode('h', client: bad), throwsA(isA<CommaApiException>()));
+  });
+
+  // 2026-11-28（三個問題第 2 節）：GET 帶 available / reason，POST 不能開回 403
+  http.Response utf8Json(Object body, int status) => http.Response.bytes(utf8.encode(jsonEncode(body)), status,
+      headers: {'content-type': 'application/json; charset=utf-8'});
+
+  test('GET reports available / reason', () async {
+    final client = MockClient((_) async => utf8Json({'experimental_mode': false, 'available': false, 'confirmed': true,
+        'reason': '此車未使用 openpilot 縱向控制，無法開啟實驗模式'}, 200));
+    final st = await getCommaExperimentalStatus('h', client: client);
+    expect(st.enabled, isFalse);
+    expect(st.available, isFalse);
+    expect(st.reason, contains('縱向'));
+  });
+
+  test('old comma without available keeps old behaviour; without reason gets a fallback text', () async {
+    final noField = MockClient((_) async => utf8Json({'experimental_mode': false}, 200));
+    expect((await getCommaExperimentalStatus('h', client: noField)).available, isNull);
+    final noReason = MockClient((_) async => utf8Json({'experimental_mode': false, 'available': false}, 200));
+    final st = await getCommaExperimentalStatus('h', client: noReason);
+    expect(st.available, isFalse);
+    expect(st.reason, experimentalUnavailableFallback);
+  });
+
+  test('403 = cannot enable, 409 = not confirmed', () async {
+    final c403 = MockClient((_) async => utf8Json({'error': '此車未使用 openpilot 縱向控制，無法開啟實驗模式'}, 403));
+    expect(() => setCommaExperimentalMode('h', true, client: c403),
+        throwsA(isA<CommaExperimentalRefused>().having((e) => e.unavailable, 'unavailable', isTrue)));
+    final c409 = MockClient((_) async => utf8Json({'error': '請先在 comma 設定頁開啟一次實驗模式並確認說明'}, 409));
+    expect(() => setCommaExperimentalMode('h', true, client: c409),
+        throwsA(isA<CommaExperimentalRefused>().having((e) => e.unavailable, 'unavailable', isFalse)));
+  });
+
+  test('IPv6 host: known IPv4 is tried first, IPv6 URL has brackets', () async {
+    final urls = <String>[];
+    commaIPv4Fallback = () => '172.20.10.11';
+    addTearDown(() => commaIPv4Fallback = null);
+    final client = MockClient((r) async {
+      urls.add(r.url.toString());
+      return utf8Json({'experimental_mode': true}, 200);
+    });
+    await setCommaExperimentalMode('2001:b400::f90d', true, client: client);
+    expect(urls, ['http://172.20.10.11:5088/api/experimental_mode']);
+  });
+
+  test('refused on the first address falls back to the next one', () async {
+    final urls = <String>[];
+    commaIPv4Fallback = () => '172.20.10.11';
+    addTearDown(() => commaIPv4Fallback = null);
+    final client = MockClient((r) async {
+      urls.add(r.url.toString());
+      if (r.url.host == '172.20.10.11') {
+        throw http.ClientException('SocketException: Connection refused (OS Error: Connection refused, errno = 111)');
+      }
+      return utf8Json({'experimental_mode': true}, 200);
+    });
+    expect(await getCommaExperimentalMode('2001:b400::f90d', client: client), isTrue);
+    expect(urls, ['http://172.20.10.11:5088/api/experimental_mode', 'http://[2001:b400::f90d]:5088/api/experimental_mode']);
+  });
+
+  test('comma answered (HTTP error) → no fallback', () async {
+    var calls = 0;
+    commaIPv4Fallback = () => '172.20.10.11';
+    addTearDown(() => commaIPv4Fallback = null);
+    final client = MockClient((_) async {
+      calls++;
+      return utf8Json({'error': 'x'}, 403);
+    });
+    await expectLater(setCommaExperimentalMode('2001:b400::f90d', true, client: client), throwsA(isA<CommaApiException>()));
+    expect(calls, 1);
   });
 }

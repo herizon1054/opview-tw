@@ -1,4 +1,4 @@
-// 車型 3D 辨識效能測試：統計、判定、建議（lib/services/detector_perf.dart）
+// 3D 道路畫面效能測試：統計、判定、建議（lib/services/detector_perf.dart）
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opview/services/detector_perf.dart';
 

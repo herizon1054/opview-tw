@@ -13,6 +13,8 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
+import 'comma_host.dart';
+
 const commaSettingsPort = 5088;
 const autoModel = '[AUTO]';
 const defaultApplyHint = 'comma 重新開機後生效';
@@ -60,6 +62,7 @@ CommaModels parseModels(Map<String, dynamic> json) {
 }
 
 // 註：URL 一律用 Uri(host: …) 組，IPv6（含 link-local 的 %wlan0）會自動加中括號與編碼；
+// IPv6 連不到時改試已知的 IPv4（withCommaHost，見 comma_host.dart）；
 // 之前用字串 'http://$host:5088' 遇到 fe80::…%wlan0 會 FormatException。
 
 /// 讀車型失敗的簡短原因（主畫面只顯示這一句，完整錯誤寫 log）
@@ -73,7 +76,9 @@ String shortCommaError(Object e) {
   return '連不到 comma';
 }
 
-Future<CommaModels> fetchCommaModels(String host) async {
+Future<CommaModels> fetchCommaModels(String host) => withCommaHost(host, _fetchCommaModels);
+
+Future<CommaModels> _fetchCommaModels(String host) async {
   final r = await http
       .get(Uri(scheme: 'http', host: host, port: commaSettingsPort, path: '/api/models'))
       .timeout(const Duration(seconds: 5));
@@ -84,7 +89,9 @@ Future<CommaModels> fetchCommaModels(String host) async {
 }
 
 /// model：車型字串；null / [autoModel] = 自動偵測
-Future<void> selectCommaModel(String host, String? model) async {
+Future<void> selectCommaModel(String host, String? model) => withCommaHost(host, (h) => _selectCommaModel(h, model));
+
+Future<void> _selectCommaModel(String host, String? model) async {
   final r = await http
       .post(Uri(scheme: 'http', host: host, port: commaSettingsPort, path: '/api/models/select'),
           headers: {'Content-Type': 'application/json'},

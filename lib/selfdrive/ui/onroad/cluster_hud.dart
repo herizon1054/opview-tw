@@ -1,7 +1,7 @@
 // 橫向 HUD（2026-11-19）：吉米 / BMW 經典 / 賓士經典 / 藍寶堅尼（v2.0.9）
 //
 // 只在橫向、非子母畫面、顯示設定「橫向 HUD」不是「關閉」時取代原本的道路畫面（augmented_road_view.dart）。
-// 「車型 3D 辨識」開啟時（v2.0.9），三種樣式中央都改畫三線道 3D 模型 + 車型辨識
+// 「3D 道路畫面」開啟時（v2.0.9），三種樣式中央都改畫三線道 3D 模型 + 車型辨識
 //   （lane_model_view.dart、services/object_detection.dart）；關閉時是下方的相機畫面
 // 相機畫面共通：
 //   ・中央是相機畫面（RTCVideoView，BoxFit.cover，不畫 3D 視圖、不畫路徑）
@@ -380,7 +380,7 @@ class ClusterHudView extends StatelessWidget {
   final List<List<double>> Function(double w, double h) transformFor;
   /// 疊在相機區上的元件（警示、碰撞注意、起步提醒），參數為相機區大小；回傳的元件放在 Stack 裡
   final List<Widget> Function(Size camera) overlays;
-  /// 「車型 3D 辨識」開啟：中央改畫三線道 3D 模型（三種樣式都套用，v2.0.9）
+  /// 「3D 道路畫面」開啟：中央改畫三線道 3D 模型（三種樣式都套用，v2.0.9）
   final bool laneModel;
   /// 三線道模型用的相機車種辨識目標（object_detection.dart）
   final List<CameraObject> Function()? cameraObjects;
@@ -1321,7 +1321,7 @@ class LamboGeometry {
 ///   ・右：G 力錶（外圈上 / 下 / 左 / 右四段弧 = 加速 / 減速 / 左 / 右 G），
 ///     中央改成雷達點：本車在下方，前方 80 公尺內的目標相對位置（橫向放大 ×4 方便看出車道）
 ///       雷達前車 L1（主色，20 公尺內紅）、L2（琥珀）、leadsV3 三個時間點（藍色空心圈，越淡信心度越低）、
-///       雷達點雲（白點，comma 端 webrtcd 更新後才有）、車型 3D 辨識的相機目標（車型色小方塊）
+///       雷達點雲（白點，comma 端 webrtcd 更新後才有）、3D 道路畫面的相機目標（車型色小方塊）
 ///   ・下方：跟車個性、OP 狀態、HOLD、eGPU 膠囊標籤；兩側方向燈、盲點
 class LamboHudPainter extends CustomPainter {
   final ClusterSnapshot s;

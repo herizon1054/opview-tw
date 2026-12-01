@@ -52,6 +52,18 @@ abstract class Transport {
   /// 最近一次 [statsSummary] 取得的影像累計計數（影像卡住偵測用）；不支援 / 尚未取得 = null
   VideoCounters? get lastVideoCounters => null;
 
+  /// 專業除錯模式（2026-11-27）：除錯通道收到的訊息（見 webrtc_client.dart debugChannelLabel）
+  Stream<String> get debugStream;
+
+  /// 開 / 關除錯通道（連線中可切換；未連線時記住，下次連線建立）
+  Future<void> setDebugChannel(bool on);
+
+  /// 除錯通道送出；通道未開回傳 false
+  Future<bool> sendDebug(String text);
+
+  /// 除錯模式用的原始累計統計（各資料通道 bytes、影像、RTT）；不支援 / 未連線 = null
+  Future<Map<String, dynamic>?> debugStats();
+
   /// Close current connection
   Future<void> close();
 

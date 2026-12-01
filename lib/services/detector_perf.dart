@@ -1,4 +1,4 @@
-// 車型 3D 辨識：效能測試（v2.0.11，顯示設定 → 畫面 → 辨識性能 → 效能測試）
+// 3D 道路畫面：效能測試（v2.0.11，顯示設定 → 畫面 → 辨識性能 → 效能測試）
 //
 // 目的：在使用者自己的手機 / 車機上量出四種辨識性能（最高 / 高 / 中 / 低）的實際耗時，給數據與建議模式。
 // 只有離線測試（v2.0.11 依使用者需求；連線實測要連著 comma，行駛中操作危險，已移除）：
@@ -142,7 +142,7 @@ class PerfReport {
 
   /// 一句話的結論（設定頁狀態列、SnackBar）
   String get summary => recommended == null
-      ? '四種辨識性能都太慢，建議關閉車型 3D 辨識或改用其他辨識硬體'
+      ? '四種辨識性能都太慢，建議關閉 3D 道路畫面或改用其他辨識硬體'
       : '建議辨識性能「$recommendedLabel」';
 
   /// 給使用者看 / 複製的完整報告
@@ -150,7 +150,7 @@ class PerfReport {
     String f0(double v) => v.round().toString();
     String two(int v) => v.toString().padLeft(2, '0');
     final b = StringBuffer()
-      ..writeln('車型 3D 辨識效能測試　${at.year}/${two(at.month)}/${two(at.day)} ${two(at.hour)}:${two(at.minute)}')
+      ..writeln('3D 道路畫面效能測試　${at.year}/${two(at.month)}/${two(at.day)} ${two(at.hour)}:${two(at.minute)}')
       ..writeln('裝置：$device')
       ..writeln('辨識模型：${detectorModelLabel(model)}')
       ..writeln('辨識硬體：$backend（設定：${_accelLabel(accel)}）')

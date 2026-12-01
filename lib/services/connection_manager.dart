@@ -15,7 +15,9 @@ import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/services/discovery.dart';
 import 'package:opview/services/transport.dart';
 import 'package:opview/services/latency_tracker.dart';
+import 'package:opview/services/debug_link.dart';
 import 'package:opview/services/adapter.dart';
+import 'package:opview/services/comma_host.dart';
 import 'package:opview/services/impl/mdns_discovery.dart';
 import 'package:opview/services/impl/subnet_scan_discovery.dart';
 import 'package:opview/services/impl/webrtc_transport.dart';
@@ -81,13 +83,68 @@ class ConnectionManager {
   })  : // mDNS 為主；手機開熱點時 mDNS 常失效，3 秒後同時掃描本機各介面 /24 的 port 5001 作為備援
         _discovery = discovery ?? CompositeDiscovery([MdnsDiscovery(), SubnetScanDiscovery()]),
         _transport = transport ?? WebRTCTransport(),
-        _adapter = adapter ?? CerealAdapter();
+        _adapter = adapter ?? CerealAdapter() {
+    debug.sender = _transport.sendDebug;
+    debug.statsSource = _transport.debugStats;
+    debug.vEgoSource = () => _uiState.vEgo;
+    _debugSub = _transport.debugStream.listen(debug.onDebugMessage);
+    commaIPv4Fallback = () => _lastIPv4Host;
+  }
+
+  /// 專業除錯模式（2026-11-27，說明見 debug_link.dart）：除錯通道的狀態與統計，畫面由直向的 PortraitPanel / sp_onroad 顯示
+  final DebugLink debug = DebugLink.instance;
+  StreamSubscription? _debugSub;
+
+  /// 開 / 關專業除錯模式（app.dart 依顯示設定同步）。連線中切換也立即生效，不需重連。
+  set debugMode(bool on) {
+    if (debug.enabled == on) return;
+    debugPrint('[opview] 專業除錯模式 ${on ? '開啟（建立除錯通道）' : '關閉'}');
+    debug.setEnabled(on);
+    unawaited(_transport.setDebugChannel(on).catchError((Object e) {
+      debugPrint('[opview] debug channel toggle failed: $e');
+    }));
+  }
 
   String? _host;
   String? _lastKnownHost; // 最近一次找到 / 嘗試的 comma IP（OP 設定網頁用，連線失敗也保留）
 
   /// 目前或最近一次已知的 comma IP
   String? get lastKnownHost => _host ?? _lastKnownHost;
+
+  // :5088 設定服務優先用 IPv4（2026-11-28，三個問題第 2 節；說明見 comma_host.dart）：
+  // 手機熱點時 mDNS 可能解析出 comma 的 IPv6，舊版 :5088 只聽 IPv4 → 實驗模式 / 車型 / OP 設定都連不上。
+  String? _lastIPv4Host; // 最近一次看到的 comma IPv4（mDNS、區網掃描、快取）
+  Timer? _ipv4Wait;      // 只找到 IPv6 時，搜尋多留一段時間等區網掃描找到 IPv4
+  static const _ipv4WaitTime = Duration(seconds: 20);
+
+  /// 最近一次看到的 comma IPv4
+  String? get lastIPv4Host => _lastIPv4Host;
+
+  /// 呼叫 :5088（車型、實驗模式、Auto Hold、OP 設定網頁）用的位址：IPv4 優先，沒有才用 IPv6
+  String? get commaApiHost {
+    final h = lastKnownHost;
+    if (h == null || !isIPv6Host(h)) return h;
+    return _lastIPv4Host ?? h;
+  }
+
+  void _noteHost(String host) {
+    if (isIPv4Host(host)) _lastIPv4Host = host;
+  }
+
+  /// 找到裝置後停止搜尋；位址是 IPv6 而且還不知道 IPv4 時，多搜尋一段時間（等區網掃描找到 IPv4）
+  void _stopDiscoveryUnlessWaitingIPv4(String host) {
+    if (!isIPv6Host(host) || _lastIPv4Host != null) {
+      _stopDiscovery();
+      return;
+    }
+    if (_ipv4Wait != null || !_discovering) return;
+    debugPrint('[opview] comma 位址是 IPv6（$host），繼續搜尋 ${_ipv4WaitTime.inSeconds} 秒找 IPv4（:5088 用）');
+    _ipv4Wait = Timer(_ipv4WaitTime, () {
+      _ipv4Wait = null;
+      if (_lastIPv4Host == null) debugPrint('[opview] 沒找到 comma 的 IPv4，:5088 改用 IPv6');
+      _stopDiscovery();
+    });
+  }
 
   // 主畫面只需要找到 comma（車型讀寫走 :5088），不建立 WebRTC；進入 opview 畫面才連 webrtcd。
   // 預設關閉，由 app 依目前畫面呼叫 setStreaming()。
@@ -142,8 +199,11 @@ class ConnectionManager {
   static final _typeRe = RegExp(r'"type":\s*"(\w+)"');
   // webrtcd 每筆訊息開頭為 {"type": "...", "logMonoTime": N, ...}（巢狀的 type 不會緊接 logMonoTime）
   // webrtcd 控制訊息：開頭即 {"type": "connectionReplaced" | "clockSync" | "disconnect"}
-  static final _controlRe = RegExp(r'^\s*\{\s*"type"\s*:\s*"(connectionReplaced|clockSync|disconnect)"');
+  static final _controlRe =
+      RegExp(r'^\s*\{\s*"type"\s*:\s*"(connectionReplaced|clockSync|disconnect|opviewDebugHealth)"');
   static final _monoRe = RegExp(r'"type":\s*"\w+",\s*"logMonoTime":\s*(\d+)');
+  // 專業除錯模式：同一個位置同時取 type 與 logMonoTime（各 service 的端到端延遲）
+  static final _typeMonoRe = RegExp(r'"type":\s*"(\w+)",\s*"logMonoTime":\s*(\d+)');
   final LatencyTracker _latency = LatencyTracker();
   // 合併處理：同一種 service 只留最新一筆，等事件佇列清空後一次套用（modelV2 最後套用，觸發重畫）。
   // 手機一時處理不完時（解碼 JSON + 畫面），舊訊息不會排隊一筆一筆慢慢畫，畫面永遠是最新狀態。
@@ -180,6 +240,7 @@ class ConnectionManager {
     // IPv6 link-local（fe80::…%wlan0）不能跨重開機沿用，也有部分 HTTP 用戶端不支援：不使用
     if (cachedHost != null && cachedHost.contains('%')) cachedHost = null;
     if (cachedHost != null) _lastKnownHost ??= cachedHost;
+    if (cachedHost != null) _noteHost(cachedHost);
     final sameSubnet = cachedHost != null && await _isOnSameSubnet(cachedHost);
     if (_paused || _replaced) return;
     if (cachedHost != null && sameSubnet) {
@@ -224,6 +285,8 @@ class ConnectionManager {
   }
 
   void _stopDiscovery() {
+    _ipv4Wait?.cancel();
+    _ipv4Wait = null;
     if (!_discovering) return;
     _discovering = false;
     _discovery.stop();
@@ -231,6 +294,11 @@ class ConnectionManager {
 
   /// first device found → connect (or update host if cached attempt is still in-flight)
   void _onDeviceFound(DiscoveredDevice device) {
+    _noteHost(device.host);
+    if (_ipv4Wait != null && isIPv4Host(device.host)) {
+      debugPrint('[opview] 找到 comma 的 IPv4 ${device.host}（:5088 改用 IPv4）');
+      _stopDiscovery();
+    }
     if (_paused) {
       // 背景時找到：記住 IP 並結束這次搜尋（_discovering 歸零），回到前景時 reconnect() 會重新搜尋
       _lastKnownHost = device.host;
@@ -241,7 +309,7 @@ class ConnectionManager {
     _host = device.host;
     _lastKnownHost = device.host;
     _setStatus('found ${device.displayName} at ${device.host}');
-    _stopDiscovery();
+    _stopDiscoveryUnlessWaitingIPv4(device.host);
     if (!_connecting) _connect();
   }
 
@@ -274,7 +342,7 @@ class ConnectionManager {
       _listenState();
       _setConnected(true);
       _startStats();
-      _stopDiscovery(); // connected — stop any parallel mDNS
+      _stopDiscoveryUnlessWaitingIPv4(_host!); // connected — stop any parallel mDNS（IPv6 時等 IPv4，見上）
       _saveCachedHost(_host!);
       _setStatus('connected');
     } catch (e) {
@@ -329,6 +397,7 @@ class ConnectionManager {
     _prevVideo = null;
     _prevVideoLog = null;
     _latency.reset();
+    debug.reset();
     _uiState.dataLagMs = 0;
     _lagLogged = false;
     _pendingMsgs.clear();
@@ -355,6 +424,7 @@ class ConnectionManager {
         if (epoch != _connectEpoch) return; // 期間已重連
         if (s != null && logNow) debugPrint('[opview] webrtc stats: $s');
         if (logNow) _logLatency(_transport.lastVideoCounters);
+        if (logNow && debug.enabled) debugPrint('[opview] debug 10s: ${debug.summary()}');
         final v = _transport.lastVideoCounters;
         final prevV = _prevDataVideo;
         _prevDataVideo = v;
@@ -473,6 +543,15 @@ class ConnectionManager {
       // 一般 cereal 訊息（modelV2 等，每秒約 100 筆）不再多解析一次，交給 adapter 處理。
       final control = _controlRe.firstMatch(chunk)?.group(1);
       if (control != null) {
+        // comma 回報除錯通道本身的狀態（走主通道，除錯通道斷掉時仍收得到）；comma 說已中斷 → 重開除錯通道
+        if (control == 'opviewDebugHealth') {
+          if (debug.onHealth(chunk)) {
+            debugPrint('[opview] comma 回報除錯通道已中斷（${debug.health?.err ?? ''}），重新建立');
+            unawaited(_transport.setDebugChannel(false).then((_) => _transport.setDebugChannel(debug.enabled))
+                .catchError((Object e) => debugPrint('[opview] debug channel reopen failed: $e')));
+          }
+          return;
+        }
         if (control == 'connectionReplaced') {
           _replaced = true;
           _stopDiscovery();
@@ -493,6 +572,12 @@ class ConnectionManager {
         if (mono != null) _latency.onMessage(mono, arrivalUs: arrival);
       }
       _uiState.dataLagMs = _latency.lastExcessMs;
+      if (debug.enabled) {
+        for (final m in _typeMonoRe.allMatches(chunk)) {
+          final mono = int.tryParse(m.group(2)!);
+          if (mono != null) debug.onMainMessage(m.group(1)!, mono, debug.nowUs);
+        }
+      }
 
       final type = _wholeMsgRe.firstMatch(chunk)?.group(1);
       if (type == null || chunk.contains('}{') || !chunk.trimRight().endsWith('}')) {
@@ -743,10 +828,13 @@ class ConnectionManager {
 
   Future<void> dispose() async {
     _retryTimer?.cancel();
+    _ipv4Wait?.cancel();
     _connectivitySub?.cancel();
     _teardown();
     _deviceSub?.cancel();
     _discovery.dispose();
+    await _debugSub?.cancel();
+    debug.setEnabled(false); // DebugLink.instance 是 App 共用的一份，不 dispose
     await _transport.dispose();
   }
 }

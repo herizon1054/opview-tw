@@ -25,6 +25,8 @@ import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'dashboard_hud.dart';
 import 'freeway_info.dart';
 import 'parking_panel.dart';
+import 'debug_overlay.dart' show DebugPanel, DeviceStatusBars;
+import 'package:opview/services/debug_link.dart';
 import 'assistant_overlay.dart' show VoiceAssistantButton;
 import 'package:opview/services/line_notifications.dart';
 import 'package:opview/services/parking/parking_config.dart';
@@ -42,6 +44,11 @@ class PortraitPanel extends StatelessWidget {
   final VoidCallback? onAutoHold;
   /// 顯示 AI 語音助理按鈕（顯示設定 → Gemini 語音助理開啟）
   final bool voiceEnabled;
+  /// 專業除錯模式（2026-11-27）：不顯示儀表卡片、LINE、停車查詢，下方剩餘空間全部給除錯區塊；
+  /// Auto Hold、語音按鈕、TDX 路況 / 事件卡照舊（呼叫端同時把 lineEnabled 設為 false）
+  final bool debugMode;
+  /// 專業模式：裝置狀態、除錯區塊各自開關（顯示設定「專業模式」）
+  final bool showDevice, showDebugBlock;
   const PortraitPanel({
     super.key,
     required this.state,
@@ -51,7 +58,13 @@ class PortraitPanel extends StatelessWidget {
     this.autoHoldBusy = false,
     this.onAutoHold,
     this.voiceEnabled = false,
+    this.debugMode = false,
+    this.showDevice = true,
+    this.showDebugBlock = true,
   });
+
+  /// 除錯區塊最小高度（不到就不顯示）
+  static const double debugMinH = 60;
 
   // Auto Hold 按鈕高度（與下方卡片間距 gap）
   static const double autoHoldH = 56;
@@ -157,7 +170,7 @@ class PortraitPanel extends StatelessWidget {
         ),
       );
       // 「無卡片」：卡片與兩側方向燈不顯示，空間全部讓給下方 LINE / 停車
-      final showCard = modern && !state.hideHudCard && cardH >= cardMinH;
+      final showCard = !debugMode && modern && !state.hideHudCard && cardH >= cardMinH;
       final cardBoxH = cardH * cardBoxTrim;
 
       final used =
@@ -168,11 +181,18 @@ class PortraitPanel extends StatelessWidget {
           (routeH > 0 ? gap + routeH : 0);
       // 下方剩餘高度：LINE 與停車共用（各自上方間距 8，底部留 8），分配規則見 splitRest
       final rest = math.max(0.0, box.maxHeight - used - 16);
-      final (lineH, parkingH) = splitRest(rest,
+      // 專業除錯模式：LINE、停車查詢都不顯示，剩餘空間給除錯區塊
+      final (lineH, parkingH) = debugMode ? (0.0, 0.0) : splitRest(rest,
           lineEnabled: lineEnabled,
           hasMessages: lineEnabled && LineNotifications.instance.messages.isNotEmpty,
           parkingOn: ParkingConfig.instance.enabled,
           parkingActive: ParkingPanel.active.value);
+      // 專業除錯模式：裝置狀態區塊（固定高度）在上、除錯區塊拿其餘；空間不夠時只留除錯區塊
+      final needForDebug = showDebugBlock ? 8 + debugMinH : 0.0;
+      final devH = debugMode && showDevice && rest >= DeviceStatusBars.height + needForDebug
+          ? DeviceStatusBars.height : 0.0;
+      final debugRest = rest - (devH > 0 ? devH + 8 : 0.0);
+      final debugH = debugMode && showDebugBlock && debugRest >= debugMinH ? debugRest : 0.0;
       final column = Padding(
         padding: const EdgeInsets.fromLTRB(pad, topPad, pad, 0),
         child: Column(
@@ -220,6 +240,16 @@ class PortraitPanel extends StatelessWidget {
                 height: parkingH,
                 child: ParkingPanel(state: state, stale: stale),
               ),
+            ],
+            // 專業除錯模式：裝置狀態（CPU 溫度 / RAM / 風扇 / 磁碟剩餘）
+            if (devH > 0) ...[
+              const SizedBox(height: 8),
+              SizedBox(key: const ValueKey('device'), height: devH, child: DeviceStatusBars(link: DebugLink.instance)),
+            ],
+            // 專業除錯模式：除錯區塊（自己監聽 DebugLink，不受儀表節流影響）
+            if (debugH > 0) ...[
+              const SizedBox(height: 8),
+              SizedBox(key: const ValueKey('debug'), height: debugH, child: DebugPanel(link: DebugLink.instance)),
             ],
           ],
         ),

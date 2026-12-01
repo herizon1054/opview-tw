@@ -482,7 +482,7 @@ class ObjectDetectionService {
   //     （2026-11-23：SM6115 原本自動選 GPU 推論，和 3D 畫面搶 GPU，光柵化每格 50–120 ms 被關閉；
   //      ObjectDetector.kt 改成 GPU 要比 CPU 快 10% 以上才用）
   //   ・非 Android（無法執行模型）
-  // 成立時停止辨識、通知 augmented_road_view（關閉「車型 3D 辨識」、恢復相機畫面、提示原因）
+  // 成立時停止辨識、通知 augmented_road_view（關閉「3D 道路畫面」、恢復相機畫面、提示原因）
   static const slowFrameMs = 50.0;
   /// 每次判定性能不足就 +1（augmented_road_view 監聽）
   final fallback = ValueNotifier<int>(0);
@@ -627,7 +627,7 @@ class ObjectDetectionService {
     _perfStartAt = _perfSegAt = DateTime.now();
     _perfMode = perfPlan[0];
     _recentTotals.clear();
-    debugPrint('[opview] 車型 3D 辨識效能測試開始（離線）：$_perfDevice，${detectorModelLabel(model)}，硬體 $backend（設定 $accel）');
+    debugPrint('[opview] 3D 道路畫面效能測試開始（離線）：$_perfDevice，${detectorModelLabel(model)}，硬體 $backend（設定 $accel）');
     _perfTimer?.cancel();
     _perfTimer = Timer.periodic(const Duration(milliseconds: 250), (_) => _perfStep());
     _perfStep();
@@ -639,7 +639,7 @@ class ObjectDetectionService {
     _perfTimer = null;
     _perfMode = null;
     _recentTotals.clear();
-    debugPrint('[opview] 車型 3D 辨識效能測試中止${reason == null ? '' : '：$reason'}');
+    debugPrint('[opview] 3D 道路畫面效能測試中止${reason == null ? '' : '：$reason'}');
     perf.value = PerfProgress(error: reason ?? '已取消效能測試');
   }
 
@@ -679,7 +679,7 @@ class ObjectDetectionService {
       thermalStart: _perfThermal0, thermalMax: math.max(_perfThermalMax, t),
       batteryStart: _perfBattery0, batteryEnd: (th['battery'] as num?)?.toDouble());
     lastPerfReport = report;
-    debugPrint('[opview] 車型 3D 辨識效能測試結果：\n${report.toText()}');
+    debugPrint('[opview] 3D 道路畫面效能測試結果：\n${report.toText()}');
     perf.value = PerfProgress(report: report);
   }
 
@@ -701,7 +701,7 @@ class ObjectDetectionService {
     return intersection.active;
   }
 
-  /// [want]：現在要不要辨識（設定開啟且有畫面）；[enabled]：設定「車型 3D 辨識」是否開啟
+  /// [want]：現在要不要辨識（設定開啟且有畫面）；[enabled]：設定「3D 道路畫面」是否開啟
   void ensure(bool want, {bool? enabled, UIState? state, MediaStreamTrack? Function()? track, String? accel,
       String? mode, String? model, bool? signals}) {
     if (signals != null) {
@@ -719,7 +719,7 @@ class ObjectDetectionService {
     }
     if (enabled == false) _failed = false; // 設定已關閉（含自動關閉之後）→ 下次開啟重新判定
     if ((enabled ?? want) && !supported) {
-      _fail('此裝置不支援車型 3D 辨識（只支援 Android）');
+      _fail('此裝置不支援 3D 道路畫面（只支援 Android）');
       return;
     }
     if (want && supported && !_failed) {
@@ -741,20 +741,20 @@ class ObjectDetectionService {
     _needLoad = true;
     _sessionFrames = 0;
     final gen = ++_gen;
-    debugPrint('[opview] 車型 3D 辨識開始');
+    debugPrint('[opview] 3D 道路畫面開始');
     _schedule(gen, const Duration(milliseconds: 500));
   }
 
   void stop() {
     if (!_running) return;
-    cancelPerfTest('車型 3D 辨識已停止');
+    cancelPerfTest('3D 道路畫面已停止');
     _running = false;
     _gen++;
     _timer?.cancel();
     _timer = null;
     tracker.clear();
     intersection.clear();
-    debugPrint('[opview] 車型 3D 辨識停止（$frames 張，推論 ${lastInferMs}ms）');
+    debugPrint('[opview] 3D 道路畫面停止（$frames 張，推論 ${lastInferMs}ms）');
     _channel.invokeMethod('release').catchError((_) => null);
   }
 
@@ -805,7 +805,7 @@ class ObjectDetectionService {
       final newBackend = res['backend'] as String? ?? '';
       if (newBackend != backend || _loggedModel != model) {
         _loggedModel = model;
-        debugPrint('[opview] 車型 3D 辨識硬體：$newBackend（設定 $accel，${detectorModelLabel(model)}）'
+        debugPrint('[opview] 3D 道路畫面的辨識硬體：$newBackend（設定 $accel，${detectorModelLabel(model)}）'
             '${(res['bench'] as String?)?.isNotEmpty == true ? '，${res['bench']}' : ''}'
             '${(res['gpuNote'] as String?)?.isNotEmpty == true ? '，${res['gpuNote']}' : ''}');
       }
@@ -865,7 +865,7 @@ class ObjectDetectionService {
               _forcedMode = next;
               _recentTotals.clear();
               downgradeReason = '辨識每張約 $median 毫秒';
-              debugPrint('[opview] 車型 3D 辨識太慢（$median ms），辨識性能由「${p.label}」改為「${detectorModeParams(next).label}」');
+              debugPrint('[opview] 3D 道路畫面辨識太慢（$median ms），辨識性能由「${p.label}」改為「${detectorModeParams(next).label}」');
               Future.microtask(() => downgrade.value++);
             } else {
               _fail('裝置性能不足（辨識每張約 $median 毫秒）');
@@ -875,7 +875,7 @@ class ObjectDetectionService {
         }
       }
       if (frames == 1 || frames % 300 == 0) {
-        debugPrint('[opview] 車型 3D 辨識：第 $frames 張，${detectorModelLabel(model)}，$backend 推論 ${lastInferMs}ms / 全部 ${lastTotalMs}ms，'
+        debugPrint('[opview] 3D 道路畫面辨識：第 $frames 張，${detectorModelLabel(model)}，$backend 推論 ${lastInferMs}ms / 全部 ${lastTotalMs}ms，'
             '${dets.length} 個框、追蹤 ${tracker.alive(now).length} 個，雷達點 '
             '${st.radarPointsSeen ? '${st.freshRadarPoints.length} 個' : '無（comma 端 webrtcd 未更新）'}，'
             '分數門檻 ${minScore.toStringAsFixed(2)}（太陽仰角 ${solarElevationDeg(DateTime.now(), _lat, _lon).toStringAsFixed(1)}°，'
@@ -912,7 +912,7 @@ class ObjectDetectionService {
     _errors++;
     _perfError();
     lastError = e.toString();
-    if (_errors == 1 || _errors % 20 == 0) debugPrint('[opview] 車型 3D 辨識失敗（$_errors）：$e');
+    if (_errors == 1 || _errors % 20 == 0) debugPrint('[opview] 3D 道路畫面辨識失敗（$_errors）：$e');
     // 其他錯誤（擷取失敗等）一直重試沒有意義：連續 3 次以上改成每 10 秒試一次
     _schedule(gen, _errors >= 3 ? const Duration(seconds: 10) : const Duration(seconds: 1));
   }
@@ -927,8 +927,8 @@ class ObjectDetectionService {
     }
     _failed = true;
     fallbackReason = reason;
-    debugPrint('[opview] 車型 3D 辨識自動關閉：$reason');
-    cancelPerfTest('車型 3D 辨識自動關閉（$reason）');
+    debugPrint('[opview] 3D 道路畫面自動關閉：$reason');
+    cancelPerfTest('3D 道路畫面自動關閉（$reason）');
     stop();
     monitor3d(false);
     Future.microtask(() => fallback.value++);
@@ -938,7 +938,7 @@ class ObjectDetectionService {
   void monitor3d(bool on, {bool force = false}) {
     if (_offline && !force) return; // 離線測試中由測試畫面控制
     if (on == _timingsOn) return;
-    if (!on) cancelPerfTest('離開車型 3D 辨識畫面');
+    if (!on) cancelPerfTest('離開 3D 道路畫面');
     _timingsOn = on;
     _frameCount = 0;
     _frameSum = 0;

@@ -4,6 +4,7 @@
 //   （log 出現 dec=c2.android.avc.decoder (fallback from: c2.qti.avc.decoder)）。
 // flutter_webrtc 在 PeerConnectionFactory.initialize 時用 setInjectableLogger 把 libwebrtc 的 Java / C++ log
 // （AndroidVideoDecoder、VideoDecoderSoftwareFallbackWrapper 等）送到 Dart 的 NativeLogsListener。
+// 錄影：VideoFileRenderer 的編碼器選擇 / muxer 啟動 / 失敗原因（recording encoder ready …）也走這裡。
 // 這裡只收 warning 以上，並限流避免洗版：
 //   - 與解碼 / 編解碼器 / 畫布相關的行：每 10 秒最多 60 行
 //   - 其他 warning / error：每 10 秒最多 8 行
@@ -19,12 +20,16 @@ class WebrtcNativeLog {
   WebrtcNativeLog._();
 
   static final _important = RegExp(
-      r'decod|codec|fallback|h264|avc|mediacodec|c2\.|surface|egl|texture|frame',
+      // encoder|record|muxer|VideoFileRenderer：錄影編碼器（flutter_webrtc VideoFileRenderer，v2.0.16 修改）的每一步結果
+      r'decod|codec|fallback|h264|avc|mediacodec|c2\.|surface|egl|texture|frame|encoder|record|muxer|VideoFileRenderer',
       caseSensitive: false);
   // 每次建 PeerConnection 都會出現、與問題無關的訊息
+  // 2026-11-30：加上本機回送介面（Net[lo:…]，127.0.0.1 / ::1）的 STUN 失敗 —— libwebrtc 會試著從 loopback 連 comma，
+  //   一定失敗（error 1 / 22），對連線沒有影響，但看起來像錯誤；以及連線還沒建立就關閉時 dcSCTP 的 WRONG_SEQUENCE。
   static final _ignore = RegExp(
       r'Factory produced duplicate codecs|DataChannelObserver - adapter needed|'
-      r'Accepting maxRetransmit|Not adding candidate because the JsepTransport');
+      r'Accepting maxRetransmit|Not adding candidate because the JsepTransport|'
+      r'Net\[lo:|WRONG_SEQUENCE, message=Can.t reset streams as the socket is not connected');
   static const _window = Duration(seconds: 10);
   static const _maxImportant = 60;
   static const _maxOther = 8;

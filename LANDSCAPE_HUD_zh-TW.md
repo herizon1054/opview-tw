@@ -82,12 +82,12 @@ carrot 畫的是 3D 場景，opview 依需求改為相機畫面＋投影。
 | `memoryUsagePercent`、`cpuUsagePercent`（各核心，opview 取平均）、`maxTempC` | deviceState | MEM / CPU / TEMP | 顯示 `--` |
 | `personality` | selfdriveState | 跟車個性 | 顯示 `--` |
 
-eGPU 狀態來源（webrtcd `OpviewEgpuReader`，每秒最多讀一次 Params）：
+eGPU 狀態來源（共用模組 `system/opview/stream.py` 的 `OpviewEgpuReader`，每秒最多讀一次 Params；2026-12-01 起依參數存不存在自動判斷，三個分支同一份程式）：
 
-| 分支 | present | active | loading | compiled |
+| 類型（有哪個參數） | present | active | loading | compiled |
 |---|---|---|---|---|
-| openpilot-test（sunnypilot 系 chestnut） | `modeld.helpers.chestnut_present()`（USB 偵測）或 active / loading | `ChestnutActive` | `ChestnutLoading`（且未 active） | 固定 true |
-| openpilot-dp0111pre（dragonpilot 系） | `UsbGpuPresent` | `UsbGpuPresent and UsbGpuCompiled`（同 modeld 的 `USBGPU`） | 固定 false | `UsbGpuCompiled` |
+| sunnypilot chestnut（`ChestnutActive`；Candy0707 test 等） | `modeld.helpers.chestnut_present()`（USB 偵測）或 active / loading | `ChestnutActive` | `ChestnutLoading`（且未 active） | 固定 true |
+| dragonpilot（`UsbGpuPresent`；dplcc、dp0111pre） | `UsbGpuPresent` | `UsbGpuPresent and UsbGpuCompiled`（同 modeld 的 `USBGPU`） | 固定 false | `UsbGpuCompiled` |
 
 opview 顯示：`eGPU`（綠，大模型在 eGPU 上跑）/ `載入中`（橘）/ `stock`（白，comma 本機 GPU；偵測到 eGPU 但沒在用時為淡紅）/ `--`（comma 未更新）。
 
@@ -107,13 +107,14 @@ opview：
 - `lib/selfdrive/ui/settings/viewer_settings_dialog.dart`：顯示設定「橫向 HUD」
 - `test/cluster_hud_test.dart`（新檔）
 
-comma：
+comma（當時）：
 - openpilot-test `openpilot/system/webrtc/webrtcd.py`
 - openpilot-dp0111pre `system/webrtc/webrtcd.py`
+- 2026-12-01 起：共用模組 `system/opview/stream.py`（dplcc、dp0111pre、Candy0707 test）
 
-## v2.0.9：性能模式「車型 3D 辨識」
+## v2.0.9：性能模式「3D 道路畫面」
 
-性能模式「車型 3D 辨識」開啟時，三種樣式的中央（以及一般畫面）都改成三線道 3D 模型，並在手機上辨識車型。
+性能模式「3D 道路畫面」開啟時，三種樣式的中央（以及一般畫面）都改成三線道 3D 模型，並在手機上辨識車型。
 規格、與 carrot 的差異、驗證方式見 [OBJECT_DETECTION_zh-TW.md](OBJECT_DETECTION_zh-TW.md)。
 
 ## v2.0.9：藍寶堅尼
@@ -122,7 +123,7 @@ comma：
 
 | 位置 | 內容 |
 |---|---|
-| 中央 | 道路畫面（相機或車型 3D 辨識的 3D 模型）：一律裁成兩側尖角的寶石形（2:1 以內是短寶石，更寬的長條螢幕拉長；最早的版本是圓形 / 膠囊）。外圈 0–10 刻度沿輪廓走 = 力道（加速主色、8–10 紅區、回收 / 煞車藍色），下方 90° 缺口放狀態標籤 |
+| 中央 | 道路畫面（相機或 3D 道路畫面的 3D 模型）：一律裁成兩側尖角的寶石形（2:1 以內是短寶石，更寬的長條螢幕拉長；最早的版本是圓形 / 膠囊）。外圈 0–10 刻度沿輪廓走 = 力道（加速主色、8–10 紅區、回收 / 煞車藍色），下方 90° 缺口放狀態標籤 |
 | 框線 | 上緣橫線從螢幕邊到中央，兩側〈 〉往外凸包住中央，尖端在中線、緊貼兩側錶 |
 | 左 | 車速錶（0–200 km/h，160 以上紅區）＋中央大數字、擋位（紅框）、巡航設定（綠色標記與 SET）、前車距離 |
 | 右 | G 力錶：外圈上 / 下 / 左 / 右四段弧（加速、減速、左、右，0.5 g 滿格），數值標在上、下、左上、右上；中間是雷達點 |
@@ -138,7 +139,7 @@ comma：
 
 雷達點：本車在下方，前方 80 公尺到頂、橫向 ±9 公尺到邊（橫向放大約 4 倍，看得出車道）；
 L1 主色實心（20 公尺內紅）、L2 琥珀實心、leadsV3 三個時間點藍色空心圈（透明度 = 信心度，**不設 0.4 門檻**，三個都畫）、
-雷達點雲白點（comma 端 webrtcd 更新後）、車型 3D 辨識的相機目標車型色小方塊。
+雷達點雲白點（comma 端 webrtcd 更新後）、3D 道路畫面的相機目標車型色小方塊。
 
 不畫品牌標誌、文字商標（例如照片中央的字樣）；名稱只用來說明風格。
 

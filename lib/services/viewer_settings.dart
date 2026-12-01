@@ -36,7 +36,7 @@ final devOptionsUnlocked = ValueNotifier<bool>(false);
 class ViewerSettings extends ChangeNotifier {
   ViewerLayout layout = ViewerLayout.dashboard;
   LandscapeHud landscapeHud = LandscapeHud.off; // 橫向 HUD 樣式（預設關閉 = 改版前畫面）
-  /// 「車型 3D 辨識」（v2.0.9，預設關閉）：開啟後所有道路畫面（一般畫面、吉米、BMW、賓士）改成
+  /// 「3D 道路畫面」（v2.0.9，預設關閉）：開啟後所有道路畫面（一般畫面、吉米、BMW、賓士）改成
   /// 三線道 3D 模型，並在手機上辨識車型（EfficientDet-Lite0；辨識只有 Android）
   bool objectDetection = false;
   String detectorAccel = 'auto'; // 辨識硬體：auto（NPU / GPU / CPU 比速選最佳配置，v2.0.11）、npu、gpu、cpu
@@ -44,7 +44,8 @@ class ViewerSettings extends ChangeNotifier {
   String detectorModel = 'lite0';
   /// 辨識性能（v2.0.10）：ultra 最高 / high 高（左右兩塊，推論 2 次）、mid 中 / low 低（正中央一塊，推論 1 次）；見 detectorModeParams
   String detectorMode = 'mid';
-  bool metric = true;
+  /// 速度單位固定公制 km/h（2026-12-01 依使用者取消「公制 km/h」開關）
+  bool get metric => true;
   bool pictureInPicture = false;
   bool tdx = true; // TDX 路況顯示（opview 手機內建抓取：前方車速 + 事件跑馬燈）
   bool autoFullscreen = false; // 連線後自動收起側欄
@@ -66,6 +67,19 @@ class ViewerSettings extends ChangeNotifier {
   AutoHoldSoundMode autoHoldSound = AutoHoldSoundMode.mute; // 進入「煞車保持中」時的提示音（預設靜音）
   bool autoHoldSupported = false; // comma 曾回報此車支援 Auto Hold（記住；不支援的車款不顯示 Auto Hold 設定）
   bool testMode = false;          // 測試模式：設定裡顯示全部選項（含不支援車款、未偵測到的功能）
+  /// 專業模式（2026-11-27，顯示設定「專業模式」大項）：另開除錯通道，畫面疊加頻寬 / 延遲 / 0–120 m 雷達點雲（services/debug_link.dart）
+  bool debugMode = false;
+  /// 專業模式各區塊（預設全部開啟；只在專業模式開啟時有作用）
+  bool proAccel = true;     // 道路畫面下方：加速度趨勢圖
+  bool proRadar = true;     // 道路畫面：雷達點
+  bool proLeads = true;     // 道路畫面：前車目標（leadsV3）
+  bool proSignals = true;   // 道路畫面：方向燈 / 盲點
+  bool proLateral = true;   // 道路畫面：轉向角 / 橫向加速度
+  bool proEvents = true;    // 道路畫面：onroadEvents 警示框
+  bool proDevice = true;    // 下方：裝置狀態
+  bool proDebugBlock = true; // 下方：除錯區塊（只有直向）
+  /// 雷達點顯示哪些：all 全部、moving 只動態、static 只靜態（見 radarPointMoving）
+  String proRadarFilter = 'all';
   bool proximityAlert = false; // 近距離警示：20–70 km/h、信心度 0.2 以上的目標（2026-11-25 拿掉 < 0.5 上限）在路徑 ±0.9 m、車頭 2 m（20 km/h）～3.25 m（70 km/h）內、連續 5 幀、30 秒內只嗶一次 → 箭頭 + 嗶一聲
   double? brightness;
   int hudEvery = 4; // HUD ~5 Hz when modelV2 is 20 Hz; path and alerts unchanged.
@@ -87,7 +101,7 @@ class ViewerSettings extends ChangeNotifier {
     detectorModel = const ['lite0', 'lite1'].contains(dm) ? dm! : 'lite0';
     final mode = prefs.getString('viewer_detector_mode');
     detectorMode = const ['ultra', 'high', 'mid', 'low'].contains(mode) ? mode! : 'mid';
-    metric = prefs.getBool('viewer_metric') ?? true;
+    prefs.remove('viewer_metric'); // 舊版的單位設定（mph）不再使用
     // v23：取消子母畫面（PiP）功能，一律關閉（舊設定忽略）
     pictureInPicture = false;
     tdx = prefs.getBool('viewer_tdx') ?? true;
@@ -108,6 +122,17 @@ class ViewerSettings extends ChangeNotifier {
     autoHoldSound = autoHoldSoundFromName(ahs);
     autoHoldSupported = prefs.getBool('viewer_auto_hold_supported') ?? false;
     testMode = prefs.getBool('viewer_test_mode') ?? false;
+    debugMode = prefs.getBool('viewer_debug_mode') ?? false;
+    proAccel = prefs.getBool('viewer_pro_accel') ?? true;
+    proRadar = prefs.getBool('viewer_pro_radar') ?? true;
+    proLeads = prefs.getBool('viewer_pro_leads') ?? true;
+    proSignals = prefs.getBool('viewer_pro_signals') ?? true;
+    proLateral = prefs.getBool('viewer_pro_lateral') ?? true;
+    proEvents = prefs.getBool('viewer_pro_events') ?? true;
+    proDevice = prefs.getBool('viewer_pro_device') ?? true;
+    proDebugBlock = prefs.getBool('viewer_pro_debug_block') ?? true;
+    final rf = prefs.getString('viewer_pro_radar_filter');
+    proRadarFilter = const ['all', 'moving', 'static'].contains(rf) ? rf! : 'all';
     palette = opPaletteById(prefs.getString('viewer_palette')).id;
     UiPalette.apply(palette);
     tdxDropBeep = prefs.getBool('viewer_tdx_drop_beep') ?? true;
@@ -143,9 +168,6 @@ class ViewerSettings extends ChangeNotifier {
     final next = LandscapeHud.values[(landscapeHud.index + 1) % LandscapeHud.values.length];
     setLandscapeHud(next);
     return next;
-  }
-  void setMetric(bool value) {
-    metric = value; _prefs?.setBool('viewer_metric', value); notifyListeners();
   }
   void setTdx(bool value) {
     tdx = value; _prefs?.setBool('viewer_tdx', value); notifyListeners();
@@ -184,6 +206,29 @@ class ViewerSettings extends ChangeNotifier {
   }
   void setTestMode(bool value) {
     testMode = value; _prefs?.setBool('viewer_test_mode', value); notifyListeners();
+  }
+  void setDebugMode(bool value) {
+    debugMode = value; _prefs?.setBool('viewer_debug_mode', value); notifyListeners();
+  }
+  /// 專業模式各區塊開關（key：accel / radar / leads / signals / lateral / events / device / debug_block）
+  void setPro(String key, bool value) {
+    switch (key) {
+      case 'accel': proAccel = value;
+      case 'radar': proRadar = value;
+      case 'leads': proLeads = value;
+      case 'signals': proSignals = value;
+      case 'lateral': proLateral = value;
+      case 'events': proEvents = value;
+      case 'device': proDevice = value;
+      case 'debug_block': proDebugBlock = value;
+      default: return;
+    }
+    _prefs?.setBool('viewer_pro_$key', value);
+    notifyListeners();
+  }
+  void setProRadarFilter(String value) {
+    if (!const ['all', 'moving', 'static'].contains(value)) return;
+    proRadarFilter = value; _prefs?.setString('viewer_pro_radar_filter', value); notifyListeners();
   }
   void setAutoHoldSound(AutoHoldSoundMode value) {
     autoHoldSound = value; _prefs?.setString('viewer_auto_hold_sound', value.name); notifyListeners();

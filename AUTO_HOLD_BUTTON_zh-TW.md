@@ -1,5 +1,7 @@
 # opview Auto Hold 按鈕（暫停 / 恢復 comma 端自動煞車維持）
 
+> **2026-12-01 起**：dplcc、dp0111pre、Candy0707 test 的 opview comma 端邏輯改成共用模組 `system/opview/`（`common.py`、`stream.py`，三個分支同一份），各分支的 webrtcd / serverd / opviewd 只留傳輸層與 HTTP。下文的檔案位置是當時的紀錄，現行位置見 `OPVIEW_PORTING_zh-TW.md` 第 0、1 節。
+
 2026-11-16 新增。適用分支：opview、openpilot-dplcc、openpilot-dp0111pre（dragonpilot 系）、openpilot-test（sunnypilot 系）。
 
 ## 功能

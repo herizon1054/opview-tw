@@ -1,4 +1,4 @@
-# 「車型 3D 辨識」：三線道 3D 模型＋車型辨識（opview v2.0.9）
+# 「3D 道路畫面」：三線道 3D 模型＋車型辨識（opview v2.0.9）
 
 > 狀態：程式完成、單元測試已寫；**尚未在實機編譯與測試**（開發環境無法下載 Flutter / Gradle 相依套件）。
 > 第一次建置請跑 `flutter analyze`、`flutter test`、`flutter build apk`，並看 App 記錄裡的「車種辨識」行。
@@ -7,10 +7,10 @@
 
 | 項目 | 說明 |
 |---|---|
-| 設定 | 顯示設定 →「畫面」→「車型 3D 辨識」（預設關閉）＋「辨識硬體」（自動 / NPU / GPU / CPU）＋「辨識性能」（v2.0.11 起從「性能模式」分組搬到「畫面」） |
+| 設定 | 顯示設定 →「畫面」→「3D 道路畫面」（預設關閉）＋「辨識硬體」（自動 / NPU / GPU / CPU）＋「辨識性能」（v2.0.11 起從「性能模式」分組搬到「畫面」） |
 | 3D 模型 | 開啟後**所有道路畫面**改為追車視角三線道模型：一般畫面（直向 / 橫向，取代相機影像與行駛預測線）、橫向 HUD 吉米 / BMW 經典 / 賓士經典的中央 |
 | 車型辨識 | 手機上跑 EfficientDet-Lite0，辨識 person / bicycle / car / motorcycle / bus / truck，3D 模型畫對應車型 |
-| 平台 | 車型辨識只有 Android（其他平台會自動關閉車型 3D 辨識、切回道路畫面） |
+| 平台 | 車型辨識只有 Android（其他平台會自動關閉 3D 道路畫面、切回道路畫面） |
 | 畫中畫 | 維持相機畫面 |
 
 ## 2. 來源：carrot 的作法（sunnypilot-carrot-wip）
@@ -126,7 +126,7 @@ RTCVideoRenderer.srcObject 的 video track
 - 驗證（離線，`assets/perf_test/frames` 12 張）：Lite0 / Lite1 分數 ≥ 0.1 的框各 43 / 39 個（當時一併驗證的 Lite2 為 34 個），App 解碼結果與原後處理 100% 一致（同類別、分數差 < 0.01、IoU > 0.95）
 - Coral Lite0 與 MediaPipe Lite0 分數平均差約 0.0002（同一模型的不同量化匯出）；預設仍用原本的 MediaPipe Lite0，行為不變
 - 原生端：輸入邊長由輸入張量讀取（320 / 384）；換模型 → 下一張重新載入；比速快取 `auto`、失敗紀錄 `failed`、指定 NPU 的加速器 `npuName` 的鍵加上模型（不同模型分開記）
-- Flutter：`viewer_detector_model`（lite0 / lite1，預設 lite0；舊的 lite2 設定值退回 lite0）→ `detect` 的 `model` 參數；log「車型 3D 辨識硬體」與效能測試報告會寫出模型
+- Flutter：`viewer_detector_model`（lite0 / lite1，預設 lite0；舊的 lite2 設定值退回 lite0）→ `detect` 的 `model` 參數；log「3D 道路畫面的辨識硬體」與效能測試報告會寫出模型
 - 實測（2026-11-22，Redmi Note 17 / QTI SM6225，CPU，離線效能測試）：
 
   | 模型 | 每次推論 | 最高（2 次） | 高（2 次） | 中（1 次） | 平均框數（最高 / 中） |
@@ -279,22 +279,22 @@ point     = ray_calib · (height / ray_calib.z)     // z 向下；height = liveC
 
 ### 3.6 性能不足自動關閉
 
-任一條件成立 → 停止辨識、設定「車型 3D 辨識」自動關閉、恢復相機道路畫面，跳出提示「<原因>，已關閉車型 3D 辨識並切回道路畫面」，設定頁狀態顯示「已自動關閉：<原因>」：
+任一條件成立 → 停止辨識、設定「3D 道路畫面」自動關閉、恢復相機道路畫面，跳出提示「<原因>，已關閉 3D 道路畫面並切回道路畫面」，設定頁狀態顯示「已自動關閉：<原因>」：
 
 | 條件 | 判定 | 提示 |
 |---|---|---|
 | 模型無法載入 | 原生端回傳 `load` 錯誤（記憶體不足、指令集不支援等） | 裝置性能不足或不支援，模型無法載入 |
 | 辨識逾時 | 連續 2 次超過 8 秒 | 裝置性能不足（辨識逾時） |
-| 辨識太慢 | 第 2 張起最近 5 張中位數 > 該辨識性能的門檻（最高 450、高 / 中 900、低 1500 ms）。先自動降一級（最高 → 高 → 中 → 低）並提示「辨識每張約 N 毫秒，車型 3D 辨識已改用辨識性能「X」」，重新取樣；「低」仍超過才關閉 | 裝置性能不足（辨識每張約 N 毫秒） |
+| 辨識太慢 | 第 2 張起最近 5 張中位數 > 該辨識性能的門檻（最高 450、高 / 中 900、低 1500 ms）。先自動降一級（最高 → 高 → 中 → 低）並提示「辨識每張約 N 毫秒，3D 道路畫面已改用辨識性能「X」」，重新取樣；「低」仍超過才關閉 | 裝置性能不足（辨識每張約 N 毫秒） |
 | 3D 畫面太重 | `SchedulerBinding.addTimingsCallback`：每 90 格平均 build + raster > 50 ms（< 20 fps），連續 3 次（約 15 秒） | 裝置性能不足（3D 畫面每格約 N ms） |
-| 非 Android | 無法執行模型 | 此裝置不支援車型 3D 辨識（只支援 Android） |
+| 非 Android | 無法執行模型 | 此裝置不支援 3D 道路畫面（只支援 Android） |
 
 - 第 1 張不算速度（含載入模型與 GPU / CPU 比速）
 - 使用者重新開啟就重新判定；同一次判定只提示一次
 
 ### 3.7 效能測試（v2.0.11，`lib/services/detector_perf.dart`）
 
-顯示設定 → 畫面 → 車型 3D 辨識 → 效能測試 →「開始離線測試」：關閉設定、開新畫面 `OfflinePerfTestPage` 測四種辨識性能，結束後顯示報告（可複製、一鍵套用建議）。**只有離線測試**：開發中曾有「連線實測」（連著 comma 的實際串流），因為要在車上操作、行駛中危險，依使用者需求移除。
+顯示設定 → 畫面 → 3D 道路畫面 → 效能測試（2026-12-01 起只在測試模式顯示）→「開始離線測試」：關閉設定、開新畫面 `OfflinePerfTestPage` 測四種辨識性能，結束後顯示報告（可複製、一鍵套用建議）。**只有離線測試**：開發中曾有「連線實測」（連著 comma 的實際串流），因為要在車上操作、行駛中危險，依使用者需求移除。
 
 | 項目 | 作法 | 理由 |
 |---|---|---|
@@ -310,7 +310,7 @@ point     = ray_calib · (height / ray_calib.z)     // z 向下；height = liveC
 
 **指標（每個模式，兩段合併）**：原生每張（中位數、P90；自動降級看的就是這個）、推論、擷取、一輪（取畫面到拿到結果）、更新間隔（同一段內相鄰兩張結果，跨段不算）與每秒更新、目標存活（`detectorTiming`）、3D 畫面每格（build + raster 平均）、平均框數、張數。
 
-**建議**：通過條件 = 原生中位數 ≤ 門檻 × 0.7、P90 ≤ 門檻（最高 450、高 / 中 900、低 1500 ms）、3D 畫面每格 ≤ 40 ms、至少 4 張、沒有錯誤；通過的模式裡選最高的。都沒通過 → 建議關閉車型 3D 辨識或改用其他辨識硬體。30% 餘裕：離線沒有影像串流的解碼與網路負載，實際行車會比較慢，也讓開車時偶爾變慢不會被自動降級。
+**建議**：通過條件 = 原生中位數 ≤ 門檻 × 0.7、P90 ≤ 門檻（最高 450、高 / 中 900、低 1500 ms）、3D 畫面每格 ≤ 40 ms、至少 4 張、沒有錯誤；通過的模式裡選最高的。都沒通過 → 建議關閉 3D 道路畫面或改用其他辨識硬體。30% 餘裕：離線沒有影像串流的解碼與網路負載，實際行車會比較慢，也讓開車時偶爾變慢不會被自動降級。
 
 ## 4. 與 carrot 的差異（刻意）
 
@@ -348,9 +348,9 @@ point     = ray_calib · (height / ray_calib.z)     // z 向下；height = liveC
 | `assets/perf_test/` | 新增（v2.0.11）：replay.json.gz（rlog 30 秒畫面資料，不含 GPS）、frames/f00–f11.jpg（合成 1280×720 道路畫面）；pubspec.yaml 加入 assets |
 | `lib/selfdrive/ui/onroad/lane_model_view.dart` | 新增：融合、三線道模型 |
 | `lib/selfdrive/ui/onroad/cluster_hud.dart` | ClusterHudView 新增 laneModel / cameraObjects（三種樣式都套用） |
-| `lib/selfdrive/ui/onroad/augmented_road_view.dart` | 一般畫面改 3D、啟停辨識（車型 3D 辨識開啟且有畫面時） |
-| `lib/services/viewer_settings.dart` | `viewer_object_detection`（車型 3D 辨識，預設關）、`viewer_detector_accel`、`viewer_detector_model`（v2.0.13） |
-| `lib/selfdrive/ui/settings/viewer_settings_dialog.dart` | 「畫面」分組：車型 3D 辨識、辨識硬體、辨識性能與說明（v2.0.9 原為「性能模式」分組） |
+| `lib/selfdrive/ui/onroad/augmented_road_view.dart` | 一般畫面改 3D、啟停辨識（3D 道路畫面開啟且有畫面時） |
+| `lib/services/viewer_settings.dart` | `viewer_object_detection`（3D 道路畫面，預設關）、`viewer_detector_accel`、`viewer_detector_model`（v2.0.13） |
+| `lib/selfdrive/ui/settings/viewer_settings_dialog.dart` | 「畫面」分組：3D 道路畫面、辨識硬體、辨識性能與說明（v2.0.9 原為「性能模式」分組） |
 | `test/lane_model_test.dart` | 新增：投影反算、追蹤、融合、攝影機、畫面 |
 | `openpilot-test/openpilot/system/webrtc/webrtcd.py` | comma 端：OpviewTracksReader（radarTracks） |
 | `openpilot-dp0111pre/system/webrtc/webrtcd.py` | comma 端：OpviewTracksReader（liveTracks） |
@@ -361,8 +361,8 @@ comma 端沒更新也能用：三線道模型與車種辨識照常，只是沒�
 ## 6. 驗證清單
 
 1. `flutter test test/lane_model_test.dart test/cluster_hud_test.dart`
-2. 實車：記錄出現「車型 3D 辨識：第 1 張，推論 N ms … 雷達點 N 個」；顯示「無（comma 端 webrtcd 未更新）」表示 comma 端沒更新
-3. 記錄出現「車型 3D 辨識失敗」且 10 秒重試 → 多半是模型被壓縮（檢查 noCompress）或 R8 移除類別（檢查 proguard）
+2. 實車：記錄出現「3D 道路畫面辨識：第 1 張，推論 N ms … 雷達點 N 個」；顯示「無（comma 端 webrtcd 未更新）」表示 comma 端沒更新
+3. 記錄出現「3D 道路畫面辨識失敗」且 10 秒重試 → 多半是模型被壓縮（檢查 noCompress）或 R8 移除類別（檢查 proguard）
 4. 前車距離與 L1 標籤一致；大客車 / 貨車在前方時 L1 改畫對應車種
 5. 手機發熱：關掉「車種辨識」比較耗電
 
@@ -411,7 +411,7 @@ comma 端沒更新也能用：三線道模型與車種辨識照常，只是沒�
   - 畫面資料：每筆 modelV2 一筆（20 Hz），附當時最新的 carState、selfdriveState（舊版用 controlsState）、radarState（含 radarTracks / liveTracks 轉的 opviewTracks）、校準；欄位和 webrtcd 送給 opview 的精簡版相同
   - 影像：依 roadEncodeIdx（qcamera 用 qRoadEncodeIdx）的時間對齊，每秒 10 張（--fps），縮成 1280×720 JPEG
   - 可以接多段、用 --start / --end 只取一段時間；--no-video 只要車道
-- App：顯示設定 → 開發人員選項（連點「關於」3 下解鎖）→ 重播測試。檔案放 `Android/data/org.dragonpilot.opview/files/replay/`
+- App：顯示設定 → 開發人員選項（連點「關於」3 下解鎖）→ 開啟「測試模式」→ 重播測試（2026-12-01 起只在測試模式顯示）。檔案放 `Android/data/org.dragonpilot.opview/files/replay/`
   - 依原本的時間把資料餵給獨立的 UIState（replay = true），3D 畫面與實車同一條路；車型辨識用離線模式辨識當下那張 JPEG
   - 播放 / 暫停、前後 5 秒、拖曳時間軸；右上角小畫面是同一時間的鏡頭影像；上方顯示時間、車速、方向盤、方向燈、轉向角速度與來源
   - 限制：3D 畫面的動畫（轉彎動畫的本車位置）用手機的實際時間，暫停時仍依當下車速前進

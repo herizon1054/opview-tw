@@ -54,7 +54,9 @@ void main() {
     await tester.ensureVisible(info);
     await tester.tap(info);
     await tester.pumpAndSettle();
-    expect(find.textContaining('模型信心度'), findsOneWidget);
+    // 說明一行一個 Text；12-01 加了低速條件，「模型信心度」出現在一般與低速兩行
+    expect(find.textContaining('模型信心度 0.2 以上'), findsOneWidget);
+    expect(find.textContaining('模型信心度 0.5 以上'), findsOneWidget);
     await tester.tap(find.text('知道了'));
     await tester.pumpAndSettle();
     expect(find.textContaining('模型信心度'), findsNothing);

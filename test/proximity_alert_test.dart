@@ -118,4 +118,43 @@ void main() {
     for (var t = 0.0; t < 1; t += .05) { a.update(_in(), nowSec: t); }
     expect(fired, isEmpty);
   });
+
+  // 2026-12-01：低速 1–19 km/h、信心度 ≥ 0.5、車頭 1.5 m 內、持續 0.5 秒 → 語音「注意碰撞」
+  test('low speed 1–19 km/h: prob ≥ 0.5 and < 1.5 m', () {
+    expect(proximityCheck(_in(kph: 10, prob: 0.5))!.low, isTrue);
+    expect(proximityCheck(_in(kph: 10, prob: 0.49)), isNull);
+    expect(proximityCheck(_in(kph: 0.9, prob: 0.9)), isNull);
+    expect(proximityCheck(_in(kph: 1.0, prob: 0.9)), isNotNull);
+    expect(proximityCheck(_in(kph: 19.9, prob: 0.9))!.low, isTrue);
+    expect(proximityCheck(_in(kph: 20.0, prob: 0.9))!.low, isFalse);
+    expect(proximityCheck(_in(kph: 10, prob: 0.9, x: 1.49 + 1.52)), isNotNull);
+    expect(proximityCheck(_in(kph: 10, prob: 0.9, x: 1.51 + 1.52)), isNull);
+    expect(proximityCheck(_in(kph: 10, prob: 0.9, x: 1.8 + 1.52)), isNull); // 原本 2 m 內會成立
+    expect(proximityCheck(_in(kph: 10, prob: 0.9, y: 0.95)), isNull); // 路徑 ±0.9 m 同原本
+  });
+
+  test('low speed fires after 0.5 s, its own 30 s cooldown', () {
+    final x = setup();
+    x.run(0.45, (_) => _in(kph: 10, prob: 0.8)); // 0.00–0.40 s 共 9 幀
+    expect(x.fired, isEmpty);
+    x.run(0.1, (_) => _in(kph: 10, prob: 0.8)); // 0.45、0.50 s
+    expect(x.fired.length, 1);
+    expect(x.fired.single.low, isTrue);
+    x.run(2, (_) => _in(kph: 10, prob: 0.8));
+    expect(x.fired.length, 1); // 30 秒內不再說
+    // 加速到 30 km/h：一般條件，冷卻分開 → 嗶
+    x.run(0.3, (_) => _in(kph: 30, prob: 0.8));
+    expect(x.fired.length, 2);
+    expect(x.fired.last.low, isFalse);
+  });
+
+  test('low speed: a jump restarts the 0.5 s', () {
+    final x = setup();
+    x.run(0.4, (_) => _in(kph: 10, prob: 0.8));
+    x.run(0.05, (_) => _in(kph: 10, prob: 0.8, y: 0.8)); // 橫向漂移 0.7 m → 重新計時
+    x.run(0.4, (_) => _in(kph: 10, prob: 0.8, y: 0.8));
+    expect(x.fired, isEmpty);
+    x.run(0.1, (_) => _in(kph: 10, prob: 0.8, y: 0.8));
+    expect(x.fired.length, 1);
+  });
 }

@@ -36,7 +36,7 @@ void main() {
     expect(find.text('子母畫面 PiP'), findsNothing);
     expect(find.text('亮度跟隨系統'), findsNothing);
     expect(find.byType(Slider), findsNothing);
-    expect(find.text('公制 km/h'), findsOneWidget);
+    expect(find.text('公制 km/h'), findsNothing); // 2026-12-01：單位固定 km/h，沒有開關
     await tester.pumpWidget(const SizedBox.shrink());
     settings.dispose();
   });
@@ -45,7 +45,6 @@ void main() {
     final settings = ViewerSettings();
     await settings.load();
     settings.setLayout(ViewerLayout.detailed);
-    settings.setMetric(false);
     settings.setPip(true);
     settings.setBrightness(.3);
     settings.setHudEvery(1);
@@ -54,7 +53,7 @@ void main() {
     final restored = ViewerSettings();
     await restored.load();
     expect(restored.layout, ViewerLayout.detailed);
-    expect(restored.metric, false);
+    expect(restored.metric, true); // 單位固定 km/h
     expect(restored.pictureInPicture, false); // v23：PiP 功能取消，load() 一律關閉
     expect(restored.brightness, .3);
     expect(restored.hudEvery, 1);

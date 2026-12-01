@@ -5,7 +5,6 @@ from collections.abc import Callable
 import os
 import socket
 import time
-import capnp
 import ctypes
 import gc
 import argparse
@@ -37,116 +36,15 @@ SESSION_TIMEOUT_SECONDS = 300
 # sunnypilot 的 webrtcd 是 upstream 新版（libdatachannel、只聽 127.0.0.1、要求 cameras + enabled、
 # session 300 秒逾時），以下為了讓 opview 能連上所做的相容處理，全部只作用在 opview session，
 # sunnylink / athena 的 livestream（從 127.0.0.1 來）行為與 upstream 相同。
-OPVIEW_PARAM = "OpviewEnabled"
-OPVIEW_CAMERAS = ("road", "wideRoad", "driver")
-# opview 使用的舊 service 名稱 → 這版 sunnypilot（upstream）改名後的名稱。
-# capnp ordinal 與欄位都相同（log.capnp：extrinsicsCalibration @19 :ExtrinsicsCalibration、narrowRoadCameraState @2 :FrameData、
-# cabinCameraState @70 :FrameData），只是名字不同，所以請求時換成新名稱、送出時 type 換回舊名稱，opview 不需修改。
-# 只在舊名稱不存在、新名稱存在時才轉換（其他分支仍用舊名稱時不受影響）。
-OPVIEW_SERVICE_ALIASES = {
-  "liveCalibration": "extrinsicsCalibration",
-  "roadCameraState": "narrowRoadCameraState",
-  "driverCameraState": "cabinCameraState",
-}
-
-
-# opview 已內建 TDX（手機 GPS + TDX API），comma 的 tdx 不再傳給 opview：
-# opview 的請求若帶 tdx（舊版 App）就從 bridge_services_out 拿掉，不訂閱、不轉送，也不會因此回 500。
-# sunnylink / athena（upstream 格式）的請求不受影響。
-OPVIEW_DROPPED_SERVICES = frozenset({"tdx"})
-
-
-def resolve_opview_services(services: list[str]) -> list[str]:
-  out: list[str] = []
-  for s in services:
-    if s not in SERVICE_LIST and OPVIEW_SERVICE_ALIASES.get(s) in SERVICE_LIST:
-      s = OPVIEW_SERVICE_ALIASES[s]
-    if s not in out:
-      out.append(s)
-  return out
-
-
-def opview_outgoing_names(services: list[str]) -> dict[str, str]:
-  """送給 opview 時的 type：新名稱 → opview 認得的舊名稱"""
-  reverse = {new: old for old, new in OPVIEW_SERVICE_ALIASES.items() if old not in SERVICE_LIST}
-  return {s: reverse[s] for s in services if s in reverse}
-
-
-def _r3(values) -> list[float]:
-  return [round(v, 3) for v in values]
-
-
-def _xyz(xyzt) -> dict:
-  return {"x": _r3(xyzt.x), "y": _r3(xyzt.y), "z": _r3(xyzt.z)}
-
-
-def compact_model_v2(model) -> dict:
-  """opview 用的 modelV2 精簡版（移植自 dp0111pre）：只送畫面用到的欄位，數值四捨五入到小數 3 位。
-  完整 to_dict() 約 31 KB / 筆（20 Hz ≈ 5 Mbps），精簡後約 5.6 KB（≈ 0.9 Mbps）。
-  opview 讀的欄位：position.x/y/z、laneLines[].x/y/z、laneLineProbs、roadEdges[].x/y/z、roadEdgeStds、acceleration.x、orientationRate.z[0]、
-  leadsV3[].prob/x/y（近距離警示）
-  （見 opview lib/selfdrive/ui/ui_state.dart applyModelV2）。opview 之後若要用其他欄位，需在這裡一併加上。"""
-  return {
-    "frameId": model.frameId,
-    "position": _xyz(model.position),
-    "laneLines": [_xyz(line) for line in model.laneLines],
-    "laneLineProbs": _r3(model.laneLineProbs),
-    "roadEdges": [_xyz(e) for e in model.roadEdges],
-    "roadEdgeStds": _r3(model.roadEdgeStds),
-    "acceleration": {"x": _r3(model.acceleration.x)},
-    # 本車轉向角速度（opview v2.0.13 車型 3D 辨識：追蹤目標速度扣掉本車轉向、連續車頭角度）：只送 t = 0 那一點
-    "orientationRate": {"z": _r3([model.orientationRate.z[0]] if len(model.orientationRate.z) else [])},
-    # 純視覺前車（近距離警示用：opview 讀 leadsV3[0] 的 x[0] / y[0] / prob）
-    "leadsV3": [{"prob": round(lead.prob, 3), "x": _r3(lead.x), "y": _r3(lead.y)} for lead in model.leadsV3],
-  }
-
-
-# opview 只讀這些欄位（opview lib/selfdrive/ui/ui_state.dart 的 apply* 函式）。其他欄位不送，
-# 省下 to_dict() 產生整個巢狀 dict 與 json.dumps 的 CPU / 記憶體（實測 rlog 每筆 JSON：longitudinalPlan 2.0 KB、
-# carState 1.6 KB、controlsState 1.6 KB、radarState 1.0 KB、roadCameraState 0.6 KB → 各約 0.05–0.3 KB）。
-# key 是 opview 端的 service 名稱（改名前的舊名稱）；欄位不存在的分支就略過該欄位（與 to_dict() 沒有該欄位相同）。
-# 表上沒有的 service 照舊整筆 to_dict()。modelV2 另由 compact_model_v2 處理。
-# 有沒有前車：dragonpilot 舊 cereal 叫 status，openpilot / sunnypilot 新版改名 present（同 @11）。兩個都列，
-# 不存在的那個會略過。只列 status 時新版分支 leadOne 沒有這個欄位，opview 判定「沒有前車」（鎖定框、車距都不見，2026-11-13）。
-OPVIEW_LEAD_FIELDS = ("status", "present", "dRel", "yRel", "vRel", "vLead", "aLeadK", "modelProb", "radar")
-OPVIEW_COMPACT_FIELDS: dict[str, dict[str, Any]] = {
-  "carState": dict.fromkeys(("vEgo", "aEgo", "steeringAngleDeg", "leftBlinker", "rightBlinker", "leftBlindspot",
-                             "rightBlindspot", "gearShifter", "standstill", "gasPressed", "vEgoCluster", "vCruiseCluster")) |
-              {"cruiseState": ("enabled",)},  # opview Auto Hold 按鈕：巡航中不顯示
-  "selfdriveState": dict.fromkeys(("enabled", "experimentalMode", "alertText1", "alertText2", "alertSize",
-                                   "alertStatus", "state", "personality")),  # personality：opview 橫向 HUD（吉米）
-  "controlsState": dict.fromkeys(("vCruiseDEPRECATED",)),
-  "radarState": {"leadOne": OPVIEW_LEAD_FIELDS, "leadTwo": OPVIEW_LEAD_FIELDS},
-  "longitudinalPlan": dict.fromkeys(("allowThrottle",)),
-  # memoryUsagePercent / cpuUsagePercent / maxTempC：opview 橫向 HUD（吉米）的 MEM / CPU / TEMP
-  "deviceState": dict.fromkeys(("deviceType", "started", "memoryUsagePercent", "cpuUsagePercent", "maxTempC")),
-  "liveCalibration": dict.fromkeys(("calStatus", "rpyCalib", "wideFromDeviceEuler", "height")),
-  "roadCameraState": dict.fromkeys(("sensor",)),
-}
-
-
-def _plain(value: Any) -> Any:
-  """capnp 值 → JSON 可序列化的值（與 to_dict() 相同：enum 用名稱字串、list 轉 list）"""
-  if value is None or isinstance(value, (bool, int, float, str)):
-    return value
-  if isinstance(value, (capnp._DynamicListReader, list, tuple)):
-    return [_plain(v) for v in value]
-  if isinstance(value, capnp._DynamicStructReader):
-    return value.to_dict()
-  return str(value)  # _DynamicEnum → 'drive'、'calibrated'…
-
-
-def compact_fields(reader: Any, fields: dict[str, Any] | tuple[str, ...]) -> dict:
-  """只取指定欄位；fields 的值是 tuple 時代表子結構只取那些欄位。不存在的欄位略過。"""
-  out: dict[str, Any] = {}
-  items = fields.items() if isinstance(fields, dict) else ((f, None) for f in fields)
-  for name, sub in items:
-    try:
-      value = getattr(reader, name)
-    except (AttributeError, capnp.KjException):
-      continue
-    out[name] = compact_fields(value, sub) if sub is not None else _plain(value)
-  return out
+# opview 的邏輯（service 別名、精簡欄位、雷達點、eGPU、Auto Hold、專業模式除錯通道、主通道訊息組裝）都在共用模組
+# openpilot/system/opview/（dplcc、dp0111pre、Candy0707 test 用同一份檔案）；這裡只負責 libdatachannel 傳輸、
+# 請求格式轉換與區網存取控制。下面的名稱也從這裡匯出，舊的測試 / 工具照樣可以從 webrtcd 匯入。
+from openpilot.system.opview.common import opview_enabled
+from openpilot.system.opview.stream import (  # noqa: F401
+  OPVIEW_BACKOFF_S, OPVIEW_CAMERAS, OPVIEW_COMPACT_FIELDS, OPVIEW_DEBUG_LABEL, OPVIEW_DROPPED_SERVICES, OPVIEW_LEAD_FIELDS,
+  OPVIEW_MIN_SEND_INTERVAL, OPVIEW_SERVICE_ALIASES, OpviewAutoHoldReader, OpviewDebugLinkLdc, OpviewEgpuReader, OpviewOutgoing,
+  OpviewTracksReader, compact_fields, compact_model_v2, opview_outgoing_names, opview_to_json, resolve_opview_services,
+)
 
 
 class StreamRequestError(Exception):
@@ -311,163 +209,12 @@ class AsyncTaskRunner:
     pass
 
 
-# opview Auto Hold 按鈕：card 寫入的 OpviewAutoHoldState（bit0 可用、bit1 已暫停、bit2 保持中），
-# 附在 carState 訊息的 "opviewAutoHold" 欄位送給 opview。Params 每 0.2 秒最多讀一次。
-OPVIEW_AUTO_HOLD_READ_INTERVAL = 0.2
-
-
-class OpviewAutoHoldReader:
-  def __init__(self):
-    self.params = Params()
-    self.last_read = 0.0
-    self.value: dict[str, bool] = {"available": False, "paused": False, "holding": False}
-
-  def get(self) -> dict[str, bool]:
-    now = time.monotonic()
-    if now - self.last_read >= OPVIEW_AUTO_HOLD_READ_INTERVAL:
-      self.last_read = now
-      try:
-        state = int(self.params.get("OpviewAutoHoldState") or 0)
-      except Exception:
-        state = 0
-      self.value = {"available": bool(state & 1), "paused": bool(state & 2), "holding": bool(state & 4)}
-    return self.value
-
-
-# opview 橫向 HUD 的 eGPU 狀態：附在 deviceState 訊息的 "opviewEgpu" 欄位送給 opview。Params 每 1 秒最多讀一次。
-#   {"present": 偵測到 eGPU, "active": 模型正在 eGPU 上跑, "loading": 大模型載入中, "compiled": 大模型已編譯}
-# sunnypilot 系（chestnut）：present = USB 偵測到 eGPU（modeld helpers.chestnut_present），
-#   loading = ChestnutLoading（大模型載入中），active = ChestnutActive（大模型正在 eGPU 上跑）。
-# 參數不存在（其他分支）一律視為 False，不會丟例外。
-OPVIEW_EGPU_READ_INTERVAL = 1.0
-
-
-class OpviewEgpuReader:
-  def __init__(self):
-    self.params = Params()
-    self.last_read = -OPVIEW_EGPU_READ_INTERVAL
-    self.value: dict[str, bool] = {"present": False, "active": False, "loading": False, "compiled": False}
-
-  def _get_bool(self, key: str) -> bool:
-    try:
-      return bool(self.params.get_bool(key))
-    except Exception:
-      return False
-
-  def get(self) -> dict[str, bool]:
-    now = time.monotonic()
-    if now - self.last_read >= OPVIEW_EGPU_READ_INTERVAL:
-      self.last_read = now
-      present = False
-      try:
-        from openpilot.selfdrive.modeld.helpers import chestnut_present
-        present = bool(chestnut_present())
-      except Exception:
-        present = False
-      loading = self._get_bool("ChestnutLoading")
-      active = self._get_bool("ChestnutActive")
-      self.value = {"present": present or active or loading, "active": active, "loading": loading and not active,
-                    "compiled": True}
-    return self.value
-
-
-# opview 吉米三線道模型（v2.0.9）：雷達點雲精簡版，附在 radarState 訊息的 "opviewTracks" 欄位送給 opview。
-# 用途：讓手機的相機車種辨識目標對到雷達點，40 m 內的位置改用雷達量到的距離 / 橫向。
-# 只送 measured（雷達程式不設 measured 時全部）、前方 0–45 m 的點（opview 只要求 40 m 內準確，多 5 m 給配對容錯），每點 [trackId, dRel, yRel, vRel]
-# 小數 1 位，10 Hz（radarState 20 Hz，隔一筆附一次）。實測 TSS2 rlog 每筆約 7 點、≤ 0.25 KB → ≤ 20 kbps，
-# 約影像串流（5 Mbps）的 0.4%。舊版 opview 會忽略這個欄位；沒有 radarTracks / liveTracks 的分支不附。
-OPVIEW_TRACKS_MAX_D = 45.0
-OPVIEW_TRACKS_INTERVAL = 0.1
-OPVIEW_TRACKS_STALE = 0.5
-
-
-def _opview_measured(p) -> bool | None:
-  """雷達點的 measured；新版 opendbc 把 measured 移進 deprecated 群組（直接讀會 AttributeError）→ None（不提供）"""
-  try:
-    return bool(p.measured)
-  except Exception:
-    return None
-
-
-class OpviewTracksReader:
-  def __init__(self):
-    self.name: str | None = None
-    self.sock = None
-    try:
-      for name in ("radarTracks", "liveTracks"):  # openpilot 新版改名為 radarTracks；dragonpilot 舊 cereal 為 liveTracks
-        if name in SERVICE_LIST:
-          self.name = name
-          break
-      if self.name is not None:
-        self.sock = messaging.sub_sock(self.name, conflate=True)
-    except Exception:
-      self.sock = None
-    self.last_attach = 0.0
-    self.received_at = 0.0
-    self.points: list[list[float]] = []
-    # 診斷（2026-11-20）：每秒附一次 opviewTracksSrc，opview log 可看出 comma 端有沒有收到雷達軌跡、過濾前後各幾點
-    self.last_info = 0.0
-    self.rx = 0     # 這一秒收到幾筆雷達軌跡訊息
-    self.raw = 0    # 最近一筆過濾前的點數
-    self.meas = 0   # 最近一筆 measured 的點數
-    self.err = ""
-
-  def info(self) -> dict | None:
-    """每秒一次的診斷資訊；其他時候 None"""
-    now = time.monotonic()
-    if now - self.last_info < 1.0:
-      return None
-    self.last_info = now
-    out = {"src": self.name or "", "rx": self.rx, "raw": self.raw, "meas": self.meas,
-           "age": round(now - self.received_at, 1) if self.received_at > 0 else -1}
-    if self.err:
-      out["err"] = self.err[:80]
-    self.rx = 0
-    return out
-
-  def get(self) -> list[list[float]] | None:
-    """None = 這次不附（10 Hz 節流或沒有雷達點資料來源）"""
-    if self.sock is None:
-      return None
-    now = time.monotonic()
-    if now - self.last_attach < OPVIEW_TRACKS_INTERVAL:
-      return None
-    self.last_attach = now
-    try:
-      msg = messaging.recv_one_or_none(self.sock)
-      if msg is not None:
-        pts = getattr(msg, self.name).points
-        self.rx += 1
-        self.raw = len(pts)
-        flags = [_opview_measured(p) for p in pts]
-        self.meas = sum(1 for f in flags if f)
-        # 有些 opendbc 不提供 measured（Candy0707/opendbc：measured 移進 deprecated 群組、Toyota 雷達程式也不設；
-        # 點本身已用 VALID / 分數 > 50 篩過），整筆沒有任何 measured 時不用 measured 過濾，否則一個點都送不出去
-        use_meas = self.meas > 0
-        self.points = [[int(p.trackId), round(p.dRel, 1), round(p.yRel, 1), round(p.vRel, 1)]
-                       for p, f in zip(pts, flags)
-                       if (f or not use_meas) and 0.0 < p.dRel <= OPVIEW_TRACKS_MAX_D]
-        self.received_at = now
-        self.err = ""
-    except Exception as e:
-      self.err = repr(e)
-      self.points = []
-    if now - self.received_at > OPVIEW_TRACKS_STALE:
-      self.points = []
-    return self.points
-
-
 class CerealOutgoingMessageProxy(AsyncTaskRunner):
-  # opview：data channel 是可靠、有序的，送出佇列沒有上限。網路（例如 iPhone 熱點）或 comma CPU 跟不上時，
-  # 舊訊息會在佇列裡越積越多、照順序晚到。
-  # 壅塞判斷只用 send() 的回傳值（libdatachannel：True = 立即送出，False = 進了緩衝佇列）。
-  # 刻意「不」呼叫 buffered_amount()：實車 rlog 顯示呼叫它之後 webrtcd 事件迴圈卡死（連線後 CPU 不再增加、
-  # 資料 0 筆、影像只有 1 張），約 12 秒後 SIGSEGV（exitCode -11）。上游 webrtcd / teleoprtc 也只用 is_open() 與 send()。
-  # send() 回 False 後暫停 OPVIEW_BACKOFF_S（SubMaster 只留最新值，恢復後送的就是最新資料）。
-  OPVIEW_BACKOFF_S = 0.2
-  # opview 只在 modelV2（20 Hz）到達時重畫：carState、controlsState 這類 100 Hz 的 service 多送也看不到，
-  # 每個 service 最多約 33 Hz（間隔 30 ms）。20 Hz 以下的 service（含 modelV2）不受影響。
-  OPVIEW_MIN_SEND_INTERVAL = 0.03
+  """主通道（label "data"）送出迴圈。
+  sunnylink / athena：與上游相同，整筆 to_dict()。
+  opview：訊息內容由共用模組 OpviewOutgoing 組裝；這裡只負責 libdatachannel 的壅塞判斷——只看 send() 的回傳值
+  （True = 立即送出，False = 進了緩衝佇列，之後暫停 OPVIEW_BACKOFF_S）。
+  刻意「不」呼叫 buffered_amount()：實車 rlog 顯示呼叫後 webrtcd 事件迴圈卡死，約 12 秒後 SIGSEGV（見共用模組註解）。"""
 
   def __init__(self, services: list[str], enabled: bool = True, opview: bool = False):
     super().__init__()
@@ -475,15 +222,21 @@ class CerealOutgoingMessageProxy(AsyncTaskRunner):
     self.sm = messaging.SubMaster(self.services)
     self.channels = []
     self._enabled = enabled
-    self.opview = opview
-    self.out_names = opview_outgoing_names(self.services) if opview else {}
     self.skipped = 0
     self.congested_since: float | None = None
     self.backoff_until = 0.0
-    self.last_sent: dict[str, float] = {}
-    self.auto_hold = OpviewAutoHoldReader() if opview else None
-    self.egpu = OpviewEgpuReader() if opview else None
-    self.tracks = OpviewTracksReader() if opview else None
+    self.opview: OpviewOutgoing | None = OpviewOutgoing(self.services, OpviewDebugLinkLdc) if opview else None
+    # 專業模式除錯通道（StreamSession 接到 "opviewDebug" 通道時 attach）
+    self.debug = self.opview.debug if self.opview is not None else None
+
+  # 舊程式 / 測試用的屬性（實際狀態在 OpviewOutgoing）
+  @property
+  def out_names(self) -> dict[str, str]:
+    return self.opview.out_names if self.opview is not None else {}
+
+  @property
+  def last_sent(self) -> dict[str, float]:
+    return self.opview.last_sent if self.opview is not None else {}
 
   def add_channel(self, channel):
     self.channels.append(channel)
@@ -492,21 +245,12 @@ class CerealOutgoingMessageProxy(AsyncTaskRunner):
     self._enabled = enable
 
   def to_json(self, msg_content: Any):
-    if isinstance(msg_content, capnp._DynamicStructReader):
-      msg_dict = msg_content.to_dict()
-    elif isinstance(msg_content, capnp._DynamicListReader):
-      msg_dict = [self.to_json(msg) for msg in msg_content]
-    elif isinstance(msg_content, bytes):
-      msg_dict = msg_content.decode()
-    else:
-      msg_dict = msg_content
-
-    return msg_dict
+    return opview_to_json(msg_content)
 
   def update(self):
     # this is blocking in async context...
     self.sm.update(0)
-    if self.opview:
+    if self.opview is not None:
       self._update_opview()
       return
     for service, updated in self.sm.updated.items():
@@ -522,13 +266,23 @@ class CerealOutgoingMessageProxy(AsyncTaskRunner):
         channel.send(encoded_msg)
 
   def _update_opview(self):
+    now = time.monotonic()
+    debug = self.debug
+    if debug.active:
+      debug.note_loop(now)
+      debug.tick(now)
     open_channels = [ch for ch in self.channels if ch.is_open()]
     if not open_channels:
       return
-    now = time.monotonic()
+    # 除錯通道狀態走主通道（除錯通道斷掉 / 卡住時手機仍看得到原因）
+    health = debug.health(now)
+    if health is not None:
+      for channel in open_channels:
+        channel.send(health)
     n_updated = sum(1 for updated in self.sm.updated.values() if updated)
     if now < self.backoff_until:
       self.skipped += n_updated
+      debug.note_skipped(n_updated)
       return
     if self.congested_since is not None:
       self.logger.warning("opview data channel recovered after %.1fs, dropped %d messages", now - self.congested_since, self.skipped)
@@ -538,40 +292,20 @@ class CerealOutgoingMessageProxy(AsyncTaskRunner):
     for service, updated in self.sm.updated.items():
       if not updated:
         continue
-      if now - self.last_sent.get(service, 0.0) < self.OPVIEW_MIN_SEND_INTERVAL:
+      enc = self.opview.encode(self.sm, service, now)
+      if enc is None:
         continue
-      self.last_sent[service] = now
-      out_name = self.out_names.get(service, service)
-      if service == "modelV2":
-        msg_dict = compact_model_v2(self.sm[service])
-      elif out_name in OPVIEW_COMPACT_FIELDS:
-        msg_dict = compact_fields(self.sm[service], OPVIEW_COMPACT_FIELDS[out_name])
-        if out_name == "carState" and self.auto_hold is not None:
-          msg_dict["opviewAutoHold"] = self.auto_hold.get()
-        elif out_name == "deviceState" and self.egpu is not None:
-          msg_dict["opviewEgpu"] = self.egpu.get()
-        elif out_name == "radarState" and self.tracks is not None:
-          tracks = self.tracks.get()
-          if tracks is not None:
-            msg_dict["opviewTracks"] = tracks
-          info = self.tracks.info()
-          if info is not None:
-            msg_dict["opviewTracksSrc"] = info
-      else:
-        msg_dict = self.to_json(self.sm[service])
-      mono_time, valid = self.sm.logMonoTime[service], self.sm.valid[service]
-      outgoing_msg = {"type": out_name, "logMonoTime": mono_time, "valid": valid, "data": msg_dict}
-      encoded_msg = json.dumps(outgoing_msg).encode()
       sent_now = True
       for channel in open_channels:
-        if channel.send(encoded_msg) is False:
+        if channel.send(enc[1]) is False:
           sent_now = False
       if not sent_now:
         # 已進入緩衝佇列：這一筆仍會送達，之後暫停一下讓佇列消化
-        self.backoff_until = now + self.OPVIEW_BACKOFF_S
+        self.backoff_until = now + OPVIEW_BACKOFF_S
         if self.congested_since is None:
           self.congested_since = now
-          self.logger.warning("opview data channel congested, backing off %.1fs", self.OPVIEW_BACKOFF_S)
+          self.logger.warning("opview data channel congested, backing off %.1fs", OPVIEW_BACKOFF_S)
+          debug.note_congested()
         return
 
   async def run(self):
@@ -723,6 +457,8 @@ class StreamSession:
     if len(body.bridge_services_out) > 0:
       self.outgoing_bridge = CerealOutgoingMessageProxy(body.bridge_services_out, self.enabled, opview=is_opview)
     self.bitrate_controller = LivestreamBitrateController(self.stream.get_receiver_report_stats, self.params, self.enabled)
+    if self.outgoing_bridge is not None and self.outgoing_bridge.debug is not None:
+      self._hook_opview_debug_channel(self.outgoing_bridge.debug)
 
     self.run_task: asyncio.Task | None = None
     self._cleanup_lock = asyncio.Lock()
@@ -732,6 +468,29 @@ class StreamSession:
       "New stream session (%s), video cameras %s, video enabled %s, incoming services %s, outgoing services %s, opview %s",
       self.identifier, [t.id for t in self.video_tracks], body.enabled, body.bridge_services_in, body.bridge_services_out, is_opview,
     )
+
+  def _hook_opview_debug_channel(self, debug: OpviewDebugLinkLdc):
+    """opview 專業除錯模式：手機另外開的 "opviewDebug" 通道。
+    teleoprtc 只接 label "data" 的通道，其他通道被忽略；libdatachannel 的 on_data_channel 只能設一個回呼，
+    所以包一層：opviewDebug 交給 OpviewDebugLinkLdc，其他照舊交給 teleoprtc 原本的處理（直接覆蓋會讓主通道失效）。"""
+    try:
+      loop = asyncio.get_running_loop()
+    except RuntimeError:
+      logging.getLogger("webrtcd").warning("opview debug channel disabled: no running event loop")
+      return
+    teleoprtc_handler = self.stream._on_incoming_datachannel
+
+    def on_data_channel(channel):
+      try:
+        label = channel.label()
+      except Exception:
+        label = ""
+      if label == OPVIEW_DEBUG_LABEL:
+        debug.attach(channel, loop)
+      else:
+        teleoprtc_handler(channel)
+
+    self.stream.peer_connection.on_data_channel(on_data_channel)
 
   def start(self):
     self.run_task = asyncio.create_task(self.run())
@@ -1013,7 +772,7 @@ class WebrtcdHandler(BaseHTTPRequestHandler):
     remote_is_local = self._remote_is_local()
 
     try:
-      if not remote_is_local and not self.server.params.get_bool(OPVIEW_PARAM):
+      if not remote_is_local and not opview_enabled(self.server.params):
         # 只有開啟 opview 時才接受區網連線；未開啟時與 upstream 一樣只服務 localhost（sunnylink / athena）
         result = _json_response({"error": "forbidden", "message": "LAN access requires opview to be enabled"}, status=403)
       elif allowed is None:
@@ -1134,7 +893,7 @@ def main():
   # 必須在 webrtcd_thread 建立 HTTP / asyncio / libdatachannel 執行緒之前
   arenas_limited = limit_malloc_arenas()
   parser = argparse.ArgumentParser(description="WebRTC daemon")
-  # opview：手機在區網直接連 :5001，所以聽所有介面；非 localhost 的請求在 _dispatch_request 依 OpviewEnabled 擋下
+  # opview：手機在區網直接連 :5001，所以聽所有介面；非 localhost 的請求在 _dispatch_request 依 opview 開關（opview_enabled：OpviewEnabled / dp_dev_opview）擋下
   parser.add_argument("--host", type=str, default="0.0.0.0", help="Host to listen on")
   parser.add_argument("--port", type=int, default=5001, help="Port to listen on")
   args = parser.parse_args()

@@ -21,6 +21,12 @@
 // 位置在 4–10 m 之間左右亂跳（雷達同時沒有目標、駕駛沒有煞車），最長連續 0.25 秒落在路線內；
 // 9 段中模型在距離門檻內、0.2–0.5 的幀都不在路線上（012：左側 4.5 m、機率 0.06–0.08），都不會觸發。尚無「真的低信心近距離車輛」的樣本，觸發率待實車確認。
 //
+// 低速追加（2026-12-01 依使用者，沒有另外的開關，跟著「近距離警示」）：
+//   本車 1–19 km/h（1 ≤ 車速 < 20）、視覺信心度 prob ≥ 0.5、車頭到目標 < 1.5 m、條件持續 0.5 秒，
+//   其他條件同上（預測路線 ±0.9 m、橫向位置漂移 ≤ 0.6 m、每幀距離變化 ≤ 2 m、2 秒沒資料重置）。
+//   觸發時語音「注意碰撞」（語速同起步提醒，不看起步提醒的聲音開關）；冷卻 30 秒與一般近距離警示各自計算。
+//   車速跨過 20 km/h（換成另一組條件）時重新計時。
+//
 // 需要 comma 端 webrtcd 的精簡 modelV2 帶 leadsV3（見 PROXIMITY_ALERT_zh-TW.md）；
 // 沒有 leadsV3 時不會觸發。僅供參考，不會控制車輛。
 
@@ -33,7 +39,9 @@ class ProximityTarget {
   final double y; // 橫向（m，模型座標：右為正）
   final double dRel; // 車頭到目標（m）= x − 1.52
   final double prob;
-  const ProximityTarget({required this.x, required this.y, required this.dRel, required this.prob});
+  /// 低速（1–19 km/h）那組條件觸發：語音「注意碰撞」
+  final bool low;
+  const ProximityTarget({required this.x, required this.y, required this.dRel, required this.prob, this.low = false});
 }
 
 /// 模型輸入（從 UIState 取出，方便測試）
@@ -56,6 +64,13 @@ double proximityMaxDist(double kph) {
   final f = ((kph - proximityMinKph) / (proximityMaxKph - proximityMinKph)).clamp(0.0, 1.0).toDouble();
   return proximityDistAtMin + f * (proximityDistAtMax - proximityDistAtMin);
 }
+// 低速追加（2026-12-01）
+const proximityLowMinKph = 1.0;
+const proximityLowMaxKph = 20.0; // 不含（20 km/h 起是一般條件）
+const proximityLowMinProb = 0.5;
+const proximityLowMaxDist = 1.5; // 2026-12-01 03:06：2 m → 1.5 m
+const proximityLowHoldSec = 0.5;
+
 const radarToCamera = 1.52; // selfdrive/controls/radard.py：RADAR_TO_CAMERA
 const proximityPathHalfWidth = 0.9;
 
@@ -78,16 +93,17 @@ double? interp(List<double> xs, List<double> ys, double x) {
 ProximityTarget? proximityCheck(ProximityInput m) {
   if (!m.vEgo.isFinite) return null;
   final kph = m.vEgo * 3.6;
-  if (kph < proximityMinKph || kph > proximityMaxKph) return null;
+  final low = kph >= proximityLowMinKph && kph < proximityLowMaxKph;
+  if (!low && (kph < proximityMinKph || kph > proximityMaxKph)) return null;
   final x = m.leadX, y = m.leadY, p = m.leadProb;
   if (x == null || y == null || p == null || !x.isFinite || !y.isFinite || !p.isFinite) return null;
-  if (p < proximityMinProb) return null;
+  if (p < (low ? proximityLowMinProb : proximityMinProb)) return null;
   final d = x - radarToCamera;
-  if (x <= 0 || d >= proximityMaxDist(kph)) return null;
+  if (x <= 0 || d >= (low ? proximityLowMaxDist : proximityMaxDist(kph))) return null;
   // 模型路徑同距離處 ±0.9 m
   final c = interp(m.pathX, m.pathY, x);
   if (c == null || (y - c).abs() > proximityPathHalfWidth) return null;
-  return ProximityTarget(x: x, y: y, dRel: d, prob: p);
+  return ProximityTarget(x: x, y: y, dRel: d, prob: p, low: low);
 }
 
 class ProximityAlert extends ChangeNotifier {
@@ -120,6 +136,8 @@ class ProximityAlert extends ChangeNotifier {
   int _count = 0; // 條件連續成立的幀數
   ProximityTarget? _first, _prev; // 這段持續期間的第一幀 / 上一幀
   double? _beepAt; // 上次嗶的時間
+  double? _voiceAt; // 上次低速語音「注意碰撞」的時間
+  double _firstAt = 0; // 這段持續期間第一幀的時間
   double _last = -1;
   ProximityTarget? _target;
   double _shownUntil = -1;
@@ -132,6 +150,7 @@ class ProximityAlert extends ChangeNotifier {
     _count = 0;
     _first = _prev = null;
     _beepAt = null;
+    _voiceAt = null;
     _target = null;
     _shownUntil = -1;
   }
@@ -147,20 +166,31 @@ class ProximityAlert extends ChangeNotifier {
     if (t != null) {
       // 位置跳動（模型假目標的特徵）→ 從這一幀重新計時
       final f = _first, pv = _prev;
+      // 車速跨過 20 km/h（換成另一組條件）也重新計時
       if (f != null && pv != null &&
-          ((t.y - f.y).abs() > maxLatDrift || (t.dRel - pv.dRel).abs() > maxStepD)) {
+          ((t.y - f.y).abs() > maxLatDrift || (t.dRel - pv.dRel).abs() > maxStepD || t.low != f.low)) {
         _count = 0;
       }
-      if (_count == 0) _first = t;
+      if (_count == 0) {
+        _first = t;
+        _firstAt = now;
+      }
       _prev = t;
       _count++;
-      if (_count >= holdFrames) {
+      // 一般：連續 5 幀；低速：持續 0.5 秒（至少 2 幀）
+      final held = t.low ? _count >= 2 && now - _firstAt >= proximityLowHoldSec - 1e-6 : _count >= holdFrames;
+      if (held) {
         _target = t;
         _shownUntil = now + showAfter;
-        if (_beepAt == null || now - _beepAt! >= beepCooldown) {
-          _beepAt = now;
-          debugPrint('[opview] 近距離警示：低信心目標 ${t.dRel.toStringAsFixed(1)} m、機率 ${t.prob.toStringAsFixed(2)}、'
-              '橫向 ${t.y.toStringAsFixed(2)} m、本車 ${(m.vEgo * 3.6).round()} km/h');
+        final lastAt = t.low ? _voiceAt : _beepAt;
+        if (lastAt == null || now - lastAt >= beepCooldown) {
+          if (t.low) {
+            _voiceAt = now;
+          } else {
+            _beepAt = now;
+          }
+          debugPrint('[opview] 近距離警示${t.low ? '（低速，語音「注意碰撞」）' : ''}：目標 ${t.dRel.toStringAsFixed(1)} m、'
+              '機率 ${t.prob.toStringAsFixed(2)}、橫向 ${t.y.toStringAsFixed(2)} m、本車 ${(m.vEgo * 3.6).round()} km/h');
           _events.add(t);
         }
       }

@@ -15,6 +15,8 @@ import 'package:opview/services/assistant/gemini_config.dart';
 import 'package:opview/services/assistant/road_capture.dart';
 import 'package:opview/services/assistant/voice_assistant.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
+import 'package:opview/services/viewer_settings.dart' show LandscapeHud;
+import 'cluster_hud.dart' show BenzGeometry, clusterUnit;
 
 const _listenColor = Color(0xFF29B6F6);
 const _thinkColor = Color(0xFFFFB300);
@@ -325,7 +327,30 @@ class AssistantOverlay extends StatelessWidget {
   final bool showMic;
   /// 直向：語音按鈕與 REC 都在下方 PortraitPanel 的語音按鈕裡，這裡不顯示
   final bool portrait;
-  const AssistantOverlay({super.key, required this.showMic, required this.portrait});
+  /// 橫向 HUD（jimmy / bmw / benz / lambo）時傳入樣式：麥克風鈕改放左上角、避開各 HUD 的資訊（2026-11-26）；
+  /// null = 一般道路畫面（維持左側中間）
+  final LandscapeHud? hudStyle;
+  const AssistantOverlay({super.key, required this.showMic, required this.portrait, this.hudStyle});
+
+  /// 麥克風鈕直徑（dp）：9 + 44 + 9
+  static const micDiameter = 62.0;
+
+  /// 各 HUD 左上角放麥克風鈕的左邊距（dp，頂端 4 dp）。依各 HUD 的版面計算，避開：
+  ///   - 手機狀態列左上的時鐘（約 55–90 dp）
+  ///   - 吉米：左上「SPEED」、下方 MEM / CPU、斜框線、上方中央圖示列 → 放在 SPEED 與中央圖示列之間
+  ///   - BMW：左錶框上方（只會碰到錶框外的裝飾斜線，不碰數字）
+  ///   - 賓士：左車速錶外圈右上方、上方資訊框左側（圓鈕與錶圈不相交）
+  ///   - 藍寶堅尼：最左上角（左錶上方的溫度字在錶心正上方，不重疊）
+  static double hudLeft(LandscapeHud style, Size size) {
+    final u = clusterUnit(size);
+    return switch (style) {
+      LandscapeHud.jimmy => u * .225,
+      LandscapeHud.bmw => u * .13,
+      LandscapeHud.benz => (() { final g = BenzGeometry(size); return g.left.dx + g.r * .17; })(),
+      LandscapeHud.lambo => 8.0,
+      LandscapeHud.off => 12.0,
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -339,6 +364,8 @@ class AssistantOverlay extends StatelessWidget {
         final rec = cap.recording.value != null;
         final phase = va.phase.value;
         final mic = showMic && enabled;
+        final hs = hudStyle;
+        if (hs != null && hs != LandscapeHud.off) return _hudLayout(context, hs, va, cap, rec, phase, mic);
         final children = <Widget>[
           if (rec) _RecChip(seconds: cap.elapsed.value, onTap: () => cap.stopRecording()),
           // 沒有圓鈕時（側欄顯示中）處理狀態只能看這個標籤
@@ -363,6 +390,48 @@ class AssistantOverlay extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+
+  /// 橫向 HUD：左上角原尺寸麥克風鈕；錄影時計時疊在鈕的下半部（右邊在賓士會碰到上方資訊框），
+  /// 處理狀態（聆聽中 / 回答）暫時顯示在下方。不放在左側中間（會擋到車速表）。
+  Widget _hudLayout(BuildContext context, LandscapeHud style, VoiceAssistant va, RoadCapture cap, bool rec,
+      AssistantPhase phase, bool mic) {
+    final busy = phase != AssistantPhase.idle;
+    if (!mic && !rec && !busy) return const SizedBox.shrink();
+    // 用 HUD 本身的尺寸（側欄顯示時比螢幕窄；MediaQuery 是整個螢幕，位置會偏）
+    return LayoutBuilder(builder: (context, c) {
+      final screen = MediaQuery.sizeOf(context);
+      final size = Size(c.maxWidth.isFinite ? c.maxWidth : screen.width, c.maxHeight.isFinite ? c.maxHeight : screen.height);
+      return _hudColumn(style, size, va, cap, rec, phase, mic, busy);
+    });
+  }
+
+  Widget _hudColumn(LandscapeHud style, Size size, VoiceAssistant va, RoadCapture cap, bool rec,
+      AssistantPhase phase, bool mic, bool busy) {
+    final recChip = _RecChip(seconds: cap.elapsed.value, onTap: () => cap.stopRecording(), compact: true);
+    return Align(
+      alignment: Alignment.topLeft,
+      child: Padding(
+        padding: EdgeInsets.only(left: hudLeft(style, size), top: 4),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (mic)
+            Stack(clipBehavior: Clip.none, alignment: Alignment.bottomCenter, children: [
+              _RoundMic(phase: phase, onTap: va.trigger),
+              // 錄影計時疊在鈕的下半部、不超出鈕的範圍（外面在 BMW 會蓋到「220」、賓士會碰到錶圈）
+              if (rec) Positioned(bottom: -2, child: recChip),
+            ])
+          else if (rec)
+            recChip,
+          if (busy) ...[
+            const SizedBox(height: 6),
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: size.width * .3 < 200 ? 200 : size.width * .3),
+              child: _PhaseChip(phase: phase, label: va.label.value, compact: true),
+            ),
+          ],
+        ]),
+      ),
     );
   }
 }
@@ -390,7 +459,9 @@ class _RoundMic extends StatelessWidget {
 class _RecChip extends StatelessWidget {
   final int seconds;
   final VoidCallback onTap;
-  const _RecChip({required this.seconds, required this.onTap});
+  /// HUD 用：只有紅點與時間（不寫 REC、沒有停止圖示），約 60 dp 寬，疊在麥克風鈕下半部
+  final bool compact;
+  const _RecChip({required this.seconds, required this.onTap, this.compact = false});
 
   @override
   Widget build(BuildContext context) => Material(
@@ -403,14 +474,17 @@ class _RecChip extends StatelessWidget {
             onTap();
           },
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 10, vertical: compact ? 3 : 5),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
               _RecDot(seconds: seconds),
-              const SizedBox(width: 6),
-              Text('REC ${_mmss(seconds)}', style: const TextStyle(color: Colors.white, fontSize: 14,
-                  fontWeight: FontWeight.w600, fontFeatures: [FontFeature.tabularFigures()])),
-              const SizedBox(width: 6),
-              const Icon(Icons.stop_rounded, size: 18, color: Colors.white70),
+              SizedBox(width: compact ? 4 : 6),
+              Text(compact ? _mmss(seconds) : 'REC ${_mmss(seconds)}', style: TextStyle(color: Colors.white,
+                  fontSize: compact ? 13 : 14, fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()])),
+              if (!compact) ...[
+                const SizedBox(width: 6),
+                const Icon(Icons.stop_rounded, size: 18, color: Colors.white70),
+              ],
             ]),
           ),
         ),
@@ -420,7 +494,9 @@ class _RecChip extends StatelessWidget {
 class _PhaseChip extends StatelessWidget {
   final AssistantPhase phase;
   final String? label;
-  const _PhaseChip({required this.phase, this.label});
+  /// HUD 用：字小一點、最多兩行（回答很長時不會蓋住整個儀表）
+  final bool compact;
+  const _PhaseChip({required this.phase, this.label, this.compact = false});
 
   @override
   Widget build(BuildContext context) {
@@ -435,8 +511,9 @@ class _PhaseChip extends StatelessWidget {
       decoration: BoxDecoration(color: Colors.black.withAlpha(0xB0), borderRadius: BorderRadius.circular(14),
           border: Border.all(color: color, width: 1.5)),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        child: Text(text, style: TextStyle(color: color, fontSize: 16, fontWeight: FontWeight.w700)),
+        padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12, vertical: compact ? 4 : 6),
+        child: Text(text, maxLines: compact ? 2 : null, overflow: compact ? TextOverflow.ellipsis : null,
+            style: TextStyle(color: color, fontSize: compact ? 13 : 16, fontWeight: FontWeight.w700)),
       ),
     ));
   }

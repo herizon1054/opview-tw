@@ -37,6 +37,7 @@ import 'package:opview/services/parking/parking_config.dart';
 import 'package:opview/services/parking/parking_quota_store.dart' show parkingGate, parkingApi;
 import 'package:opview/services/parking/parking_startup.dart';
 
+import 'tdx_auth.dart';
 import 'tdx_traffic_core.dart';
 
 const _host = 'tdx.transportdata.tw';
@@ -149,7 +150,7 @@ class TdxTrafficService {
     }
   }
 
-  String get _credKey => '${_config.clientId.trim()}\u0000${_config.clientSecret.trim()}';
+  String get _credKey => '${cleanTdxCredential(_config.clientId)}\u0000${cleanTdxCredential(_config.clientSecret)}';
 
   Future<void> _startGps(int gen) async {
     try {
@@ -600,7 +601,10 @@ class TdxTrafficService {
     } catch (e) {
       if (_online != false) debugPrint('[tdx] 離線或失敗（$e），60 秒後再試');
       final m = '$e';
-      _lastErr = RegExp(r'HTTP (400|401|403)\b').hasMatch(m) ? 'TDX 金鑰錯誤或未授權'
+      // Token 失敗：依 Keycloak 錯誤代碼給訊息（與停車查詢相同），並清掉快取的 token
+      if (e is TdxTokenException) _token = null;
+      _lastErr = e is TdxTokenException ? e.message
+          : RegExp(r'HTTP (400|401|403)\b').hasMatch(m) ? 'TDX 金鑰錯誤或未授權'
           : m.contains('HTTP 429') ? 'TDX 額度已滿'
           : m.contains('HTML') ? 'TDX 拒絕存取'
           : m.contains('HTTP ') ? 'TDX 回應異常' : '無網路';
@@ -615,15 +619,20 @@ class TdxTrafficService {
   Future<String> _getToken() async {
     final key = _credKey;
     if (_token != null && _tokenFor == key && DateTime.now().isBefore(_tokenUntil)) return _token!;
-    final req = http.Request('POST', Uri.https(_host, '/auth/realms/TDXConnect/protocol/openid-connect/token'))
+    final req = http.Request('POST', Uri.https(_host, tdxTokenPath))
       ..headers['User-Agent'] = _ua
       ..bodyFields = {
         'grant_type': 'client_credentials',
-        'client_id': _config.clientId.trim(),
-        'client_secret': _config.clientSecret.trim(),
+        'client_id': cleanTdxCredential(_config.clientId),
+        'client_secret': cleanTdxCredential(_config.clientSecret),
       };
     final res = await http.Response.fromStream(await _http().send(req).timeout(const Duration(seconds: 15)));
-    if (res.statusCode != 200) throw HttpException('Token HTTP ${res.statusCode}');
+    if (res.statusCode != 200) {
+      // 只記 Keycloak 的錯誤代碼與英文說明，不記金鑰
+      final (code, desc) = parseTdxTokenError(res.body);
+      debugPrint('[tdx] Token HTTP ${res.statusCode}${code.isEmpty ? '' : ' $code'}${desc.isEmpty ? '' : '（$desc）'}');
+      throw TdxTokenException(res.statusCode, code, desc);
+    }
     final j = jsonDecode(res.body) as Map;
     final tok = j['access_token'], exp = j['expires_in'];
     if (tok is! String) throw const HttpException('Token 格式異常');

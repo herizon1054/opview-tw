@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../tdx/tdx_auth.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -57,8 +58,9 @@ class ParkingConfig extends ChangeNotifier {
       }),
     );
     enabled = on;
-    clientId = id.trim();
-    clientSecret = secret.trim();
+    // 去掉所有空白 / 換行 / 全形空白 / 零寬字元（複製貼上常夾帶；v2.0.16）
+    clientId = cleanTdxCredential(id);
+    clientSecret = cleanTdxCredential(secret);
     city = selectedCity;
     radius = selectedRadius;
     notifyListeners();

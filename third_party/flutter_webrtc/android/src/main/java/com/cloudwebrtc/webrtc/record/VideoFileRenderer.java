@@ -1,19 +1,30 @@
 // Modifications by Signify, Copyright 2025, Signify Holding -  SPDX-License-Identifier: MIT
+// opview 修改（v2.0.16，說明見 third_party/flutter_webrtc/OPVIEW_PATCH_zh-TW.md「2. 錄影」）：
+//   1. 編碼器初始化移到 render thread 非同步進行：原本在 onFrame（WebRTC 解碼執行緒）裡同步試遍所有設定，
+//      會卡住解碼與主執行緒的 VideoTrack.addSink（log：Probable deadlock … nativeAddSink，畫面凍結 3～4 秒）。
+//   2. 逐一嘗試手機上所有支援 Surface 輸入的 H.264 編碼器（硬體優先，再軟體），每種最多幾組解析度 / 位元率，
+//      失敗時完整釋放 encoder / surface / EGL surface，不會殘留佔住硬體編碼器。
+//   3. 用 org.webrtc.Logging 記錄（會經 flutter_webrtc 的 injectable logger 進到 opview log），找得到失敗原因。
+//   4. 編碼器還沒好 / 失敗時直接丟掉畫面，不再排隊；render thread 落後超過 3 張也丟，避免記憶體堆積。
+//   5. release 時一定釋放 MediaMuxer（原本 muxer 沒啟動就不釋放）；GL drawer 在 EGL 釋放前先釋放。
+//   音訊部分（opview 不錄音）未修改。
 
 package com.cloudwebrtc.webrtc.record;
 
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
-import android.util.Log;
+import android.util.Range;
 import android.view.Surface;
 
 import org.webrtc.EglBase;
 import org.webrtc.GlRectDrawer;
+import org.webrtc.Logging;
 import org.webrtc.VideoFrame;
 import org.webrtc.VideoFrameDrawer;
 import org.webrtc.VideoSink;
@@ -21,14 +32,11 @@ import org.webrtc.audio.JavaAudioDeviceModule;
 import org.webrtc.audio.JavaAudioDeviceModule.SamplesReadyCallback;
 
 import java.io.IOException;
-import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
 
 class VideoFileRenderer implements VideoSink, SamplesReadyCallback {
     private static final String TAG = "VideoFileRenderer";
@@ -38,17 +46,22 @@ class VideoFileRenderer implements VideoSink, SamplesReadyCallback {
     private final Handler audioThreadHandler;
     private int outputFileWidth = -1;
     private int outputFileHeight = -1;
-    private ByteBuffer[] encoderOutputBuffers;
     private ByteBuffer[] audioInputBuffers;
     private ByteBuffer[] audioOutputBuffers;
     private EglBase eglBase;
     private final EglBase.Context sharedContext;
     private VideoFrameDrawer frameDrawer;
 
-    // TODO: these ought to be configurable as well
     private static final String MIME_TYPE = "video/avc";    // H.264 Advanced Video Coding
-    private static final int FRAME_RATE = 30;               // 30fps
+    private static final int FRAME_RATE = 30;
     private static final int IFRAME_INTERVAL = 5;           // 5 seconds between I-frames
+
+    // 編碼器狀態：0 還沒開始、1 初始化中、2 可以錄、3 失敗（之後的畫面全部丟掉）
+    private static final int ENC_IDLE = 0, ENC_INIT = 1, ENC_READY = 2, ENC_FAILED = 3;
+    private volatile int encState = ENC_IDLE;
+    private final AtomicInteger pendingFrames = new AtomicInteger();
+    private static final int MAX_PENDING_FRAMES = 3;
+    private boolean drawErrorLogged = false;
 
     private final MediaMuxer mediaMuxer;
     private MediaCodec encoder;
@@ -56,10 +69,13 @@ class VideoFileRenderer implements VideoSink, SamplesReadyCallback {
     private MediaCodec.BufferInfo audioBufferInfo;
     private int trackIndex = -1;
     private int audioTrackIndex;
-    private boolean isRunning = true;
+    private volatile boolean isRunning = true;
     private GlRectDrawer drawer;
     private Surface surface;
     private MediaCodec audioEncoder;
+    private volatile boolean muxerStarted = false;
+    private long videoFrameStart = 0;
+    private long presTime = 0L;
 
     VideoFileRenderer(String outputFile, final EglBase.Context sharedContext, boolean withAudio) throws IOException {
         renderThread = new HandlerThread(TAG + "RenderThread");
@@ -76,256 +92,220 @@ class VideoFileRenderer implements VideoSink, SamplesReadyCallback {
         bufferInfo = new MediaCodec.BufferInfo();
         this.sharedContext = sharedContext;
 
-        // Create a MediaMuxer.  We can't add the video track and start() the muxer here,
-        // because our MediaFormat doesn't have the Magic Goodies.  These can only be
-        // obtained from the encoder after it has started processing data.
-        mediaMuxer = new MediaMuxer(outputFile,
-                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        // MediaMuxer：要等編碼器送出輸出格式後才能 addTrack / start
+        mediaMuxer = new MediaMuxer(outputFile, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
 
         audioTrackIndex = withAudio ? -1 : 0;
     }
-    private boolean tryConfigureEncoder(EncoderConfig config) {
+
+    // ---------------- 編碼器選擇 ----------------
+
+    private static boolean isSoftwareCodec(MediaCodecInfo info) {
+        if (Build.VERSION.SDK_INT >= 29) return info.isSoftwareOnly();
+        String n = info.getName().toLowerCase();
+        return n.startsWith("omx.google.") || n.startsWith("c2.android.") || !n.startsWith("omx.") && !n.startsWith("c2.");
+    }
+
+    /** 手機上所有可用 Surface 輸入的 H.264 編碼器：硬體在前、軟體在後 */
+    private static List<MediaCodecInfo> avcSurfaceEncoders() {
+        List<MediaCodecInfo> hw = new ArrayList<>(), sw = new ArrayList<>();
         try {
-            MediaFormat format = MediaFormat.createVideoFormat(MIME_TYPE, config.width, config.height);
-            format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            format.setInteger(MediaFormat.KEY_BIT_RATE, config.bitrate);
-            format.setInteger(MediaFormat.KEY_FRAME_RATE, FRAME_RATE);
-            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, IFRAME_INTERVAL);
-            // Use YUV420 semi-planar size (1.5 bytes per pixel) to reduce memory usage
-            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, config.width * config.height * 3 / 2);
-            format.setInteger(MediaFormat.KEY_PRIORITY, 0);
-
-            Log.d(TAG, "Trying encoder config: " + config);
-
-            encoder = MediaCodec.createEncoderByType(MIME_TYPE);
-            String codecName = encoder.getName();
-            Log.d(TAG, "Codec name: " + codecName);
-            if ("OMX.hisi.video.encoder.avc".equals(codecName)) {
-                Log.w(TAG, "hisi h264 encoder does not set 'MediaFormat.KEY_PROFILE'.");
-                //format.setInteger(MediaFormat.KEY_PROFILE, config.profile);
-            }else{
-                format.setInteger(MediaFormat.KEY_PROFILE, config.profile);
-            }
-
-            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            // Create input surface *before* starting the encoder
-            surface = encoder.createInputSurface();
-            Log.d(TAG, "Input surface created successfully: " + surface);
-            return true;
-        } catch (Exception e) {
-            Log.w(TAG, "Failed to configure encoder for config: " + config + ", error: " + e.getMessage());
-            if (surface != null) {
-                surface.release();
-                surface = null;
-            }
-            if (encoder != null) {
+            for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+                if (!info.isEncoder()) continue;
+                boolean avc = false;
+                for (String t : info.getSupportedTypes()) if (MIME_TYPE.equalsIgnoreCase(t)) avc = true;
+                if (!avc) continue;
+                boolean surfaceOk = false;
                 try {
-                    encoder.release();
+                    for (int c : info.getCapabilitiesForType(MIME_TYPE).colorFormats)
+                        if (c == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface) surfaceOk = true;
                 } catch (Exception ignored) {
                 }
-                encoder = null;
-            }
-            return false;
-        }
-    }
-
-    private boolean startEncoder() {
-        try {
-            encoder.start();
-            encoderOutputBuffers = encoder.getOutputBuffers();
-            Log.d(TAG, "Encoder started successfully");
-            return true;
-        } catch (Exception e) {
-            Log.w(TAG, "Failed to start encoder: " + e.getMessage());
-            if (surface != null) {
-                surface.release();
-                surface = null;
-            }
-            if (encoder != null) {
-                try {
-                    encoder.release();
-                } catch (Exception ignored) {
+                if (!surfaceOk) {
+                    Logging.w(TAG, "recording encoder " + info.getName() + " has no surface input, skipped");
+                    continue;
                 }
-                encoder = null;
-            }
-            return false;
-        }
-    }
-
-    private List<EncoderConfig> getSupportedConfigurations(int frameWidth, int frameHeight) {
-        
-        int[] bitrates = {6000000, 4000000, 2000000, 1000000};
-        int[] profiles = {
-                MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline,
-                MediaCodecInfo.CodecProfileLevel.AVCProfileMain,
-                MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
-        };
-        List<int[]> resolutions = new ArrayList<>();
-        resolutions.add(new int[]{frameWidth, frameHeight});
-        for (int[] res : Arrays.asList(
-                new int[]{1920, 1080},
-                new int[]{1280, 720},
-                new int[]{854, 480},
-                new int[]{640, 360},
-                new int[]{426, 240})) {
-            // only add resolutions bellow the original stream resolution
-            if (res[0] <= frameWidth && res[1] <= frameHeight) {
-                resolutions.add(res);
-            }
-        }
-
-        List<EncoderConfig> configs = new ArrayList<>();
-        for (int[] res : resolutions) {
-            for (int bitrate : bitrates) {
-                for (int profile : profiles) {
-                    configs.add(new EncoderConfig(res[0], res[1], bitrate, profile));
-                }
-            }
-        }
-
-        // Sort: prioritize higher resolutions, higher bitrates, Baseline profile
-        Collections.sort(configs, new Comparator<EncoderConfig>() {
-            @Override
-            public int compare(EncoderConfig c1, EncoderConfig c2) {
-                int resCompare = Integer.compare(c2.width * c2.height, c1.width * c1.height);
-                if (resCompare != 0) return resCompare;
-                int bitrateCompare = Integer.compare(c2.bitrate, c1.bitrate);
-                if (bitrateCompare != 0) return bitrateCompare;
-                return Integer.compare(c1.profile, c2.profile); // Baseline first
-            }
-        });
-
-        return configs;
-    }
-
-    private boolean isProfileSupported(MediaCodecInfo codecInfo, String mimeType, int profile) {
-        try {
-            MediaCodecInfo.CodecCapabilities caps = codecInfo.getCapabilitiesForType(mimeType);
-            for (MediaCodecInfo.CodecProfileLevel pl : caps.profileLevels) {
-                if (pl.profile == profile) {
-                    return true;
-                }
+                (isSoftwareCodec(info) ? sw : hw).add(info);
             }
         } catch (Exception e) {
-            Log.w(TAG, "Failed to check profile support: " + e.getMessage());
+            Logging.e(TAG, "recording encoder list failed: " + e);
         }
-        return false;
+        List<MediaCodecInfo> all = new ArrayList<>(hw);
+        all.addAll(sw);
+        return all;
     }
 
+    /** 某個編碼器要嘗試的設定（解析度由大到小；每個解析度先試完整設定，再試最精簡設定） */
+    private static List<EncoderConfig> configsFor(MediaCodecInfo info, int frameW, int frameH) {
+        List<EncoderConfig> out = new ArrayList<>();
+        MediaCodecInfo.VideoCapabilities vc;
+        try {
+            vc = info.getCapabilitiesForType(MIME_TYPE).getVideoCapabilities();
+        } catch (Exception e) {
+            return out;
+        }
+        boolean sw = isSoftwareCodec(info);
+        List<int[]> res = new ArrayList<>();
+        // 軟體編碼器太慢：最大 1280x720
+        if (!sw || frameW * frameH <= 1280 * 720) res.add(new int[]{frameW, frameH});
+        for (int[] r : new int[][]{{1280, 720}, {848, 480}, {640, 360}}) {
+            if (r[0] <= frameW && r[1] <= frameH && !(r[0] == frameW && r[1] == frameH)) res.add(r);
+        }
+        Range<Integer> br = vc.getBitrateRange();
+        for (int[] r : res) {
+            int w = r[0] & ~1, h = r[1] & ~1; // 偶數
+            if (!vc.isSizeSupported(w, h)) {
+                Logging.w(TAG, "recording encoder " + info.getName() + " does not support " + w + "x" + h);
+                continue;
+            }
+            int target = w * h >= 1280 * 720 ? (sw ? 2_000_000 : 6_000_000) : (sw ? 1_000_000 : 3_000_000);
+            int bitrate = br.clamp(target);
+            out.add(new EncoderConfig(w, h, bitrate, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline));
+            out.add(new EncoderConfig(w, h, bitrate, 0)); // profile 0 = 精簡設定（不指定 profile 等選項）
+        }
+        return out;
+    }
 
-    private void initVideoEncoder(int frameWidth, int frameHeight) {
-        if (encoder != null) {
-            encoder.stop();
-            encoder.release();
-            encoder = null;
+    private void cleanupEncoderTry() {
+        if (eglBase != null) {
+            try {
+                eglBase.releaseSurface();
+            } catch (Exception ignored) {
+            }
         }
         if (surface != null) {
-            surface.release();
+            try {
+                surface.release();
+            } catch (Exception ignored) {
+            }
             surface = null;
         }
-
-        // Check codec capabilities
-        MediaCodecInfo codecInfo = null;
-        try {
-            MediaCodec codec = MediaCodec.createEncoderByType(MIME_TYPE);
-            codecInfo = codec.getCodecInfo();
-            codec.release();
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to get codec info: " + e.getMessage());
-        }
-
-        List<EncoderConfig> configs = getSupportedConfigurations(frameWidth, frameHeight);
-
-        for (EncoderConfig config : configs) {
-            // Skip unsupported configurations
-            if (codecInfo != null) {
-                MediaCodecInfo.VideoCapabilities videoCaps = codecInfo.getCapabilitiesForType(MIME_TYPE).getVideoCapabilities();
-                if (!videoCaps.isSizeSupported(config.width, config.height)) {
-                    Log.d(TAG, "Skipping unsupported resolution: " + config);
-                    continue;
-                }
-                if (!videoCaps.getBitrateRange().contains(config.bitrate)) {
-                    Log.d(TAG, "Skipping unsupported bitrate: " + config);
-                    continue;
-                }
-                if (!isProfileSupported(codecInfo, MIME_TYPE, config.profile)) {
-                    Log.d(TAG, "Skipping unsupported profile: " + config);
-                    continue;
-                }
+        if (encoder != null) {
+            try {
+                encoder.stop();
+            } catch (Exception ignored) {
             }
-
-            if (tryConfigureEncoder(config) && startEncoder()) {
-                outputFileWidth = config.width;
-                outputFileHeight = config.height;
-                CountDownLatch latch = new CountDownLatch(1);
-                renderThreadHandler.post(() -> {
-                    try {
-                        eglBase = EglBase.create(sharedContext, EglBase.CONFIG_RECORDABLE);
-                        Log.d(TAG, "EGL context created");
-                        eglBase.createSurface(surface);
-                        eglBase.makeCurrent();
-                        drawer = new GlRectDrawer();
-                        encoderStarted = true;
-                        encoderInitializing = false;
-                        Log.d(TAG, "Encoder surface setup complete: " + surface);
-                    } catch (Exception e) {
-                        Log.e(TAG, "Failed to setup EGL surface: " + e.getMessage());
-                    } finally {
-                        latch.countDown();
-                    }
-                });
-                try {
-                    latch.await();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    Log.e(TAG, "Interrupted while awaiting EGL setup: " + e.getMessage());
-                }
-                if (encoderStarted) {
-                    return;
-                }
+            try {
+                encoder.release();
+            } catch (Exception ignored) {
             }
+            encoder = null;
         }
-
-        Log.e(TAG, "Failed to configure and start encoder with any supported configuration.");
     }
+
+    /** 在 render thread 執行：建立編碼器 + EGL 錄影 surface */
+    private void initVideoEncoderOnRenderThread(int frameW, int frameH) {
+        long t0 = System.currentTimeMillis();
+        try {
+            eglBase = EglBase.create(sharedContext, EglBase.CONFIG_RECORDABLE);
+        } catch (Exception e) {
+            Logging.e(TAG, "recording failed: EGL context (recordable) " + e);
+            eglBase = null;
+            encState = ENC_FAILED;
+            return;
+        }
+        List<MediaCodecInfo> codecs = avcSurfaceEncoders();
+        if (codecs.isEmpty()) {
+            Logging.e(TAG, "recording failed: no H.264 surface encoder on this device");
+            encState = ENC_FAILED;
+            return;
+        }
+        int tries = 0;
+        for (MediaCodecInfo info : codecs) {
+            for (EncoderConfig cfg : configsFor(info, frameW, frameH)) {
+                tries++;
+                String step = "create";
+                try {
+                    MediaFormat format = MediaFormat.createVideoFormat(MIME_TYPE, cfg.width, cfg.height);
+                    format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+                    format.setInteger(MediaFormat.KEY_BIT_RATE, cfg.bitrate);
+                    format.setInteger(MediaFormat.KEY_FRAME_RATE, FRAME_RATE);
+                    format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, IFRAME_INTERVAL);
+                    if (cfg.profile != 0) {
+                        format.setInteger(MediaFormat.KEY_PRIORITY, 0);
+                        if (!"OMX.hisi.video.encoder.avc".equals(info.getName())) {
+                            format.setInteger(MediaFormat.KEY_PROFILE, cfg.profile);
+                        }
+                    }
+                    encoder = MediaCodec.createByCodecName(info.getName());
+                    step = "configure";
+                    encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                    step = "input surface";
+                    surface = encoder.createInputSurface();
+                    step = "start";
+                    encoder.start();
+                    step = "EGL surface";
+                    eglBase.createSurface(surface);
+                    eglBase.makeCurrent();
+                    drawer = new GlRectDrawer();
+                    outputFileWidth = cfg.width;
+                    outputFileHeight = cfg.height;
+                    encState = ENC_READY;
+                    Logging.w(TAG, "recording encoder ready: " + info.getName() + " " + cfg.width + "x" + cfg.height
+                            + " " + (cfg.bitrate / 1000) + " kbps" + (cfg.profile == 0 ? " (minimal format)" : "")
+                            + ", " + tries + " tries, " + (System.currentTimeMillis() - t0) + " ms");
+                    return;
+                } catch (Exception e) {
+                    Logging.w(TAG, "recording encoder " + info.getName() + " " + cfg + " failed at " + step + ": " + e);
+                    cleanupEncoderTry();
+                }
+            }
+        }
+        Logging.e(TAG, "recording failed: no encoder config worked (" + tries + " tries, "
+                + (System.currentTimeMillis() - t0) + " ms)");
+        encState = ENC_FAILED;
+    }
+
+    // ---------------- 畫面 ----------------
+
     @Override
     public void onFrame(VideoFrame frame) {
-        frame.retain();
-        if (outputFileWidth == -1 && !encoderInitializing) {
-            encoderInitializing = true;
-            int frameWidth = frame.getRotatedWidth();
-            int frameHeight = frame.getRotatedHeight();
-            initVideoEncoder(frameWidth, frameHeight);
+        if (!isRunning) return;
+        int s = encState;
+        if (s == ENC_IDLE) {
+            encState = ENC_INIT;
+            final int w = frame.getRotatedWidth(), h = frame.getRotatedHeight();
+            renderThreadHandler.post(() -> initVideoEncoderOnRenderThread(w, h));
+            return; // 這張不錄（編碼器還沒好）
         }
-        renderThreadHandler.post(() -> renderFrameOnRenderThread(frame));
+        if (s != ENC_READY) return;
+        if (pendingFrames.get() >= MAX_PENDING_FRAMES) return; // render thread 落後：丟掉
+        frame.retain();
+        pendingFrames.incrementAndGet();
+        renderThreadHandler.post(() -> {
+            try {
+                renderFrameOnRenderThread(frame);
+            } finally {
+                frame.release();
+                pendingFrames.decrementAndGet();
+            }
+        });
     }
 
     private void renderFrameOnRenderThread(VideoFrame frame) {
-        if (drawer == null) {
-            Log.e(TAG, "drawer is null — skipping frame render");
-            frame.release();
-            return;
+        if (encState != ENC_READY || drawer == null || encoder == null || !isRunning) return;
+        try {
+            if (frameDrawer == null) frameDrawer = new VideoFrameDrawer();
+            frameDrawer.drawFrame(frame, drawer, null, 0, 0, outputFileWidth, outputFileHeight);
+            eglBase.swapBuffers();
+            drainEncoder();
+        } catch (Exception e) {
+            if (!drawErrorLogged) {
+                drawErrorLogged = true;
+                Logging.e(TAG, "recording frame render failed: " + e);
+            }
         }
-
-        if (frameDrawer == null) {
-            frameDrawer = new VideoFrameDrawer();
-        }
-        frameDrawer.drawFrame(frame, drawer, null, 0, 0, outputFileWidth, outputFileHeight);
-        frame.release();
-        drainEncoder();
-        eglBase.swapBuffers();
     }
 
     /**
      * Release all resources. All already posted frames will be rendered first.
      */
-    // Start Signify modification
     void release() {
         isRunning = false;
-        CountDownLatch latch = new CountDownLatch(audioThreadHandler  != null ? 2 : 1);
+        CountDownLatch latch = new CountDownLatch(audioThreadHandler != null ? 2 : 1);
         if (audioThreadHandler != null) {
             audioThreadHandler.post(() -> {
-                try{
+                try {
                     if (audioEncoder != null) {
                         audioEncoder.stop();
                         audioEncoder.release();
@@ -340,17 +320,48 @@ class VideoFileRenderer implements VideoSink, SamplesReadyCallback {
         renderThreadHandler.post(() -> {
             try {
                 if (encoder != null) {
-                    encoder.stop();
-                    encoder.release();
+                    try {
+                        drainEncoder(); // 收最後的輸出
+                    } catch (Exception ignored) {
+                    }
                 }
+                // GL 物件要在 EGL context 還在時釋放（render thread 上，context 是 current）
+                if (frameDrawer != null) {
+                    try {
+                        frameDrawer.release();
+                    } catch (Exception ignored) {
+                    }
+                    frameDrawer = null;
+                }
+                if (drawer != null) {
+                    try {
+                        drawer.release();
+                    } catch (Exception ignored) {
+                    }
+                    drawer = null;
+                }
+                cleanupEncoderTry();
                 if (eglBase != null) {
-                    eglBase.release();
+                    try {
+                        eglBase.release();
+                    } catch (Exception ignored) {
+                    }
                     eglBase = null;
                 }
                 if (muxerStarted) {
-                    mediaMuxer.stop();
-                    mediaMuxer.release();
+                    try {
+                        mediaMuxer.stop();
+                    } catch (Exception e) {
+                        Logging.e(TAG, "recording muxer stop failed: " + e);
+                    }
                     muxerStarted = false;
+                }
+                try {
+                    mediaMuxer.release();
+                } catch (Exception ignored) {
+                }
+                if (encState != ENC_READY) {
+                    Logging.w(TAG, "recording released without a working encoder (state " + encState + ")");
                 }
                 renderThread.quit();
             } finally {
@@ -361,15 +372,10 @@ class VideoFileRenderer implements VideoSink, SamplesReadyCallback {
         try {
             latch.await();
         } catch (InterruptedException e) {
-            Log.e(TAG, "Release interrupted", e);
+            Logging.e(TAG, "Release interrupted " + e);
             Thread.currentThread().interrupt();
         }
     }
-    // End Signify modification
-    private boolean encoderInitializing = false;
-    private boolean encoderStarted = false;
-    private volatile boolean muxerStarted = false;
-    private long videoFrameStart = 0;
 
     private void drainEncoder() {
         while (true) {
@@ -377,57 +383,49 @@ class VideoFileRenderer implements VideoSink, SamplesReadyCallback {
             if (encoderStatus == MediaCodec.INFO_TRY_AGAIN_LATER) {
                 break;
             } else if (encoderStatus == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
-                // not expected for an encoder
-                encoderOutputBuffers = encoder.getOutputBuffers();
-                Log.e(TAG, "encoder output buffers changed");
+                // getOutputBuffer(index) 不需要處理
             } else if (encoderStatus == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                // not expected for an encoder
                 MediaFormat newFormat = encoder.getOutputFormat();
-
-                Log.e(TAG, "encoder output format changed: " + newFormat);
                 trackIndex = mediaMuxer.addTrack(newFormat);
-                // Start Signify modification
                 if (trackIndex != -1 && audioTrackIndex != -1 && !muxerStarted) {
-                // End Signify modification
                     mediaMuxer.start();
                     muxerStarted = true;
+                    Logging.w(TAG, "recording muxer started");
                 }
                 if (!muxerStarted)
                     break;
             } else if (encoderStatus < 0) {
-                Log.e(TAG, "unexpected result fr om encoder.dequeueOutputBuffer: " + encoderStatus);
+                Logging.e(TAG, "unexpected result from encoder.dequeueOutputBuffer: " + encoderStatus);
+                break;
             } else { // encoderStatus >= 0
                 try {
-                    ByteBuffer encodedData = encoderOutputBuffers[encoderStatus];
+                    ByteBuffer encodedData = encoder.getOutputBuffer(encoderStatus);
                     if (encodedData == null) {
-                        Log.e(TAG, "encoderOutputBuffer " + encoderStatus + " was null");
+                        Logging.e(TAG, "encoderOutputBuffer " + encoderStatus + " was null");
                         break;
                     }
-                    // It's usually necessary to adjust the ByteBuffer values to match BufferInfo.
                     encodedData.position(bufferInfo.offset);
                     encodedData.limit(bufferInfo.offset + bufferInfo.size);
                     if (videoFrameStart == 0 && bufferInfo.presentationTimeUs != 0) {
                         videoFrameStart = bufferInfo.presentationTimeUs;
                     }
                     bufferInfo.presentationTimeUs -= videoFrameStart;
-                    if (muxerStarted)
+                    if (muxerStarted && bufferInfo.size > 0
+                            && (bufferInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0)
                         mediaMuxer.writeSampleData(trackIndex, encodedData, bufferInfo);
-                    isRunning = isRunning && (bufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0;
                     encoder.releaseOutputBuffer(encoderStatus, false);
                     if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                         break;
                     }
                 } catch (Exception e) {
-                    Log.wtf(TAG, e);
+                    Logging.e(TAG, "recording write sample failed: " + e);
                     break;
                 }
             }
         }
     }
 
-    private long presTime = 0L;
-
-
+    // ---------------- 音訊（未修改；opview 不錄音） ----------------
 
     private void drainAudio() {
         if (audioBufferInfo == null)
@@ -439,35 +437,25 @@ class VideoFileRenderer implements VideoSink, SamplesReadyCallback {
             if (encoderStatus == MediaCodec.INFO_TRY_AGAIN_LATER) {
                 break;
             } else if (encoderStatus == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
-                // not expected for an encoder
                 audioOutputBuffers = audioEncoder.getOutputBuffers();
-                Log.w(TAG, "encoder output buffers changed");
             } else if (encoderStatus == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                // not expected for an encoder
                 MediaFormat newFormat = audioEncoder.getOutputFormat();
-
-                Log.w(TAG, "encoder output format changed: " + newFormat);
                 audioTrackIndex = mediaMuxer.addTrack(newFormat);
-                // Start Signify modification
                 if (trackIndex != -1 && audioTrackIndex != -1 && !muxerStarted) {
-                // End Signify modification
                     mediaMuxer.start();
                     muxerStarted = true;
                 }
                 if (!muxerStarted)
                     break;
             } else if (encoderStatus < 0) {
-                Log.e(TAG, "unexpected result from encoder.dequeueOutputBuffer: " + encoderStatus);
+                Logging.e(TAG, "unexpected result from encoder.dequeueOutputBuffer: " + encoderStatus);
             } else { // encoderStatus >= 0
-
                 try {
                     ByteBuffer encodedData = audioOutputBuffers[encoderStatus];
                     if (encodedData == null) {
-                        Log.e(TAG, "encoderOutputBuffer " + encoderStatus + " was null");
+                        Logging.e(TAG, "encoderOutputBuffer " + encoderStatus + " was null");
                         break;
                     }
-
-                    // It's usually necessary to adjust the ByteBuffer values to match BufferInfo.
                     encodedData.position(audioBufferInfo.offset);
                     encodedData.limit(audioBufferInfo.offset + audioBufferInfo.size);
 
@@ -480,9 +468,8 @@ class VideoFileRenderer implements VideoSink, SamplesReadyCallback {
                     if ((audioBufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                         break;
                     }
-
                 } catch (Exception e) {
-                    Log.wtf(TAG, e);
+                    Logging.e(TAG, "audio write failed: " + e);
                     break;
                 }
             }
@@ -507,7 +494,7 @@ class VideoFileRenderer implements VideoSink, SamplesReadyCallback {
                 audioInputBuffers = audioEncoder.getInputBuffers();
                 audioOutputBuffers = audioEncoder.getOutputBuffers();
             } catch (IOException exception) {
-                Log.wtf(TAG, exception);
+                Logging.e(TAG, "audio encoder failed: " + exception);
             }
 
             int bufferIndex = audioEncoder.dequeueInputBuffer(0);

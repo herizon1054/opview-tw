@@ -15,10 +15,14 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
+import 'comma_host.dart';
 import 'comma_models_api.dart' show CommaApiException, commaSettingsPort;
 
 /// 送出暫停 / 恢復；回傳 comma 寫入後的 paused（回應沒有帶值時回傳 [paused]）
-Future<bool> setCommaAutoHoldPaused(String host, bool paused, {http.Client? client}) async {
+Future<bool> setCommaAutoHoldPaused(String host, bool paused, {http.Client? client}) =>
+    withCommaHost(host, (host) => _setPaused(host, paused, client));
+
+Future<bool> _setPaused(String host, bool paused, http.Client? client) async {
   final post = client?.post ?? http.post;
   final r = await post(Uri(scheme: 'http', host: host, port: commaSettingsPort, path: '/api/auto_hold'),
           headers: {'Content-Type': 'application/json'},

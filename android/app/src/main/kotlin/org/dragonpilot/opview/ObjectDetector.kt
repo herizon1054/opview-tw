@@ -36,7 +36,7 @@ package org.dragonpilot.opview
 //       NNAPI 不指定裝置時由驅動自己分配，運算全留在 CPU（等於沒加速）。改成先探測 NNAPI 裝置名稱
 //       （setAcceleratorName：Qualcomm qti-dsp / qti-hta / qti-npu、MediaTek、Samsung、Google 等常見名稱；不存在時建立會失敗），
 //       每個專用加速器各當一個候選（名稱 NPU(qti-dsp) 等）和「NPU（不指定）」一起比速，選最快且結果一致的。
-//       探測結果、SoC 型號（Build.SOC_MODEL，Android 12+）寫進比速說明 → log「車型 3D 辨識硬體」那行看得到。
+//       探測結果、SoC 型號（Build.SOC_MODEL，Android 12+）寫進比速說明 → log「3D 道路畫面的辨識硬體」那行看得到。
 //       指定「NPU」時用自動比速選過的那個加速器（存在 opview_detector 的 npuName），沒有就用不指定。
 //       不加 Qualcomm QNN delegate：它走 HTP（Hexagon Tensor Processor），Snapdragon 6s 4G Gen 2 這類入門晶片沒有 HTP，
 //       而且 runtime 函式庫很大

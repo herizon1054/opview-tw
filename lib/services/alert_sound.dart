@@ -29,6 +29,9 @@ String stopGoSpeech(StopGoKind k) => switch (k) {
   StopGoKind.leadDepart => '前車已起步',
 };
 
+/// 近距離警示低速（1–19 km/h）的語音（2026-12-01）
+const collisionSpeech = '注意碰撞';
+
 /// 最近一次播放的結果（顯示設定的試聽按鈕下方顯示；也寫入 log）
 final lastAlertSoundStatus = ValueNotifier<String?>(null);
 
@@ -40,9 +43,12 @@ Future<void> prepareStopGoSounds(AlertSoundMode mode) async {
   if (mode == _prepared) return;
   _prepared = mode;
   try {
+    // 2026-12-01：近距離警示低速語音「注意碰撞」只要開了近距離警示就一定播，不看起步提醒的聲音設定，
+    //   所以一律以 voice 準備（初始化文字轉語音、預先合成；嗶嗶聲也照樣載入）。起步提醒實際播什麼仍依 [mode]。
+    //   語速與起步提醒、TDX 播報、語音助理共用（顯示設定「說話速度」）；改語速時 Android 端會用新語速重新合成。
     await _channel.invokeMethod('alertSoundPrepare', {
-      'mode': mode.name,
-      'texts': [for (final k in StopGoKind.values) stopGoSpeech(k)],
+      'mode': 'voice',
+      'texts': [for (final k in StopGoKind.values) stopGoSpeech(k), collisionSpeech],
     });
   } on PlatformException catch (e) {
     debugPrint('[opview] 提醒聲音準備失敗：${e.message}');
@@ -185,6 +191,21 @@ Future<void> playProximityBeep() async {
     return; // 測試 / 非 Android
   }
   debugPrint('[opview] 近距離警示聲：$status');
+}
+
+/// 近距離警示（低速 1–19 km/h）：Google 語音「注意碰撞」。開了近距離警示就一定播，不看起步提醒的聲音設定；
+/// 語速、聲音與起步提醒相同（同一個語音引擎、同一個「說話速度」設定）。沒有中文語音時 Android 端改播嗶聲。
+Future<void> playCollisionVoice() async {
+  String status;
+  try {
+    final r = await _channel.invokeMethod<Object?>('alertSound', {'mode': 'voice', 'text': collisionSpeech});
+    status = r is String ? r : '已送出';
+  } on PlatformException catch (e) {
+    status = '播放失敗：${e.message}';
+  } on MissingPluginException {
+    return; // 測試 / 非 Android
+  }
+  debugPrint('[opview] 近距離警示語音「$collisionSpeech」：$status');
 }
 
 // ── 自動煞車維持提示音（2026-11-18）──

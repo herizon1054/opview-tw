@@ -66,6 +66,18 @@ class WebRTCTransport implements Transport {
   Future<String?> statsSummary() => _client.statsSummary();
 
   @override
+  Stream<String> get debugStream => _client.debugStream;
+
+  @override
+  Future<void> setDebugChannel(bool on) => _client.setDebugChannel(on);
+
+  @override
+  Future<bool> sendDebug(String text) => _client.sendDebug(text);
+
+  @override
+  Future<Map<String, dynamic>?> debugStats() => _client.debugStats();
+
+  @override
   VideoCounters? get lastVideoCounters => _client.lastVideoCounters;
 
   @override

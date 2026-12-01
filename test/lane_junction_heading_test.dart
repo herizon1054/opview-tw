@@ -1,4 +1,4 @@
-// 車型 3D 辨識畫面（v2.0.13，2026-11-23）：車頭方向（同向 / 對向 / 橫放）、路口 / 轉彎顯示、T 字 / 十字路緣判定
+// 3D 道路畫面（v2.0.13，2026-11-23）：車頭方向（同向 / 對向 / 橫放）、路口 / 轉彎顯示、T 字 / 十字路緣判定
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
