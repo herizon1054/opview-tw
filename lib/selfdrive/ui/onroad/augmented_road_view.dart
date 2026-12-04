@@ -341,6 +341,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
       if (st.available != _expAvailable || st.reason != _expReason) {
         debugPrint('[opview] 實驗模式 available=${st.available}${st.reason.isEmpty ? '' : '（${st.reason}）'}');
       }
+      widget.uiState.commaLongControl = st.longControl;
       setState(() {
         _expAvailable = st.available;
         _expReason = st.reason;

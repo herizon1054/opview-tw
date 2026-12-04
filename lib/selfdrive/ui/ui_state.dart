@@ -151,6 +151,12 @@ class UIState extends ChangeNotifier {
   /// Auto Hold 按鈕顯示條件（不含顯示設定開關與連線狀態）：comma 端可用、車速 60 km/h 以下、openpilot / 巡航未啟用
   bool get autoHoldButtonEligible => autoHoldAvailable && vEgo * 3.6 < 60 && !enabled && !cruiseEnabled;
   bool experimentalMode = false;
+  /// comma 的 selfdriveState 有沒有 experimentalMode 欄位（2026-12-05）：
+  ///   null = 還沒收到 selfdriveState；false = 新版 upstream（已移除實驗模式，sptest2 等），預測線改照新版畫法。
+  bool? selfdriveHasExperimentalField;
+  /// comma 是否使用 openpilot 縱向控制（opviewd GET /api/experimental_mode 的 long_control，舊版 comma 用 available 代替）；
+  /// null = 還不知道。新版 upstream 有縱向控制時預測線一律畫加速度漸層，沒有時畫原廠綠色漸層。
+  bool? commaLongControl;
   /// selfdriveState.engageable（sp HUD 實驗模式鈕：不能啟用時圖示半透明）
   bool engageable = false;
   String alertText1 = '';
@@ -599,6 +605,7 @@ class UIState extends ChangeNotifier {
     final wasEnabled = enabled;
     enabled = data['enabled'] as bool? ?? false;
     _checkDisengage(wasEnabled, enabled);
+    selfdriveHasExperimentalField = data.containsKey('experimentalMode');
     experimentalMode = data['experimentalMode'] as bool? ?? false;
     engageable = data['engageable'] as bool? ?? false;
     alertText1 = data['alertText1'] as String? ?? '';

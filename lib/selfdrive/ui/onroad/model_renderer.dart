@@ -236,6 +236,21 @@ class ModelRendererPainter extends CustomPainter {
       _drawPathEdges(canvas, pathPoly);
       return;
     }
+    // 新版 upstream（selfdriveState 沒有 experimentalMode 欄位，如 sptest2；2026-12-05）：
+    //   實驗模式已移除，comma 的 model_renderer.py 改成「有 openpilot 縱向控制 → 一律依模型加速度著色；
+    //   沒有 → 原廠綠色漸層 STOCK_PATH_GRADIENT」，不再看 allowThrottle。
+    //   縱向控制未知（opviewd 還沒回應）時先當作有（sptest2 的 Corolla TSS2 用 openpilot 縱向）。
+    //   【刻意偏離原版】綠色漸層沿用 throttleColors（色相相同，透明度 70% / 60% / 0%，原版 40% / 35% / 0%），理由同上方常數註解。
+    if (state.selfdriveHasExperimentalField == false) {
+      if (state.commaLongControl ?? true) {
+        _drawExperimentalPath(canvas, pathPoly);
+      } else {
+        _drawGradientPolygon(canvas, pathPoly, throttleColors, [0.0, 0.5, 1.0], span: contentRect);
+      }
+      return;
+    }
+
+    // 舊版 comma（dplcc、dp0111pre 等仍有 experimentalMode）：
     // openpilot 原版：實驗模式依模型加速度著色；否則 allowThrottle 綠 ↔ 不允許油門白灰，0.25 秒一階濾波過渡
     if (state.experimentalMode) {
       _drawExperimentalPath(canvas, pathPoly);

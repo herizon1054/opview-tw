@@ -31,7 +31,9 @@ class CommaExperimentalStatus {
   final bool? available;
   /// 不能開的原因（available == false 時才有意義）
   final String reason;
-  const CommaExperimentalStatus(this.enabled, this.available, this.reason);
+  /// openpilot 縱向控制是否可用（2026-12-05 的 long_control；舊版 comma 沒有時用 available 代替）；null = 不知道
+  final bool? longControl;
+  const CommaExperimentalStatus(this.enabled, this.available, this.reason, [this.longControl]);
 }
 
 /// comma 回報不能開、但沒有附原因時顯示的文字
@@ -65,7 +67,11 @@ Future<CommaExperimentalStatus> getCommaExperimentalStatus(String host, {http.Cl
     var reason = m['reason'] is String ? (m['reason'] as String).trim() : '';
     // 有 available 但沒有 reason 的 comma 版本（2026-11-28 以前）：available 的判斷相同，只是沒附原因
     if (available == false && reason.isEmpty) reason = experimentalUnavailableFallback;
-    return CommaExperimentalStatus(v, available, reason);
+    // long_control：新版 comma 才有（新版 upstream 移除了實驗模式開關，available 一律 false，不能拿來判斷縱向控制）
+    final longControl = m.containsKey('long_control')
+        ? (m['long_control'] is bool ? m['long_control'] as bool : null)
+        : available;
+    return CommaExperimentalStatus(v, available, reason, longControl);
   });
 }
 
