@@ -91,6 +91,17 @@ void main() {
     test('sets experimentalMode', () {
       state.applySelfdriveState({'experimentalMode': true});
       expect(state.experimentalMode, true);
+      expect(state.selfdriveHasExperimentalField, true);
+    });
+
+    // 2026-12-05：新版 upstream 的 selfdriveState 沒有 experimentalMode（路線顏色改依 commaLongControl）
+    test('detects selfdriveState without experimentalMode (new upstream)', () {
+      expect(state.selfdriveHasExperimentalField, isNull);
+      state.applySelfdriveState({'enabled': true});
+      expect(state.selfdriveHasExperimentalField, false);
+      expect(state.experimentalMode, false);
+      state.applySelfdriveState({'experimentalMode': false});
+      expect(state.selfdriveHasExperimentalField, true);
     });
   });
 

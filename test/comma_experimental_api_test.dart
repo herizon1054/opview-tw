@@ -81,6 +81,26 @@ void main() {
     expect(st.reason, experimentalUnavailableFallback);
   });
 
+  // 2026-12-05：新版 upstream 移除實驗模式（sptest2），comma 回 long_control / toggle；路線顏色依 long_control 決定
+  test('GET long_control: new comma reports it, old comma falls back to available', () async {
+    final removed = MockClient((_) async => utf8Json({'experimental_mode': false, 'available': false, 'confirmed': false,
+        'reason': '此版本 openpilot 已移除實驗模式開關', 'long_control': true, 'toggle': false}, 200));
+    final st = await getCommaExperimentalStatus('h', client: removed);
+    expect(st.available, isFalse);
+    expect(st.longControl, isTrue); // available 為 false 不代表沒有縱向控制
+    expect(st.reason, contains('移除'));
+
+    final unknown = MockClient((_) async => utf8Json({'experimental_mode': false, 'available': false, 'long_control': null}, 200));
+    expect((await getCommaExperimentalStatus('h', client: unknown)).longControl, isNull);
+
+    final old = MockClient((_) async => utf8Json({'experimental_mode': false, 'available': true}, 200));
+    expect((await getCommaExperimentalStatus('h', client: old)).longControl, isTrue);
+    final oldNoLong = MockClient((_) async => utf8Json({'experimental_mode': false, 'available': false}, 200));
+    expect((await getCommaExperimentalStatus('h', client: oldNoLong)).longControl, isFalse);
+    final oldest = MockClient((_) async => utf8Json({'experimental_mode': false}, 200));
+    expect((await getCommaExperimentalStatus('h', client: oldest)).longControl, isNull);
+  });
+
   test('403 = cannot enable, 409 = not confirmed', () async {
     final c403 = MockClient((_) async => utf8Json({'error': '此車未使用 openpilot 縱向控制，無法開啟實驗模式'}, 403));
     expect(() => setCommaExperimentalMode('h', true, client: c403),
