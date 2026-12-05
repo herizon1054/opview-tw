@@ -65,7 +65,7 @@ void main() {
 
   test('GET reports available / reason', () async {
     final client = MockClient((_) async => utf8Json({'experimental_mode': false, 'available': false, 'confirmed': true,
-        'reason': '此車未使用 openpilot 縱向控制，無法開啟實驗模式'}, 200));
+        'reason': '此車未使用 openpilot 縱向控制，無法開啟 E2E 模式'}, 200));
     final st = await getCommaExperimentalStatus('h', client: client);
     expect(st.enabled, isFalse);
     expect(st.available, isFalse);
@@ -102,10 +102,10 @@ void main() {
   });
 
   test('403 = cannot enable, 409 = not confirmed', () async {
-    final c403 = MockClient((_) async => utf8Json({'error': '此車未使用 openpilot 縱向控制，無法開啟實驗模式'}, 403));
+    final c403 = MockClient((_) async => utf8Json({'error': '此車未使用 openpilot 縱向控制，無法開啟 E2E 模式'}, 403));
     expect(() => setCommaExperimentalMode('h', true, client: c403),
         throwsA(isA<CommaExperimentalRefused>().having((e) => e.unavailable, 'unavailable', isTrue)));
-    final c409 = MockClient((_) async => utf8Json({'error': '請先在 comma 設定頁開啟一次實驗模式並確認說明'}, 409));
+    final c409 = MockClient((_) async => utf8Json({'error': '請先在 comma 設定頁開啟一次 E2E 模式並確認說明'}, 409));
     expect(() => setCommaExperimentalMode('h', true, client: c409),
         throwsA(isA<CommaExperimentalRefused>().having((e) => e.unavailable, 'unavailable', isFalse)));
   });

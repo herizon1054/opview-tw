@@ -339,7 +339,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
       final st = await getCommaExperimentalStatus(host);
       if (!mounted) return;
       if (st.available != _expAvailable || st.reason != _expReason) {
-        debugPrint('[opview] 實驗模式 available=${st.available}${st.reason.isEmpty ? '' : '（${st.reason}）'}');
+        debugPrint('[opview] E2E 模式 available=${st.available}${st.reason.isEmpty ? '' : '（${st.reason}）'}');
       }
       widget.uiState.commaLongControl = st.longControl;
       setState(() {
@@ -368,7 +368,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
         ..showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 2)));
     }
     if (host == null || host.isEmpty) {
-      say('找不到 comma 的 IP，無法切換實驗模式');
+      say('找不到 comma 的 IP，無法切換 E2E 模式');
       return;
     }
     if (_expGrayed) {
@@ -382,7 +382,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
       final current = streaming ? widget.uiState.experimentalMode : await getCommaExperimentalMode(host);
       final want = !current;
       var now = await setCommaExperimentalMode(host, want);
-      debugPrint('[opview] 實驗模式：串流${streaming ? '連線中' : '未連線（改讀 :5088）'}，'
+      debugPrint('[opview] E2E 模式：串流${streaming ? '連線中' : '未連線（改讀 :5088）'}，'
           '要求 ${want ? '開' : '關'} → comma 回報 ${now ? '開' : '關'}');
       // 2026-11-30：實車 log（dplcc）HTTP 回應的值與要求相反，但 selfdriveState 隨即切換（攝影機也跟著換）。
       //   串流連線中以 selfdriveState.experimentalMode 為準：回應不一致時最多等 1.5 秒看 selfdriveState。
@@ -391,21 +391,21 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
           await Future<void>.delayed(const Duration(milliseconds: 100));
         }
         if (mounted && widget.uiState.experimentalMode == want) {
-          debugPrint('[opview] 實驗模式：HTTP 回應與要求不同，但 selfdriveState 已是 ${want ? '開' : '關'}（以它為準）');
+          debugPrint('[opview] E2E 模式：HTTP 回應與要求不同，但 selfdriveState 已是 ${want ? '開' : '關'}（以它為準）');
           now = want;
         }
       }
       _expFromComma = now;
-      say(now == want ? (now ? '已開啟實驗模式' : '已關閉實驗模式') : 'comma 未切換實驗模式');
+      say(now == want ? (now ? '已開啟 E2E 模式' : '已關閉 E2E 模式（輕鬆模式）') : 'comma 未切換 E2E 模式');
     } catch (e) {
-      debugPrint('[opview] 實驗模式切換失敗（串流${streaming ? '連線中' : '未連線'}）：$e');
+      debugPrint('[opview] E2E 模式切換失敗（串流${streaming ? '連線中' : '未連線'}）：$e');
       if (e is CommaExperimentalRefused && e.unavailable && mounted) {
         setState(() {
           _expAvailable = false;
           _expReason = e.message;
         });
       }
-      say(e is CommaApiException ? e.message : '連不到 comma，實驗模式未切換');
+      say(e is CommaApiException ? e.message : '連不到 comma，E2E 模式未切換');
     } finally {
       if (mounted) setState(() => _expBusy = false);
     }
@@ -592,7 +592,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     // comma 回報不能開（available == false）時變灰，按下只顯示原因
     _RailItem(
       _expShown ? Icons.science : Icons.science_outlined,
-      _expBusy ? '切換中…' : _expGrayed ? '實驗 不可用' : _expShown ? '實驗 開' : '實驗 關',
+      _expBusy ? '切換中…' : _expGrayed ? 'E2E 不可用' : _expShown ? 'E2E 開' : 'E2E 關',
       _toggleExperimental,
       color: _expShown ? Colors.amberAccent : _expGrayed ? Colors.grey : null),
     // TDX 路況顯示開關已移到「顯示設定」

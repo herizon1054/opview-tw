@@ -28,7 +28,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(theme: ThemeData.dark(),
       home: AugmentedRoadView(uiState: state, settings: settings, onExit: () {})));
     // 連線資訊、TDX 開關已移除（TDX 開關改到顯示設定）；新增「退出」
-    for (final label in ['實驗 關', '顯示設定', '子母畫面', '全螢幕', '退出']) {
+    for (final label in ['E2E 關', '顯示設定', '子母畫面', '全螢幕', '退出']) {
       // 只找側欄按鈕（InkWell 內），儀表板的速度單位也叫 km/h
       final rect = tester.getRect(find.descendant(of: find.byType(InkWell), matching: find.text(label)));
       expect(rect.bottom, lessThanOrEqualTo(385), reason: label);
@@ -74,7 +74,7 @@ void main() {
       home: AugmentedRoadView(uiState: state, settings: settings)));
     await tester.pump(const Duration(seconds: 1));
     // 只點側欄按鈕（InkWell 內）
-    await tester.tap(find.descendant(of: find.byType(InkWell), matching: find.text('實驗 關')));
+    await tester.tap(find.descendant(of: find.byType(InkWell), matching: find.text('E2E 關')));
     await tester.pump(const Duration(seconds: 6));
     expect(find.text('全螢幕'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -108,13 +108,13 @@ void main() {
     expect(find.descendant(of: find.byType(InkWell), matching: find.text('km/h')), findsNothing);
     expect(find.byIcon(Icons.science_outlined), findsOneWidget);
     // 沒有 comma IP：不送出，提示原因（2026-11-17 起只要有 IP 就會送出，不再要求影像串流已連線）
-    await tester.tap(find.descendant(of: find.byType(InkWell), matching: find.text('實驗 關')));
+    await tester.tap(find.descendant(of: find.byType(InkWell), matching: find.text('E2E 關')));
     await tester.pump();
-    expect(find.text('找不到 comma 的 IP，無法切換實驗模式'), findsOneWidget);
+    expect(find.text('找不到 comma 的 IP，無法切換 E2E 模式'), findsOneWidget);
     // 狀態以 comma 回報為準
     state.experimentalMode = true;
     await show();
-    expect(find.descendant(of: find.byType(InkWell), matching: find.text('實驗 開')), findsOneWidget);
+    expect(find.descendant(of: find.byType(InkWell), matching: find.text('E2E 開')), findsOneWidget);
     expect(find.byIcon(Icons.science), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());

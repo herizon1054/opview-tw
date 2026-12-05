@@ -766,7 +766,7 @@ class JimmyHudPainter extends CustomPainter {
     if (s.autoHold) {
       _text(canvas, 'AUTO HOLD', Offset(xc(.5), h * .225), h * .045, _holdOrange, letterSpacing: 1.5);
     } else if (s.experimental && !stale) {
-      _text(canvas, 'EXPERIMENTAL', Offset(xc(.5), h * .225), h * .04, _expAmber, letterSpacing: 1.5);
+      _text(canvas, 'E2E MODE', Offset(xc(.5), h * .225), h * .04, _expAmber, letterSpacing: 1.5);
     }
   }
 
@@ -961,7 +961,7 @@ class BmwHudPainter extends CustomPainter {
     if (s.autoHold) {
       _badge(canvas, 'HOLD', Offset(xc(.455), by), h * .058, _holdOrange, filled: true);
     } else if (s.experimental && !stale) {
-      _badge(canvas, 'EXP', Offset(xc(.455), by), h * .058, _expAmber);
+      _badge(canvas, 'E2E', Offset(xc(.455), by), h * .058, _expAmber);
     }
     _badge(canvas, s.egpuText, Offset(xc(.53), by), h * .058, s.egpuColor, filled: s.egpuActive);
     _blinker(canvas, Offset(xc(.60), by), h * .06, false, s.rightBlinker && s.blinkOn);
@@ -1131,7 +1131,7 @@ class BenzHudPainter extends CustomPainter {
     final items = <({String text, Color color, bool filled})>[
       (text: 'HOLD', color: s.autoHold ? _holdOrange : const Color(0xFF6A7380), filled: s.autoHold),
       (text: s.egpuText == '--' ? 'GPU --' : s.egpuText, color: s.egpuColor, filled: s.egpuActive),
-      (text: s.experimental ? 'EXP' : 'OP', color: stale ? const Color(0xFF6A7380)
+      (text: s.experimental ? 'E2E' : 'OP', color: stale ? const Color(0xFF6A7380)
           : s.engaged ? (s.experimental ? _expAmber : _engagedGreen) : const Color(0xFF6A7380), filled: !stale && s.engaged),
     ];
     final slot = bottom.width / (items.length + 1);

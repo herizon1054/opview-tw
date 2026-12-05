@@ -19,7 +19,7 @@ class ExperimentalBadge extends StatelessWidget {
     alignment: Alignment.center,
     decoration: const BoxDecoration(color: Color(0xA6000000), shape: BoxShape.circle),
     child: Image.asset(experimentalIconAsset, width: size * .73, height: size * .73,
-      filterQuality: FilterQuality.medium, semanticLabel: '實驗模式',
+      filterQuality: FilterQuality.medium, semanticLabel: 'E2E 模式',
       // 資產載入失敗（不該發生）時退回原本的燒杯圖示
       errorBuilder: (context, error, stack) => Icon(Icons.science, color: Colors.amberAccent, size: size * .58)),
   ));

@@ -37,7 +37,7 @@ class CommaExperimentalStatus {
 }
 
 /// comma 回報不能開、但沒有附原因時顯示的文字
-const experimentalUnavailableFallback = '此車目前無法開啟實驗模式（未使用 openpilot 縱向控制，或尚未發動過）';
+const experimentalUnavailableFallback = '此車目前無法開啟 E2E 模式（未使用 openpilot 縱向控制，或尚未發動過）';
 
 Uri _uri(String host) => Uri(scheme: 'http', host: host, port: commaSettingsPort, path: '/api/experimental_mode');
 
@@ -55,12 +55,12 @@ Future<CommaExperimentalStatus> getCommaExperimentalStatus(String host, {http.Cl
   return withCommaHost(host, (h) async {
     final r = await get(_uri(h)).timeout(const Duration(seconds: 3));
     if (r.statusCode == 404) {
-      throw CommaApiException('comma 端沒有實驗模式設定（請更新 comma 分支）');
+      throw CommaApiException('comma 端沒有 E2E 模式設定（請更新 comma 分支）');
     }
     final body = _json(r);
     final v = body is Map ? body['experimental_mode'] : null;
     if (r.statusCode != 200 || v is! bool) {
-      throw CommaApiException('讀不到 comma 的實驗模式狀態（${r.statusCode}）');
+      throw CommaApiException('讀不到 comma 的 E2E 模式狀態（${r.statusCode}）');
     }
     final m = body as Map;
     final available = m['available'] is bool ? m['available'] as bool : null;
@@ -95,7 +95,7 @@ Future<bool> setCommaExperimentalMode(String host, bool enabled, {http.Client? c
         .timeout(const Duration(seconds: 5));
     final body = _json(r);
     if (r.statusCode == 404) {
-      throw CommaApiException('comma 端沒有實驗模式設定（請更新 comma 分支）');
+      throw CommaApiException('comma 端沒有 E2E 模式設定（請更新 comma 分支）');
     }
     if (r.statusCode != 200) {
       final err = body is Map && body['error'] is String ? body['error'] as String : '';
