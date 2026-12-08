@@ -28,6 +28,9 @@ import 'package:opview/services/alert_sound.dart';
 import 'package:opview/services/app_update.dart';
 import '../onroad/stop_go_overlay.dart' show stopGoSettingIcon;
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
+import 'package:opview/services/osm/osm_update.dart';
+import 'package:opview/services/osm/osm_exp_service.dart';
+import 'package:opview/services/osm/osm_exp_log.dart';
 import 'package:opview/services/parking/parking_config.dart';
 import 'package:opview/services/line_notifications.dart';
 import 'package:opview/selfdrive/ui/settings/help_text.dart';
@@ -38,6 +41,8 @@ import 'replay_test_page.dart';
 
 // 分享 / 清除 log 的結果文字（顯示在對話框底部）
 final _logResult = ValueNotifier<String?>(null);
+// OSM 實驗模式記錄：匯出 / 清除的結果文字、目前占用（2026-12-08）
+final _osmLogResult = ValueNotifier<String?>(null);
 
 const _muted = TextStyle(fontSize: 12, color: Colors.white54);
 const _warnColor = Colors.orangeAccent;
@@ -235,6 +240,61 @@ const _helpObjectDetection = '道路畫面改成三線道 3D 模型。周圍車�
     '・夜間、逆光、被遮住的車輛可能認不出來\n'
     '・會增加手機耗電與發熱，可在「辨識硬體」改用 NPU 或 GPU 分擔\n'
     '・裝置性能不足時自動關閉並切回道路畫面，狀態列顯示原因（條件見【自動關閉】）';
+const _helpOsmExp = '手機自己判斷前方號誌，接近時送「切到實驗模式（E2E）」、遠離路口送「切回 ACC（MPC）」的指令給 comma。'
+    'comma 只照指令切換，不做距離判斷。目前預設「只收集資料」，不會真的送指令。\n\n'
+    '【手機怎麼判斷】\n'
+    '・用手機 GPS＋行駛方向，比對 OSM 道路資料，判斷現在在哪一條路、往哪個方向（有開 TDX 時，TDX 路段名稱也拿來輔助）\n'
+    '・沿這條路往前找號誌（最遠 300 m），不會把旁邊平行道路、側車道的號誌算進來；分隔道路的路口算到路口中心\n'
+    '・兩次定位之間用車速推算距離\n'
+    '・前方號誌距離 ≤ 車速 × 8 秒（60～160 m；例：50 km/h 約 111 m）→ 送「實驗模式」\n'
+    '・通過號誌 15 m，或距離超過進入距離 30 m → 切回 ACC\n'
+    '・車速 60 km/h 以下才要求（70 km/h 以上切回 ACC）；方向盤轉超過 20° 切回 ACC\n'
+    '・手機不確定在哪一條路時不下指令（交給 comma 原本的設定）：沒有定位、還沒有行駛方向、比對不到道路\n'
+    '・上下重疊（高架 / 國道在上、一般道路在下）：GPS 只有平面位置，先靠連續性——從確定的路開進重疊路段就沿用那條路'
+    '（高架和底下的路只在匝道相連）。還是分不出哪一層時（在重疊路段中啟動、GPS 中斷超過 6 秒）：'
+    '任一層前方有號誌在進入距離內且車速低於 80 km/h，或相機看到前方號誌 → 實驗模式；都沒有 → ACC\n'
+    '・相機號誌框：不需要開啟「3D 道路畫面」。前方 200 m 有號誌或上下重疊時於背景啟動，只偵測號誌框（不畫 3D）：'
+    '固定寬畫幅（左右兩塊、每張推論 2 次），先用 EfficientDet-Lite1，太慢（每張超過 0.9 秒）改用 Lite0，'
+    'Lite0 也太慢就停止相機（不會動到 3D 道路畫面的設定）；離開後 30 秒停止。'
+    '3D 道路畫面本來就開著時直接共用它的辨識。連續兩張看到才算，看到後開 50 m 內有效\n'
+    '・沒有道路資料時，改用號誌位置直線投影（前方 250 m、左右 20 m）\n\n'
+    '【comma 端】\n'
+    '・收到「實驗模式」或「ACC」就照做，會蓋過實驗模式開關與動態實驗模式（AEM）的判斷\n'
+    '・手機不介入、或 1.5 秒沒收到指令（斷線、關閉功能）→ 回到 comma 原本的設定\n'
+    '・需要更新到支援這個功能的 comma 分支（/api/opview/exp_command；舊分支顯示「分支不支援」）\n\n'
+    '【資料】\n'
+    '・號誌資料 tw_signals.bin 與道路資料 tw_roads.bin.gz 由 GitHub 自動產生，下面的「OSM 資料」檢查更新時下載（道路資料第一次約數十 MB，建議用 Wi-Fi）\n'
+    '・道路畫面左上（實驗模式圖示下方）顯示「號誌 85 m」：藍點 = comma 有收到；橘色外框 = 手機正在要求實驗模式';
+
+const _helpOsmExpCollect = '預設開啟。先收集資料評估，不介入 comma：\n\n'
+    '・照常比對道路、找前方號誌，算出「會送的指令」，只記錄、不送給 comma（不會切換實驗模式或 ACC）\n'
+    '・前方 200 m 內有號誌（路口號誌、行人穿越號誌，不限上下重疊）就開相機偵測號誌框，離開後保留 30 秒；'
+    '3D 道路畫面沒開時在背景只偵測號誌（寬畫幅推論 2 次，Lite1 太慢改 Lite0）\n'
+    '・每張相機結果都記錄（號誌框位置與分數、當時到 OSM 號誌的距離），用來評估相機能在多遠看到號誌、'
+    '道路比對與上下重疊判斷準不準\n'
+    '・開啟時一律記錄（下面「記錄檔」可匯出）\n\n'
+    '關閉後才會真的送指令給 comma。';
+
+const _helpOsmExpLog = '把判斷資料記錄到手機：每 0.5 秒一筆（GPS、比對到的道路與高度層、前方號誌距離、指令、comma 回應、相機狀態），'
+    '以及每張相機辨識結果。\n\n'
+    '【位置】手機 Android/data/org.dragonpilot.opview/files/osm_logs/（每次啟動一個資料夾，保留最近 30 次）。\n'
+    '「匯出」把最近 5 次打包成 zip，存到「下載/opview」並開啟分享。\n\n'
+    '下次進入道路畫面開始記錄。';
+
+const _helpOsmExpJunctions = 'OSM 上沒有號誌標記、但有兩條以上車道路交會的路口也算進來。\n\n'
+    '台灣小路口很多，開啟後會更常進實驗模式；建議先只用號誌測試。相機不會因為這種路口而啟動。';
+
+const _helpOsmData = 'OSM 號誌資料（tw_signals.bin）與道路資料（tw_roads.bin.gz：道路線形、道路上的號誌、路口中心）。\n\n'
+    '【自動更新】\n'
+    '・來源是 GitHub repo 的 Release（預設 $tlOsmRepoDefault，按「更新來源」可改），每月由 GitHub Actions 自動產生\n'
+    '・功能啟動時，距離上次檢查超過 7 天才連網檢查；手機上還沒有道路資料時，啟動就檢查一次\n'
+    '・有比手機上新的資料才下載（號誌約 1–3 MB、道路約數十 MB）\n'
+    '・下載後驗證檔案（大小、SHA-256、格式），全部正確才替換；失敗保留舊資料\n'
+    '・更新後下次啟動生效（行駛中不換資料）\n\n'
+    '【手動放檔】\n'
+    '也可以自己用 PC 工具 tools/osm_signals 產生，放到 Android/data/org.dragonpilot.opview/files/。\n\n'
+    '資料 © OpenStreetMap contributors，ODbL 1.0 授權（關於 → 開源授權）。';
+
 const _helpHudCard = '顯示儀表卡片（MAX｜車速｜前車）。\n\n'
     '【注意】\n'
     '・直向關閉後，下方空間讓給路況卡、LINE 與停車\n'
@@ -729,6 +789,40 @@ class ViewerSettingsDialog extends StatelessWidget {
   const ViewerSettingsDialog({super.key, required this.settings, this.opHost});
 
   /// TDX 語音播報的狀態列（一行）：關閉時說明內容；開啟時顯示語音片段合成狀態
+  /// OSM 資料狀態：build 裡不做任何非同步工作；狀態由功能啟動時或按「立即檢查更新」後填入
+  static String _osmStatus() {
+    final s = OsmUpdater.instance.status.value;
+    return s.isEmpty ? '功能啟動或按「立即檢查更新」後顯示目前資料' : s;
+  }
+
+  /// 更新來源（GitHub 帳號/repo）
+  static Future<void> _editOsmRepo(BuildContext context, ViewerSettings settings) async {
+    final ctl = TextEditingController(text: settings.osmRepo);
+    final v = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('OSM 資料更新來源'),
+      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('GitHub 公開 repo（帳號/repo），Release 裡要有 tw_signals.json、tw_signals.bin、tw_roads.bin.gz。空白 = 不自動更新。',
+          style: TextStyle(fontSize: 13)),
+        TextField(controller: ctl, autocorrect: false, enableSuggestions: false,
+          decoration: const InputDecoration(isDense: true, hintText: tlOsmRepoDefault),
+          onSubmitted: (t) => Navigator.pop(ctx, t)),
+      ]),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, tlOsmRepoDefault), child: const Text('還原預設')),
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+        TextButton(onPressed: () => Navigator.pop(ctx, ctl.text), child: const Text('儲存')),
+      ],
+    ));
+    ctl.dispose();
+    if (v == null) return;
+    final t = v.trim();
+    if (t.isNotEmpty && !tlOsmRepoValid(t)) {
+      OsmUpdater.instance.status.value = '更新來源格式不對：「$t」（要像 帳號/repo），沒有儲存';
+      return;
+    }
+    settings.setOsmRepo(t);
+  }
+
   static String _tdxVoiceStatus(bool on, TdxVoiceSynth? s) {
     if (!on || s == null) return '路況事件、國道回堵';
     if (s.running) return '語音合成中 ${s.ready + s.failed} / ${s.total}';
@@ -795,7 +889,8 @@ class ViewerSettingsDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([settings, system.pipSupported, system.brightnessSupported, _logResult, devOptionsUnlocked,
-      TdxTrafficService.instance.status, ParkingConfig.instance, AppUpdater.instance.state,
+      TdxTrafficService.instance.status, OsmUpdater.instance.status, OsmExpService.instance.state, _osmLogResult,
+      ParkingConfig.instance, AppUpdater.instance.state,
       AppUpdater.instance.autoCheckEnabled]),
     builder: (context, _) {
       final classic = settings.layout == ViewerLayout.classic;
@@ -889,6 +984,51 @@ class ViewerSettingsDialog extends StatelessWidget {
                     DropdownMenuItem(value: 'mid', child: Text('中（推論 1 次）')),
                     DropdownMenuItem(value: 'low', child: Text('低（推論 1 次）')),
                   ], onChanged: (v) { if (v != null) settings.setDetectorMode(v); })),
+            // OSM 號誌 → 動態實驗模式（2026-12-08，預設關閉；開啟後預設「只收集資料」）
+            _switch(icon: const Icon(Icons.alt_route), title: 'OSM 號誌 → 動態實驗模式', help: _helpOsmExp,
+              status: !settings.osmExp ? null
+                  : OsmExpService.instance.state.value.status.isNotEmpty
+                      ? OsmExpService.instance.state.value.status : '連上 comma 後運作',
+              value: settings.osmExp, onChanged: settings.setOsmExp),
+            if (settings.osmExp || test)
+              _switch(icon: const Icon(Icons.science_outlined), indent: true, title: '只收集資料（不切換實驗模式）',
+                help: _helpOsmExpCollect, value: settings.osmExpCollectOnly, onChanged: settings.setOsmExpCollectOnly),
+            if (settings.osmExp || test)
+              _switch(icon: const Icon(Icons.call_split), indent: true, title: '也包含沒有號誌標記的路口',
+                help: _helpOsmExpJunctions, value: settings.osmExpJunctions, onChanged: settings.setOsmExpJunctions),
+            if (settings.osmExp || test)
+              _switch(icon: const Icon(Icons.description_outlined), indent: true, title: '記錄判斷資料',
+                help: _helpOsmExpLog, status: OsmExpLog.instance.active ? '記錄中' : null,
+                value: settings.osmExpLog || settings.osmExpCollectOnly,
+                onChanged: (v) { if (!settings.osmExpCollectOnly) settings.setOsmExpLog(v); }), // 只收集資料時一律記錄
+            if (settings.osmExp || test)
+              _Opt(icon: const Icon(Icons.inventory_2_outlined), indent: true, title: '記錄檔', help: _helpOsmExpLog,
+                status: _osmLogResult.value,
+                below: Wrap(spacing: 4, children: [
+                  OutlinedButton.icon(icon: const Icon(Icons.share, size: 18), label: const Text('匯出（最近 5 次）'),
+                    onPressed: () async {
+                      _osmLogResult.value = '打包中…';
+                      _osmLogResult.value = await OsmExpLog.export();
+                    }),
+                  TextButton(child: const Text('用量'),
+                    onPressed: () async {
+                      final (n, bytes) = await OsmExpLog.usage();
+                      _osmLogResult.value = '$n 次記錄，共 ${(bytes / 1e6).toStringAsFixed(1)} MB';
+                    }),
+                  TextButton(child: const Text('清除'),
+                    onPressed: () async {
+                      await OsmExpLog.clear();
+                      _osmLogResult.value = '記錄已清除（記錄中的這次保留）';
+                    }),
+                ])),
+            if (settings.osmExp || test)
+              _Opt(icon: const Icon(Icons.map_outlined), indent: true, title: 'OSM 資料', help: _helpOsmData,
+                status: _osmStatus(),
+                below: Wrap(spacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                  OutlinedButton.icon(icon: const Icon(Icons.sync, size: 18), label: const Text('立即檢查更新'),
+                    onPressed: OsmUpdater.instance.busy ? null : () => OsmUpdater.instance.check(settings.osmRepo)),
+                  TextButton(child: const Text('更新來源'), onPressed: () => _editOsmRepo(context, settings)),
+                ])),
             // 效能測試：只在測試模式顯示（2026-12-01 依使用者）
             if (test)
               _Opt(icon: const Icon(Icons.timer_outlined), indent: true, title: '效能測試', help: _helpDetectorPerf,

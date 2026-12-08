@@ -11,6 +11,9 @@
 
 **不要在各分支各自修改這個檔案**：要改就改 opview repo 的 docs/comma_reference/shared/，再複製到每個分支。
 """
+import json
+import os
+import time
 from typing import Any
 
 # ===== opview 開關 =====
@@ -132,3 +135,95 @@ def handle_auto_hold(params, payload: Any) -> tuple[int, dict]:
     return 409, {"error": AUTO_HOLD_NOT_AVAILABLE}
   params.put_bool("OpviewAutoHoldPaused", paused)
   return 200, auto_hold_status(params)
+
+
+
+# ===== opview 動態實驗模式指令（POST /api/opview/exp_command，2026-12-08）=====
+# 判斷全部在手機（opview）：手機 GPS＋OSM 道路資料比對在哪一條路、沿路找前方號誌、依車速算進入距離，
+# 決定後約每 0.5 秒送指令（改變時立即送）：
+#   {"seq": int, "mode": "blended" | "acc" | null, "ttl_ms": 指令有效時間（預設 1500，限 200～5000）,
+#    "reason", "sig_m", "center_m", "kind", "road", "src"（後面這些只記錄，comma 不拿來判斷）}
+# comma 只照做（有效時間內）：mode = "blended" → 實驗模式（E2E）；"acc" → ACC（MPC），兩者都蓋過實驗模式開關與 AEM；
+#   mode = null（手機不確定在哪一條路）、過期（手機斷線 / 關閉功能 / 停止送）→ 不介入，照 comma 自己的設定。
+# 這裡只驗證格式、記下 comma 收到的時間（time.monotonic），原子寫入 /dev/shm；規劃器用 ExpCommandReader 讀。
+EXP_CMD_FILE = "/dev/shm/opview_exp_cmd.json"
+EXP_CMD_TTL_DEFAULT_S = 1.5
+EXP_CMD_TTL_MIN_S = 0.2
+EXP_CMD_TTL_MAX_S = 5.0
+EXP_CMD_MODES = (None, "blended", "acc")
+
+
+def handle_exp_command(payload: Any, path: str = EXP_CMD_FILE, now: float | None = None) -> tuple[int, dict]:
+  """POST：驗證後寫入 path。回傳 (HTTP 狀態, JSON)。"""
+  if not isinstance(payload, dict):
+    return 400, {"error": "body 需為 JSON 物件"}
+  mode = payload.get("mode")
+  if mode not in EXP_CMD_MODES:
+    return 400, {"error": f"mode 需為 {EXP_CMD_MODES}"}
+  ttl = payload.get("ttl_ms")
+  if ttl is None:
+    ttl_s = EXP_CMD_TTL_DEFAULT_S
+  elif isinstance(ttl, (int, float)) and not isinstance(ttl, bool):
+    ttl_s = min(max(float(ttl) / 1000.0, EXP_CMD_TTL_MIN_S), EXP_CMD_TTL_MAX_S)
+  else:
+    return 400, {"error": "ttl_ms 需為數字"}
+
+  def num(key):
+    v = payload.get(key)
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and -1e5 < v < 1e5 else None
+
+  def text(key, n=64):
+    v = payload.get(key)
+    return v[:n] if isinstance(v, str) else None
+  seq = payload.get("seq")
+  rec = {
+    "t": time.monotonic() if now is None else now,
+    "mode": mode,
+    "ttl_s": ttl_s,
+    "seq": seq if isinstance(seq, int) and not isinstance(seq, bool) else None,
+    "reason": text("reason", 16),
+    "sig_m": num("sig_m"),
+    "center_m": num("center_m"),
+    "kind": text("kind", 16),
+    "road": text("road"),
+    "src": text("src", 8),
+  }
+  tmp = f"{path}.{os.getpid()}.tmp"
+  with open(tmp, "w") as f:
+    json.dump(rec, f, ensure_ascii=False)
+  os.replace(tmp, path)
+  return 200, {"ok": True}
+
+
+class ExpCommandReader:
+  """規劃器用（每幀呼叫，實際讀檔最多每 READ_EVERY_S 一次）：opview 目前有效的指令，'blended' / 'acc' / None（不介入）。"""
+  READ_EVERY_S = 0.1
+
+  def __init__(self, path: str = EXP_CMD_FILE):
+    self.path = path
+    self._rec: dict | None = None
+    self._read_t = -1e9
+
+  def mode(self, now: float | None = None) -> str | None:
+    now = time.monotonic() if now is None else now
+    if now - self._read_t >= self.READ_EVERY_S:
+      self._read_t = now
+      try:
+        with open(self.path) as f:
+          self._rec = json.load(f)
+      except (OSError, ValueError):
+        self._rec = None
+    r = self._rec
+    if not isinstance(r, dict) or r.get("mode") not in EXP_CMD_MODES or not isinstance(r.get("t"), (int, float)):
+      return None
+    ttl = r.get("ttl_s")
+    ttl = float(ttl) if isinstance(ttl, (int, float)) and not isinstance(ttl, bool) else EXP_CMD_TTL_DEFAULT_S
+    age = now - float(r["t"])
+    if age < -1.0 or age > min(ttl, EXP_CMD_TTL_MAX_S):
+      return None
+    return r["mode"]
+
+  @property
+  def last(self) -> dict | None:
+    """最近一次讀到的指令（log / 除錯用）"""
+    return self._rec if isinstance(self._rec, dict) else None

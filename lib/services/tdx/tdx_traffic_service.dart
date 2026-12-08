@@ -194,6 +194,10 @@ class TdxTrafficService {
   double? get heading => _hd;
   /// 定位是否新鮮（TDX 服務在跑、最近有定位）
   bool get hasFreshFix => _active && _fixFresh;
+  /// 目前對到的 TDX 路段（2026-12-08，OSM 號誌 → 動態實驗模式的道路比對提示）：
+  /// (道路類別 'Freeway' / 'Highway' / 'City', 路名)；不在 TDX 路段上 / 定位不新鮮 / TDX 沒在跑 = null
+  (String, String)? get matchHint => _active && _fixFresh && _hd != null && _auth != null ? (_auth!, _matchRoad) : null;
+  String _matchRoad = '';
 
   bool get _fixFresh => _fixAt != null && DateTime.now().difference(_fixAt!) < _gpsFresh;
 
@@ -246,6 +250,7 @@ class TdxTrafficService {
         vdLive: _vdLive != null && nowWall - _vdLive!.$1 < _liveFresh ? _vdLive!.$2 : null,
       );
       _vdAhead = [for (final v in rep['vdAhead'] as List) v as String];
+      _matchRoad = rep['road'] as String? ?? '';
       _ui?.applyTdx(rep);
       _logReport(rep, live);
       final where = _hd == null ? '等待行駛方向（車速 11 km/h 以上）' : switch (rep['auth']) {

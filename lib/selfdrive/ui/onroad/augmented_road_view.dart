@@ -26,6 +26,8 @@ import 'package:opview/services/assistant/gemini_config.dart';
 import '../settings/viewer_settings_dialog.dart';
 import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/services/object_detection.dart';
+import 'package:opview/services/osm/osm_exp_service.dart';
+import 'osm_exp_badge.dart';
 import 'lane_model_view.dart' show LaneModelView;
 import 'package:opview/services/comma_experimental_api.dart';
 import 'package:opview/services/comma_auto_hold_api.dart';
@@ -209,6 +211,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
       _removeDetectListeners();
       ObjectDetectionService.instance.ensure(false); // 停止車型辨識
       ObjectDetectionService.instance.monitor3d(false);
+      OsmExpService.instance.ensure(false); // 停止 OSM 號誌 → 動態實驗模式
     }
     super.dispose();
   }
@@ -469,9 +472,21 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     final s = widget.settings;
     final want = _model3d && s != null && !_stale && widget.videoRenderer != null;
     final svc = ObjectDetectionService.instance;
-    svc.ensure(want, enabled: s?.objectDetection ?? false, state: widget.uiState, track: _videoTrack,
-        accel: s?.detectorAccel, mode: s?.detectorMode, model: s?.detectorModel, signals: true); // 紅綠燈路口偵測：一律開啟（2026-11-24 依使用者，不再有顯示設定）
+    // 背景號誌偵測（2026-12-08）：3D 道路畫面沒開、OSM 實驗模式需要相機時（前方 200 m 有號誌、或上下重疊），只偵測號誌框
+    // （固定寬畫幅推論 2 次、Lite1 太慢退 Lite0；不畫 3D、不改任何顯示設定；見 object_detection.dart _signalOnly）
+    final bg = !_model3d && (s?.osmExp ?? false) && OsmExpService.instance.wantsCamera;
+    if (bg) {
+      svc.ensure(s != null && !_stale && widget.videoRenderer != null, signalOnly: true, state: widget.uiState,
+          track: _videoTrack, accel: s?.detectorAccel);
+    } else {
+      svc.ensure(want, enabled: s?.objectDetection ?? false, state: widget.uiState, track: _videoTrack,
+          accel: s?.detectorAccel, mode: s?.detectorMode, model: s?.detectorModel, signals: true); // 紅綠燈路口偵測：一律開啟（2026-11-24 依使用者，不再有顯示設定）
+    }
     svc.monitor3d(_model3d); // 3D 畫面顯示中：監看每格繪製時間
+    // OSM 號誌 → 動態實驗模式（2026-12-08）：連上 comma 就執行（不需要道路畫面）
+    OsmExpService.instance.ensure((s?.osmExp ?? false) && widget.uiState.isConnected, host: widget.opHost?.call(),
+        ui: widget.uiState, junctions: s?.osmExpJunctions, log: s?.osmExpLog, collectOnly: s?.osmExpCollectOnly,
+        osmRepo: s?.osmRepo);
   }
 
   MediaStreamTrack? _videoTrack() {
@@ -864,6 +879,10 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                         if (expShown)
                           Positioned(top: expTop, left: portrait ? 12 : null, right: portrait ? null : 12,
                             child: ExperimentalBadge(size: expSize)),
+                        // OSM 號誌 → 動態實驗模式（2026-12-08）：實驗模式圖示下方「號誌 85 m」
+                        if (!widget.pip && (widget.settings?.osmExp ?? false))
+                          Positioned(top: expTop + expSize + 8, left: portrait ? 12 : null, right: portrait ? null : 12,
+                            child: OsmExpBadge(scale: portrait ? 1.0 : (scale * 1.6).clamp(1.0, 1.4).toDouble())),
                       ],
                     ),
                   ),

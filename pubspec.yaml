@@ -46,3 +46,5 @@ flutter:
     # 效能測試的離線測試（v2.0.11）：rlog 抽出的 30 秒畫面資料（不含 GPS）＋ 12 張合成的 1280×720 道路畫面
     - assets/perf_test/
     - assets/perf_test/frames/
+    # OSM 號誌 → 動態實驗模式（2026-12-08）：內建號誌 / 道路資料（可省略，App 會從 GitHub 下載；tools/osm_signals 產生）
+    - assets/osm/

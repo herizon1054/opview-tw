@@ -21,6 +21,13 @@ void _registerLicenses() {
     yield LicenseEntryWithLineBreaks(['sunnypilot-carrot-cockpit-tw（紅綠燈判讀）'], mit);
     final apache = await rootBundle.loadString('assets/licenses/apache-2.0.txt');
     yield LicenseEntryWithLineBreaks(['EfficientDet-Lite0（Google MediaPipe）', 'LiteRT（Google）'], apache);
+    // 2026-12-08：OSM 號誌 → 動態實驗模式的號誌 / 道路資料（GitHub opview-osm 每月更新）
+    yield const LicenseEntryWithLineBreaks(['OpenStreetMap（號誌與道路資料 tw_signals.bin / tw_roads.bin.gz）'],
+        '© OpenStreetMap contributors\n'
+        'https://www.openstreetmap.org/copyright\n\n'
+        '號誌資料（tw_signals.bin）與道路資料（tw_roads.bin.gz）由 OpenStreetMap 資料產生，屬於衍生資料庫，'
+        '以 Open Database License (ODbL) 1.0 授權：https://opendatacommons.org/licenses/odbl/1-0/\n'
+        '資料檔與產生工具公開於 GitHub opview-osm repo 的 Release。');
   });
 }
 
