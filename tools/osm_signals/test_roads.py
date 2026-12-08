@@ -38,7 +38,7 @@ check('連續性加分', (R.name(m1['way']), R.name(m2['way'])), ('中山路側�
 m3 = R.match(*ll(300, 15), 270, 12, tdx_road='中山路')
 check('TDX 路名提示', R.name(m3['way']), '中山路')
 # Decider（第三版）：進入距離插值、維持到通過 50 m
-check('進入距離 40/50/60/70/30/90 km/h', [round(Decider.enter_m(k / 3.6)) for k in (40, 50, 60, 70, 30, 90)], [50, 80, 115, 150, 50, 150])
+check('進入距離 40/50/60/70/74/78/30/90 km/h', [round(Decider.enter_m(k / 3.6)) for k in (40, 50, 60, 70, 74, 78, 30, 90)], [50, 80, 115, 150, 160, 170, 50, 175])
 def approach(kph, start=300., stop_after=-80.):
   d = Decider(); seq = []; pos = start; v = kph / 3.6
   while pos > stop_after:
@@ -50,6 +50,7 @@ def approach(kph, start=300., stop_after=-80.):
 check('50 km/h：約 80 m 前進入（+0.5 s）、通過 50 m 後解除（+0.5 s）', approach(50), (73, -56))
 check('70 km/h：約 150 m 前進入', approach(70)[0], 140)
 check('40 km/h：約 50 m 前進入', approach(40)[0], 44)
+check('78 km/h：約 170 m 前進入（+0.5 s）', approach(78)[0], 159)
 check('85 km/h：不要求', approach(85), None)
 d = Decider()
 for k in range(20): d.update(.05, 60, 50 / 3.6)
@@ -64,6 +65,10 @@ def run_dec(**kw):
   return d.command()
 check('重疊：相機看到號誌（OSM 沒有）→ E2E', run_dec(v=50 / 3.6, stacked=True, camera=True), 'blended')
 check('不重疊：相機不算', run_dec(v=50 / 3.6, camera=True), None)
+check('重疊 50 km/h：OSM 號誌 60 m（相機沒看到）→ E2E', run_dec(d=60, v=50 / 3.6, stacked=True), 'blended')
+check('重疊 75 km/h：OSM 號誌 140 m、相機沒看到 → 不切（只看相機）', run_dec(d=140, v=75 / 3.6, stacked=True), None)
+check('重疊 75 km/h：相機看到 → E2E', run_dec(v=75 / 3.6, stacked=True, camera=True), 'blended')
+check('重疊：相機看到 → E2E（不管 OSM 距離）', run_dec(d=None, v=50 / 3.6, stacked=True, camera=True), 'blended')
 # 上下重疊：市民高架道路（橋、layer 1、單行東行）在中山路北邊 6 m
 m = R.match(*ll(300, 3), 90, 12)
 check('剛啟動在重疊路段 → 分不出來', m['ambiguous'], True)

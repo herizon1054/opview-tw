@@ -467,19 +467,23 @@ class OsmRoads {
 }
 
 /// 動態 E2E 模式判斷（2026-12-08 第三版，依使用者「動態E2E模式-OSM判定」）
-///   進入：前方路口或號誌的距離 <= 進入距離，進入距離依車速插值：40 km/h 50 m、50 km/h 80 m、70 km/h 150 m
-///         （40 以下 50 m、70 以上 150 m）
+///   進入：前方路口或號誌的距離 <= 進入距離，進入距離依車速插值：40 km/h 50 m、50 km/h 80 m、70 km/h 150 m、80 km/h 175 m
+///         （40 以下 50 m；80 km/h 以上不要求，所以最遠 175 m）
 ///   維持：進入後一直維持到通過路口 / 號誌 50 m（中途不因車速變慢、進入距離變短而解除）
 ///   解除：通過 50 m、或前方目標消失（比對不到道路等）→ 交回 comma 自己的判斷（sunnypilot long_blend.py / AEM）
 ///   車速 >= 80 km/h 不進入、已進入則解除（刻意分歧：使用者只給到 70 km/h；國道等高速路段不切 E2E）
 ///   防彈跳：進入 / 解除都要連續 0.5 s
-///   上下重疊分不出哪一層（[stacked]）：任一層前方路口 / 號誌在進入距離內，或相機看到前方號誌（[camera]）→ 進入
+///   上下重疊分不出哪一層（[stacked]，2026-12-08 依使用者）：
+///     車速 >= 70 km/h：只看相機（[camera]：號誌偵測判定前方路口，看到後開 50 m 內有效），OSM 距離不參與
+///     車速 <  70 km/h：相機，或任一層前方路口 / 號誌在進入距離內（同一般道路，維持到通過 50 m）
 ///   刻意分歧：第一、二版的「方向盤 > 20° 取消」拿掉——使用者要求維持到通過路口 50 m（路口轉彎時正需要 E2E）
 class ExpDecider {
-  static const enterKph = [40.0, 50.0, 70.0];
-  static const enterDist = [50.0, 80.0, 150.0];
+  static const enterKph = [40.0, 50.0, 70.0, 80.0];
+  static const enterDist = [50.0, 80.0, 150.0, 175.0];
   static const passM = 50.0;
   static const maxKph = 80.0;
+  /// 上下重疊時，車速低於這個才用 OSM 距離（否則只看相機）
+  static const stackedOsmKph = 70.0;
   static const confirmS = 0.5;
 
   bool active = false;
@@ -515,7 +519,8 @@ class ExpDecider {
   void update(double dt, double? d, double v, {bool stacked = false, bool camera = false}) {
     final enter = enterM(v);
     // 已進入：維持到通過 50 m；未進入：距離 <= 進入距離
-    final cand = (d != null && d >= -passM && (active || d <= enter)) || (stacked && camera);
+    final osm = d != null && d >= -passM && (active || d <= enter);
+    final cand = stacked ? camera || (v * 3.6 < stackedOsmKph && osm) : osm;
     lastCamera = stacked && camera;
     if (cand == _pending) {
       _pendingT += dt;

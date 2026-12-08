@@ -292,11 +292,12 @@ class Roads:
 
 class Decider:
   """動態 E2E 模式判斷（同 osm_roads.dart ExpDecider，2026-12-08 第三版）。command() → 'blended'（E2E）或 None（不介入）
-  進入距離依車速插值：40 km/h 50 m、50 km/h 80 m、70 km/h 150 m；進入後維持到通過 50 m；>= 80 km/h 不要求"""
-  ENTER_KPH = (40., 50., 70.)
-  ENTER_DIST = (50., 80., 150.)
+  進入距離依車速插值：40 km/h 50 m、50 km/h 80 m、70 km/h 150 m、80 km/h 175 m；進入後維持到通過 50 m；>= 80 km/h 不要求"""
+  ENTER_KPH = (40., 50., 70., 80.)
+  ENTER_DIST = (50., 80., 150., 175.)
   PASS_M = 50.
   MAX_KPH = 80.
+  STACKED_OSM_KPH = 70.   # 上下重疊時，低於這個車速才用 OSM 距離（否則只看相機）
 
   def __init__(self):
     self.active = False
@@ -311,7 +312,8 @@ class Decider:
 
   def update(self, dt, d, v, steer_deg=None, stacked=False, camera=False):
     enter = self.enter_m(v)
-    cand = (d is not None and d >= -self.PASS_M and (self.active or d <= enter)) or (stacked and camera)
+    osm = d is not None and d >= -self.PASS_M and (self.active or d <= enter)
+    cand = (camera or (v * 3.6 < self.STACKED_OSM_KPH and osm)) if stacked else osm
     if cand == self._pending:
       self._pending_t += dt
     else:

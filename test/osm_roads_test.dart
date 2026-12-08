@@ -93,7 +93,8 @@ void main() {
     expect(r.match(la2, lo2, 90, 12)!.adjacent, isEmpty);
   });
   test('ExpDecider 第三版：進入距離插值、維持到通過 50 m', () {
-    expect([for (final k in [40, 50, 60, 70, 30, 90]) ExpDecider.enterM(k / 3.6).round()], [50, 80, 115, 150, 50, 150]);
+    expect([for (final k in [40, 50, 60, 70, 74, 78, 30, 90]) ExpDecider.enterM(k / 3.6).round()],
+        [50, 80, 115, 150, 160, 170, 50, 175]);
     (int, int)? approach(double kph) {
       final d = ExpDecider();
       final v = kph / 3.6;
@@ -112,6 +113,7 @@ void main() {
     expect(approach(50), (73, -56));
     expect(approach(70)!.$1, 140);
     expect(approach(40)!.$1, 44);
+    expect(approach(78)!.$1, 159);
     expect(approach(85), isNull);
     final d = ExpDecider();
     for (var k = 0; k < 20; k++) {
@@ -136,5 +138,8 @@ void main() {
     }
     expect(run(kph: 50, stacked: true, camera: true), 'blended');
     expect(run(kph: 50, camera: true), isNull);
+    expect(run(d: 60, kph: 50, stacked: true), 'blended'); // 重疊 < 70 km/h：OSM 距離也算
+    expect(run(d: 140, kph: 75, stacked: true), isNull); // 重疊 >= 70 km/h：只看相機
+    expect(run(kph: 75, stacked: true, camera: true), 'blended');
   });
 }
