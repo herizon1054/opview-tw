@@ -1,8 +1,8 @@
-// OSM 號誌 → 動態實驗模式的判斷記錄（2026-12-08）
+// 動態E2E模式-OSM判定的判斷記錄（2026-12-08）
 //
 // 設定「記錄判斷資料」或「只收集資料」開啟時，每次功能啟動（進入道路畫面、連上 comma）建立一個資料夾：
 //   手機 Android/data/org.dragonpilot.opview/files/osm_logs/<開始時間>/exp.jsonl（每行一筆 JSON，最多保留 [keepSessions] 次）
-// 「匯出」把最近幾次打包成 zip 存到「下載/opview/」並開啟分享（原生端 OsmLogExport.kt）。
+// 設定頁不提供匯出（2026-12-08 依使用者）：用檔案管理員或 USB 從上面的資料夾取出。
 //
 // exp.jsonl 的 type（時間 t 一律是手機 epoch 毫秒）：
 //   session  開始：道路 / 號誌資料筆數與 OSM 日期、設定
@@ -15,7 +15,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 class OsmExpLog {
@@ -24,7 +23,6 @@ class OsmExpLog {
 
   /// 最多保留幾次的記錄（舊的自動刪除）
   static const keepSessions = 30;
-  static const _channel = MethodChannel('org.dragonpilot.opview/osmlog');
 
   IOSink? _sink;
   Directory? _dir;
@@ -103,47 +101,5 @@ class OsmExpLog {
       await s.close();
     } catch (_) {}
     debugPrint('[opview] OSM 實驗模式記錄結束（$_lines 行）');
-  }
-
-  /// 記錄的次數與總大小（設定頁顯示）
-  static Future<(int sessions, int bytes)> usage() async {
-    final r = await root();
-    if (r == null || !await r.exists()) return (0, 0);
-    var n = 0, bytes = 0;
-    await for (final e in r.list(recursive: true)) {
-      if (e is Directory && e.parent.path == r.path) n++;
-      if (e is File) bytes += await e.length();
-    }
-    return (n, bytes);
-  }
-
-  /// 匯出最近 [sessions] 次記錄：原生端打包 zip → 下載/opview/ → 開啟分享。回傳給使用者看的結果文字
-  static Future<String> export({int sessions = 5}) async {
-    try {
-      final r = await root();
-      if (r == null || !await r.exists()) return '沒有記錄';
-      await instance._sink?.flush(); // 記錄中的這次也匯出到目前為止的內容
-      final res = await _channel.invokeMethod<String>('exportLogs', {'root': r.path, 'sessions': sessions}) ?? 'error';
-      if (res.startsWith('ok:')) return '已存到 ${res.substring(3)}，並開啟分享';
-      return '匯出失敗：${res.replaceFirst('error: ', '')}';
-    } on PlatformException catch (e) {
-      return '匯出失敗：${e.message}';
-    } on MissingPluginException {
-      return '此平台不支援';
-    }
-  }
-
-  /// 刪除全部記錄（記錄中的這次保留）
-  static Future<void> clear() async {
-    final r = await root();
-    if (r == null || !await r.exists()) return;
-    final cur = instance._dir?.path;
-    await for (final e in r.list()) {
-      if (e is Directory && e.path != cur) {
-        try {
-          await e.delete(recursive: true);
-        } catch (_) {}
-      }
-    }
   }
 }

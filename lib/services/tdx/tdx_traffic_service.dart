@@ -194,7 +194,7 @@ class TdxTrafficService {
   double? get heading => _hd;
   /// 定位是否新鮮（TDX 服務在跑、最近有定位）
   bool get hasFreshFix => _active && _fixFresh;
-  /// 目前對到的 TDX 路段（2026-12-08，OSM 號誌 → 動態實驗模式的道路比對提示）：
+  /// 目前對到的 TDX 路段（2026-12-08，動態E2E模式-OSM判定的道路比對提示）：
   /// (道路類別 'Freeway' / 'Highway' / 'City', 路名)；不在 TDX 路段上 / 定位不新鮮 / TDX 沒在跑 = null
   (String, String)? get matchHint => _active && _fixFresh && _hd != null && _auth != null ? (_auth!, _matchRoad) : null;
   String _matchRoad = '';

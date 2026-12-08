@@ -84,45 +84,57 @@ void main() {
     final ds = [for (final x in [amb, ...amb.alts]) r.ahead(x)?.d].whereType<double>().toList()..sort();
     expect(ds.first.round(), 100);
   });
-  test('上下重疊的判斷：車速 < 80、相機', () {
+  test('相鄰平行道路', () {
+    final (la, lo) = ll(300, 10);
+    final m = r.match(la, lo, 90, 12, prev: const RoadMatch(0, 0, 0, 1, 0, 0, null, 1), prevTrusted: true)!;
+    expect(r.wayName(m.way), '中山路');
+    expect(m.adjacent.map((x) => r.wayName(x.way)).toList(), ['中山路側車道']);
+    final (la2, lo2) = ll(1300, -8);
+    expect(r.match(la2, lo2, 90, 12)!.adjacent, isEmpty);
+  });
+  test('ExpDecider 第三版：進入距離插值、維持到通過 50 m', () {
+    expect([for (final k in [40, 50, 60, 70, 30, 90]) ExpDecider.enterM(k / 3.6).round()], [50, 80, 115, 150, 50, 150]);
+    (int, int)? approach(double kph) {
+      final d = ExpDecider();
+      final v = kph / 3.6;
+      var pos = 300.0;
+      double? first, last;
+      while (pos > -80) {
+        pos -= v * .05;
+        d.update(.05, pos, v);
+        if (d.command != null) {
+          first ??= pos;
+          last = pos;
+        }
+      }
+      return first == null ? null : (first.round(), last!.round());
+    }
+    expect(approach(50), (73, -56));
+    expect(approach(70)!.$1, 140);
+    expect(approach(40)!.$1, 44);
+    expect(approach(85), isNull);
+    final d = ExpDecider();
+    for (var k = 0; k < 20; k++) {
+      d.update(.05, 60, 50 / 3.6);
+    }
+    for (var k = 0; k < 20; k++) {
+      d.update(.05, 60, 30 / 3.6); // 已進入後減速：維持
+    }
+    expect(d.command, 'blended');
+    for (var k = 0; k < 20; k++) {
+      d.update(.05, null, 30 / 3.6); // 目標消失：解除
+    }
+    expect(d.command, isNull);
+  });
+  test('上下重疊：相機', () {
     String? run({double? d, required double kph, bool stacked = false, bool camera = false}) {
       final x = ExpDecider();
       for (var k = 0; k < 20; k++) {
-        x.update(.05, d, kph / 3.6, 0, stacked: stacked, camera: camera);
+        x.update(.05, d, kph / 3.6, stacked: stacked, camera: camera);
       }
       return x.command;
     }
-    expect(run(d: 100, kph: 75, stacked: true), 'blended');
-    expect(run(d: 100, kph: 75), isNull);
-    expect(run(d: 100, kph: 82, stacked: true), isNull);
     expect(run(kph: 50, stacked: true, camera: true), 'blended');
     expect(run(kph: 50, camera: true), isNull);
-  });
-  test('ExpDecider', () {
-    final d = ExpDecider();
-    var pos = 300.0;
-    int? first, last;
-    for (var k = 0; k < 600; k++) {
-      pos -= 12 * .05;
-      d.update(.05, pos > -20 ? pos : null, 12, 0);
-      if (d.command != null) {
-        first ??= k;
-        last = k;
-      }
-    }
-    expect((300 - 12 * .05 * (first! + 1)).round(), 90);
-    expect((300 - 12 * .05 * (last! + 1)).round(), -21);
-    final s = ExpDecider();
-    for (var k = 0; k < 20; k++) {
-      s.update(.05, 50, 12, 0);
-    }
-    expect(s.command, 'blended');
-    s.update(.05, 50, 12, 25);
-    expect(s.command, isNull);
-    final f = ExpDecider();
-    for (var k = 0; k < 20; k++) {
-      f.update(.05, 120, 20, 0);
-    }
-    expect(f.command, isNull);
   });
 }

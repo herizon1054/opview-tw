@@ -497,10 +497,13 @@ class ObjectDetectionService {
   bool _failed = false;
   bool get failed => _failed;
 
-  // ---- 背景號誌偵測（2026-12-08，OSM 號誌 → 動態實驗模式：上下重疊分不出哪一層時用）----
+  // ---- 背景號誌偵測（2026-12-08，動態E2E模式-OSM判定：上下重疊分不出哪一層時用）----
   // 3D 道路畫面沒開時由道路畫面以 ensure(signalOnly: true) 啟動：
-  //   ・固定「高」的寬畫幅方式（左右兩塊涵蓋整個畫面，每張推論 2 次），不看「辨識性能」設定
-  //   ・模型先用 Lite1；太慢（最近 5 張中位數 > 900 ms）或載入失敗 / 逾時 → 改 Lite0；Lite0 也不行 → 停止背景偵測
+  //   ・2026-12-08 第二版（實車記錄：號誌框太小、兩張間隔 1.5–1.7 秒湊不成「連續兩張」）：
+  //     只擷取畫面上方（地平線下約 3°，[signalCropFrac]）、全解析度、切 N 塊（720p 約 3 塊）、只解 traffic light
+  //     （原生端 detectSignals）；號誌在模型輸入放大約 1.6 倍
+  //   ・每張做完只等 150 ms（停車時 3 秒）；「連續兩張」的時間窗口 = 實際間隔 × 2.5（至少 1.5 秒）
+  //   ・模型先用 Lite1；太慢（最近 5 張中位數 > [signalOnlyMaxMs]）或載入失敗 / 逾時 → 改 Lite0；Lite0 也不行 → 停止背景偵測
   //     （只停背景偵測，不改任何顯示設定、不通知畫面；記在 signalOnlyFailReason，關掉功能或重開 App 才再試）
   //   ・只用號誌框（traffic light → IntersectionCue），不做車輛追蹤、不畫 3D
   //     （模型一次就算出全部類別，推論時間不會因此變少；省的是投影與追蹤）
@@ -513,8 +516,15 @@ class ObjectDetectionService {
   String get signalOnlyModel => _bgModel;
   bool _bgFailed = false;
   String? signalOnlyFailReason;
-  /// 每張辨識完的號誌框（2026-12-08，OSM 實驗模式收集資料用）：(框 [score, x0, y0, x1, y1, 前方 0/1], 前方框數, 路口判定, 全部 ms, 模型)
-  void Function(List<List<num>> boxes, int ahead, bool active, int totalMs, String model)? onSignals;
+  /// 背景號誌偵測：每張總時間（原生端）超過這個（最近 5 張中位數）就 Lite1 → Lite0
+  static const signalOnlyMaxMs = 1300;
+  /// 背景號誌偵測：做完一張到下一張的等待；停車（< 0.5 m/s）時
+  static const signalOnlyGap = Duration(milliseconds: 150);
+  static const signalOnlyStoppedGap = Duration(seconds: 3);
+  DateTime? _lastCaptureAt;
+  /// 每張辨識完的號誌框（2026-12-08，OSM 實驗模式收集資料用）：
+  /// (框 [score, x0, y0, x1, y1, 前方 0/1], 前方框數, 路口判定, 這張的資訊：擷取時間 / 各段 ms / 硬體 / 畫面尺寸 / 裁切 / 塊數 / 模型)
+  void Function(List<List<num>> boxes, int ahead, bool active, Map<String, Object?> info)? onSignals;
 
   /// 重新允許背景偵測（OSM 實驗模式重新啟動時）：從 Lite1 重試
   void resetSignalOnly() {
@@ -846,10 +856,29 @@ class ObjectDetectionService {
     final runModel = _signalOnly ? _bgModel : model;
     final counting = _perfCounting;
     final t0 = DateTime.now();
+    // 背景號誌偵測：只擷取畫面上方（地平線下約 3°）
+    final cropFrac = _signalOnly ? signalCropFrac(st) : null;
+    var cropped = false;
     try {
       // 離線測試：內建的 JPEG；平常：從串流擷取
-      final jpeg = offlineFrame != null ? await offlineFrame()
-          : (await track!.captureFrame().timeout(const Duration(seconds: 2))).asUint8List();
+      final Uint8List jpeg;
+      if (offlineFrame != null) {
+        jpeg = await offlineFrame();
+      } else if (cropFrac != null) {
+        ByteBuffer buf;
+        try {
+          // flutter_webrtc（third_party，opview 修改）的 captureFrame(cropBottom:)；介面型別沒有這個參數 → dynamic
+          buf = await ((track as dynamic).captureFrame(cropBottom: cropFrac) as Future<ByteBuffer>)
+              .timeout(const Duration(seconds: 2));
+          cropped = true;
+        } on NoSuchMethodError {
+          buf = await track!.captureFrame().timeout(const Duration(seconds: 2));
+        }
+        jpeg = buf.asUint8List();
+      } else {
+        jpeg = (await track!.captureFrame().timeout(const Duration(seconds: 2))).asUint8List();
+      }
+      _lastCaptureAt = t0;
       if (gen != _gen) return;
       final t1 = DateTime.now();
       detecting = true;
@@ -863,6 +892,8 @@ class ObjectDetectionService {
         'centerX': vanishingPointX(st),
         'sensorAspect': detectionCamera(st).width / detectionCamera(st).height,
         'signals': false, // 2026-11-23：燈色不顯示，原生端不判讀燈頭（省時間）；號誌框照常回傳
+        if (_signalOnly) 'signalOnly': true,
+        if (_signalOnly) 'cropFrac': cropped ? cropFrac : 1.0,
         // 載入模型＋比速的那一張給 30 秒（2026-11-20：實機第一張常超過 8 秒，連兩次逾時就被誤判性能不足）
       }).timeout(Duration(seconds: _needLoad ? 30 : 8));
       if (gen != _gen || res == null) return;
@@ -909,8 +940,31 @@ class ObjectDetectionService {
       lastSignalHeads = lights;
       lastSignalRead = ahead;
       lastSignalMs = (res['signalMs'] as num?)?.toInt() ?? 0;
+      // 「連續兩張」的時間窗口跟著實際間隔走（2026-12-08：間隔 1.5–1.7 秒時固定 1.5 秒永遠湊不成）
+      final prevResult = lastResultAt;
+      if (prevResult != null) {
+        final period = now.difference(prevResult);
+        if (period < const Duration(seconds: 10)) {
+          final w = period * 5 ~/ 2;
+          intersection.window = w > const Duration(milliseconds: 1500) ? w : const Duration(milliseconds: 1500);
+        }
+      }
       if (signalsEnabled) intersection.observe(ahead > 0, now);
-      onSignals?.call(boxes, ahead, intersection.active, lastTotalMs, runModel);
+      onSignals?.call(boxes, ahead, intersection.active, {
+        'capture_at': t0.millisecondsSinceEpoch,
+        'capture_ms': t1.difference(t0).inMilliseconds,
+        'native_ms': lastTotalMs,
+        'decode_ms': res['decodeMs'],
+        'infer_ms': lastInferMs,
+        'post_ms': res['postMs'],
+        'cycle_ms': now.difference(t0).inMilliseconds,
+        'model': runModel,
+        'backend': newBackend,
+        'w': res['width'], 'h': res['height'], 'crop_h': res['cropHeight'], 'tile_w': res['tileW'], 'tiles': res['tiles'],
+        'crop': cropped ? cropFrac : null,
+        'jpeg_kb': jpeg.length ~/ 1024,
+        'window_ms': intersection.window.inMilliseconds,
+      });
       frames++;
       _sessionFrames++;
       // 效能測試：記錄這一張（暖機不算；模式在這一張途中換段了也不算）
@@ -932,7 +986,7 @@ class ObjectDetectionService {
           final sorted = [..._recentTotals]..sort();
           final median = sorted[sorted.length ~/ 2];
           final p = detectorModeParams(_signalOnly ? signalOnlyMode : mode);
-          if (_signalOnly && median > p.maxMs) {
+          if (_signalOnly && median > signalOnlyMaxMs) {
             _bgFallback('太慢（每張約 $median 毫秒）');
             if (!_running) return;
           } else if (median > p.maxMs) {
@@ -964,7 +1018,8 @@ class ObjectDetectionService {
       }
       final (iv, ttl) = detectorTiming(runMode, lastTotalMs);
       tracker.ttl = ttl;
-      _schedule(gen, iv);
+      // 背景號誌偵測：不空等（3D 畫面的間隔是為了省電設計）；停車時放慢
+      _schedule(gen, !_signalOnly ? iv : st.vEgo.abs() < 0.5 ? signalOnlyStoppedGap : signalOnlyGap);
     } on PlatformException catch (e) {
       if (gen != _gen) return;
       if (e.code == 'load') {
@@ -1058,6 +1113,24 @@ class ObjectDetectionService {
       _slowWindows = 0;
     }
   }
+}
+
+/// 消失點的垂直位置（0–1，地平線所在高度；2026-12-08 背景號誌偵測用）。沒有校正資料時 0.5
+double vanishingPointY(UIState s) {
+  final cam = detectionCamera(s);
+  final m = detectionViewFromCalib(s);
+  final vy = m[1][0], vz = m[2][0];
+  if (vz <= 1e-3) return .5;
+  final v = (cam.focalLength * vy / vz + cam.height / 2) / cam.height;
+  return v.isFinite ? v.clamp(0.0, 1.0).toDouble() : .5;
+}
+
+/// 背景號誌偵測只擷取的畫面上方比例：地平線 + 3°（號誌下緣最低：行人號誌 2 m 高、200 m 遠約在地平線下 0.3°；
+/// 留 3° 給上坡頂、加速抬頭、安裝角度），限制在 0.555–0.667（720p：400–480 列）
+double signalCropFrac(UIState s) {
+  final cam = detectionCamera(s);
+  final f = vanishingPointY(s) + math.tan(3 * math.pi / 180) * cam.focalLength / cam.height;
+  return f.isFinite ? f.clamp(0.555, 0.667).toDouble() : 0.62;
 }
 
 /// 消失點（正前方無限遠）在畫面上的水平位置（0–1）：「辨識性能：中」的正方形中心對準這裡，

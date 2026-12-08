@@ -886,7 +886,9 @@ public class MethodCallHandlerImpl implements MethodCallHandler, StateProvider {
         if (videoTrackId != null) {
           MediaStreamTrack track = getTrackForId(videoTrackId, peerConnectionId);
           if (track instanceof VideoTrack) {
-            new FrameCapturer((VideoTrack) track, new File(path), result);
+            // opview 2026-12-08：cropBottom（0–1）只壓畫面上方這個比例（背景號誌偵測）
+            Double cropBottom = call.argument("cropBottom");
+            new FrameCapturer((VideoTrack) track, new File(path), result, cropBottom == null ? 1.0 : cropBottom);
           } else {
             resultError("captureFrame", "It's not video track", result);
           }

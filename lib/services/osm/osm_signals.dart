@@ -1,4 +1,4 @@
-// OSM 號誌資料（2026-12-07；動態實驗模式在沒有道路資料時的備用找法）
+// OSM 號誌資料（2026-12-07；動態E2E模式在沒有道路資料時的備用找法）
 //
 // 資料檔 tw_signals.bin 由 PC 工具 tools/osm_signals/build_tw_signals.py 產生（格式見該檔 write_bin）：
 //   header 20 bytes：'TWSG'、version u16 = 1、record_size u16 = 12、count u32、產生時間 u32、OSM 檔時間 u32

@@ -1,4 +1,4 @@
-// OSM 號誌 / 道路資料自動更新（2026-12-07；2026-12-08 起只給「OSM 號誌 → 動態實驗模式」用）
+// OSM 號誌 / 道路資料自動更新（2026-12-07；2026-12-08 起只給「動態E2E模式-OSM判定」用）
 //
 // 資料由 GitHub repo（預設 herizon1054/opview-osm，設定可改）的 Actions 每月產生並發佈成 Release：
 //   https://github.com/<repo>/releases/latest/download/tw_signals.json   更新資訊（OSM 時間、筆數、大小、SHA-256）
@@ -8,8 +8,10 @@
 //   2. 下載 .bin → 驗證：大小、SHA-256、檔頭（TWSG / 版本 / 筆數 / 長度）、和 json 的筆數一致
 //   3. 寫到外部檔案目錄的暫存檔再改名成 tw_signals.bin（下載或驗證失敗不會蓋掉舊資料）
 //   4. 通知 OSM 實驗模式服務下次啟動時重新載入（行駛中不換資料）
-// 2026-12-08：tw_signals.json 有 roads 欄位時，一併下載道路資料 tw_roads.bin.gz（OSM 號誌 → 動態實驗模式用）：
+// 2026-12-08：tw_signals.json 有 roads 欄位時，一併下載道路資料 tw_roads.bin.gz（動態E2E模式-OSM判定用）：
 //   手機上沒有、或 OSM 時間比較新才下載；驗證大小、SHA-256、解壓後檔頭與各段長度；旁邊存 tw_roads.json 記錄 OSM 時間
+// 打開 App（2026-12-08 依使用者）：「動態E2E模式-OSM判定」開著時，打開 App 10 秒後與每次回到前景自動檢查並下載
+//   （距離上次檢查至少 6 小時；手機上沒有道路資料時不受限）——功能關著不下載（道路資料數十 MB，別的 opview 使用者用不到）
 // 自動檢查：OSM 實驗模式啟動時，距離上次檢查超過 7 天才檢查（背景）；手機上還沒有道路資料時啟動就檢查；設定頁可手動「立即檢查」
 // 資料授權：ODbL 1.0，© OpenStreetMap contributors（關於 → 開源授權）
 import 'dart:async';
@@ -28,6 +30,8 @@ import 'package:opview/services/osm/osm_signals.dart';
 /// 預設更新來源（帳號/repo）；設定頁「號誌資料」可改
 const tlOsmRepoDefault = 'herizon1054/opview-osm';
 const tlOsmAutoInterval = Duration(days: 7);
+/// 打開 App / 回到前景時，距離上次檢查至少這麼久才再檢查
+const tlOsmOpenInterval = Duration(hours: 6);
 const _maxBytes = 32 * 1024 * 1024;
 const _maxRoadsBytes = 256 * 1024 * 1024;
 const tlRoadsInfoFile = 'tw_roads.json';
@@ -71,7 +75,7 @@ class OsmUpdater {
     } catch (_) {}
     status.value = [
       info == null ? '手機上沒有號誌資料' : '目前：OSM ${_day(info.osmAt)}，${info.count} 筆（${info.source}）',
-      roads == null ? '手機上沒有道路資料（動態實驗模式用，檢查更新時下載）'
+      roads == null ? '手機上沒有道路資料（動態E2E模式用，檢查更新時下載）'
           : '道路資料：OSM ${_day(DateTime.fromMillisecondsSinceEpoch(((roads['osm_time'] as num?) ?? 0).toInt() * 1000))}，'
             '${roads['ways']} 條、路口中心 ${roads['centers']} 個（${((roads['size'] as num?) ?? 0) ~/ 1048576} MB）',
       if (last != null) '上次檢查 ${_day(DateTime.fromMillisecondsSinceEpoch(last), time: true)}${res == null ? '' : '：$res'}',
@@ -79,6 +83,23 @@ class OsmUpdater {
   }
 
   /// 距離上次檢查超過 [tlOsmAutoInterval] 才檢查（背景）
+  /// 打開 App / 回到前景（app.dart）：功能開著才檢查；至少隔 [tlOsmOpenInterval]，手機上沒有道路資料時不受限
+  Future<void> appOpenCheck({required bool enabled, required String repo}) async {
+    if (!enabled || _busy || !tlOsmRepoValid(repo)) return;
+    try {
+      final p = await SharedPreferences.getInstance();
+      final last = p.getInt(_prefLastCheck);
+      var due = last == null || DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(last)) >= tlOsmOpenInterval;
+      if (!due) due = await roadsLocal() == null;
+      if (!due) return;
+      debugPrint('[opview] OSM 資料：打開 App 自動檢查更新');
+      await refresh();
+      await check(repo);
+    } catch (e) {
+      debugPrint('[opview] OSM 資料：自動檢查失敗：$e');
+    }
+  }
+
   Future<void> maybeCheck(String repo) async {
     if (!tlOsmRepoValid(repo)) return;
     final p = await SharedPreferences.getInstance();

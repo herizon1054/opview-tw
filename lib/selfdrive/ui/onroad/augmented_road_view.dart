@@ -211,7 +211,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
       _removeDetectListeners();
       ObjectDetectionService.instance.ensure(false); // 停止車型辨識
       ObjectDetectionService.instance.monitor3d(false);
-      OsmExpService.instance.ensure(false); // 停止 OSM 號誌 → 動態實驗模式
+      OsmExpService.instance.ensure(false); // 停止 動態E2E模式-OSM判定
     }
     super.dispose();
   }
@@ -483,10 +483,9 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
           accel: s?.detectorAccel, mode: s?.detectorMode, model: s?.detectorModel, signals: true); // 紅綠燈路口偵測：一律開啟（2026-11-24 依使用者，不再有顯示設定）
     }
     svc.monitor3d(_model3d); // 3D 畫面顯示中：監看每格繪製時間
-    // OSM 號誌 → 動態實驗模式（2026-12-08）：連上 comma 就執行（不需要道路畫面）
+    // 動態E2E模式-OSM判定（2026-12-08）：連上 comma 就執行（不需要道路畫面）
     OsmExpService.instance.ensure((s?.osmExp ?? false) && widget.uiState.isConnected, host: widget.opHost?.call(),
-        ui: widget.uiState, junctions: s?.osmExpJunctions, log: s?.osmExpLog, collectOnly: s?.osmExpCollectOnly,
-        osmRepo: s?.osmRepo);
+        ui: widget.uiState, osmRepo: s?.osmRepo);
   }
 
   MediaStreamTrack? _videoTrack() {
@@ -879,7 +878,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                         if (expShown)
                           Positioned(top: expTop, left: portrait ? 12 : null, right: portrait ? null : 12,
                             child: ExperimentalBadge(size: expSize)),
-                        // OSM 號誌 → 動態實驗模式（2026-12-08）：實驗模式圖示下方「號誌 85 m」
+                        // 動態E2E模式-OSM判定（2026-12-08）：實驗模式圖示下方「號誌 85 m」
                         if (!widget.pip && (widget.settings?.osmExp ?? false))
                           Positioned(top: expTop + expSize + 8, left: portrait ? 12 : null, right: portrait ? null : 12,
                             child: OsmExpBadge(scale: portrait ? 1.0 : (scale * 1.6).clamp(1.0, 1.4).toDouble())),

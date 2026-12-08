@@ -1142,7 +1142,6 @@ class MainActivity: FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         ObjectDetector.register(flutterEngine, this) // 吉米 HUD 車種辨識（EfficientDet-Lite0）
         VoiceAssistant.register(flutterEngine, this) // Gemini 語音助理：語音辨識、道路截圖 / 錄影存相簿
-        OsmLogExport.register(flutterEngine, this) // OSM 號誌 → 動態實驗模式：判斷記錄匯出（2026-12-08）
         alertSpeechRate = tdxPrefs.getFloat(SPEECH_RATE_KEY, SPEECH_RATE_DEFAULT) // 語速（顯示設定「說話速度」）
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             if (call.method == "setKeepScreenOn") {

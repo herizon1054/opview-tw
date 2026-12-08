@@ -1,33 +1,26 @@
-// OSM 號誌 → 動態實驗模式（2026-12-08 第二版：運算與資料都在手機，comma 只照指令切換）
+// 動態E2E模式-OSM判定（2026-12-08 第三版：運算與資料都在手機，comma 只照指令切換）
 //
-//   1. 手機 GPS（bestForNavigation，精度 25 m 內）＋航向＋TDX 目前路段（有開 TDX 時，當提示），
+//   1. 手機 GPS（bestForNavigation、1 秒一次、精度 25 m 內）＋航向＋TDX 目前路段（有開 TDX 時，當路名提示），
 //      比對 OSM 道路資料（tw_roads.bin.gz，osm_roads.dart）→ 在哪一條路、往哪個方向
-//   2. 沿這條路往前找號誌（路口號誌、行人穿越號誌；設定可加「沒有號誌標記的路口」）→ 到號誌 / 到路口中心距離
-//      沒有道路資料或比對不到道路時，退回直線投影法（tw_signals.bin，osm_signals.dart；前方 250 m、左右 20 m）
-//   3. 每 0.1 秒用車速（comma 的 vEgo；沒連上用 GPS 車速）累計里程，推算現在到號誌的距離（兩次定位之間也會更新）
-//      通過號誌時：新目標若是同一個路口中心就延續；否則舊目標保留到通過 15 m
-//   4. 判斷（ExpDecider，同 AEM「接近停止線」）：距離 <= clamp(車速 × 8 s, 60, 160) m → 要實驗模式；
-//      車速 <= 60 km/h（>= 70 關閉）、方向盤 > 20° 取消；都要連續 0.5 s
-//   5. 指令（2026-12-08 依使用者：手機雙向控制）：
-//        "blended"：接近號誌 → comma 切實驗模式（E2E）
-//        "acc"    ：確定在哪一條路、前方沒有要處理的號誌（遠離路口、已通過、車速太快、方向盤轉太多）→ comma 切回 ACC（MPC）
-//        null     ：手機不確定（沒有定位 / 還沒有航向 / 比對不到道路 / 上下重疊分不出在哪一層）→ 不介入，comma 照自己的設定
-//      已經在實驗模式、正通過路口時（保留中的目標），比對暫時不確定也維持 "blended"，直到通過 15 m
+//   2. 沿這條路往前找路口或號誌（路口號誌、行人穿越號誌、沒有號誌標記的路口；國道 motorway 上不算無號誌路口）
+//      → 到號誌 / 到路口中心距離。沒有道路資料時退回直線投影法（tw_signals.bin，前方 250 m、左右 20 m）
+//   3. 每 0.1 秒用車速（comma 的 vEgo；沒連上用 GPS 車速）累計里程，推算現在的距離（兩次定位之間也會更新）
+//      通過路口時：新目標若是同一個路口中心就延續；否則舊目標保留到通過 50 m
+//   4. 判斷（ExpDecider，osm_roads.dart）：距離 <= 進入距離（車速插值：40 km/h 50 m、50 km/h 80 m、70 km/h 150 m）
+//      → 要 E2E，一直維持到通過 50 m；車速 >= 80 km/h 不要求；都要連續 0.5 s
+//   5. 指令：
+//        "blended"：路口 / 號誌前 → comma 用 E2E（sunnypilot：不經 long_blend.py 混合，直接用模型 E2E 加速度）
+//        null     ：其他時候（遠離路口、通過 50 m 後、手機不確定在哪一條路）→ 不介入，comma 照自己的判斷（long_blend.py / AEM）
 //      每 0.5 秒（改變時立即）POST 給 comma :5088 /api/opview/exp_command：
 //        {"seq", "mode", "ttl_ms": 1500, "reason", "sig_m", "center_m", "kind", "road", "src"}
-//      comma 1.5 秒沒收到新指令 → 回到自己的設定（實驗模式開關 / AEM）
-//   上下重疊（高架 / 國道在上、一般道路在下）：先靠連續性（osm_roads.dart）；還是分不出哪一層時（2026-12-08 依使用者）：
-//      任一層前方有號誌在進入距離內且車速 < 80 km/h，或相機看到前方號誌（3D 道路畫面的號誌框，ObjectDetectionService
-//      .signalAhead：連續兩張看到、看到後開 50 m 內有效）→ "blended"；都沒有 → "acc"。
-//      相機（2026-12-08）：不需要開啟「3D 道路畫面」——上下重疊時由道路畫面在背景啟動同一個辨識，只偵測號誌框
-//      （固定寬畫幅：左右兩塊、每張推論 2 次；先用 Lite1，太慢退 Lite0，Lite0 也太慢就停止背景偵測），
-//      離開重疊路段 60 秒後停止（省電）；3D 道路畫面本來就開著時直接共用（用使用者的模型與辨識性能設定）。
+//      comma 1.5 秒沒收到新指令 → 回到自己的判斷
+//   上下重疊（高架 / 國道在上、一般道路在下）：先靠連續性（osm_roads.dart）；還是分不出哪一層時：
+//      任一層前方路口 / 號誌在進入距離內，或相機看到前方號誌 → "blended"
+//   相機：只在「上下重疊」或「相鄰平行道路」（比對可能選錯的地方）、而且任一條候選道路前方 [cameraAheadM] m 內有號誌時才開；
+//      不需要開啟「3D 道路畫面」——由道路畫面在背景啟動同一個辨識，只偵測號誌框（畫面上方、原解析度切三塊；
+//      Lite1 太慢退 Lite0），離開後 30 秒停止；3D 道路畫面本來就開著時直接共用
 // comma 分支沒有這個端點（404）：狀態顯示「分支不支援」，30 秒後再試。
-// 只收集資料（2026-12-08 依使用者，設定「只收集資料」預設開啟）：
-//   照常比對道路、找號誌、算出「會送的指令」（記成 cmd，comma 收不到），但不 POST 給 comma（不切換實驗模式）；一律記錄。
-//   前方 [cameraAheadM] m 內有號誌（路口號誌 / 行人穿越號誌，不限上下重疊）就開相機偵測（3D 道路畫面沒開時在背景只偵測號誌框），
-//   每張辨識結果記成 type = cam（號誌框座標、分數、是否在前方、當時到號誌的距離）——評估相機能在多遠看到號誌。
-// 記錄（設定「記錄判斷資料」，或「只收集資料」開啟時一律）：osm_logs/<時間>/exp.jsonl（osm_exp_log.dart）
+// 記錄：一律記錄到 osm_logs/<時間>/exp.jsonl（osm_exp_log.dart）：exp（每 0.5 秒）、exp_cmd（指令改變）、cam（每張相機辨識）
 import 'dart:async';
 import 'dart:convert';
 
@@ -57,7 +50,7 @@ class OsmExpState {
   final String? kind;
   /// 目前比對到的道路
   final String road;
-  /// 送給 comma 的指令：'blended' / 'acc' / null（不介入）
+  /// 送給 comma 的指令：'blended'（E2E）/ null（不介入）
   final String? mode;
   final String status;
   /// comma 最近一次有沒有收下（null = 還沒送過）
@@ -97,9 +90,12 @@ class OsmExpService {
   bool _running = false;
   int _gen = 0;
   String? _host;
-  bool junctions = false;
-  bool log = false;
-  bool collectOnly = true;
+  /// 含沒有號誌標記的路口（收集資料：全部都要有）
+  bool junctions = true;
+  /// 一律記錄（收集資料）
+  bool log = true;
+  /// 只收集資料：true = 不送任何指令給 comma。2026-12-08 第三版起 false（實際送指令；comma 端要有 exp_command 接收）
+  static bool collectOnly = false;
   String _osmRepo = tlOsmRepoDefault;
   UIState? _ui;
 
@@ -115,7 +111,7 @@ class OsmExpService {
   RoadMatch? _trusted;
   DateTime? _trustedAt;
   static const trustKeep = Duration(seconds: 6);
-  /// 手機確定在哪一條路（可以下 'acc'）
+  /// 手機確定在哪一條路
   bool _known = false;
   String _unknownWhy = '';
   /// 上下重疊分不出哪一層：改用「任一層有號誌＋車速 < 80，或相機看到號誌」
@@ -128,6 +124,11 @@ class OsmExpService {
   static const cameraLinger = Duration(seconds: 30);
   /// 前方號誌在這個距離內就開相機（2026-12-08 收集資料）
   static const cameraAheadM = 200.0;
+  /// 觸發相機的號誌（上下重疊 / 相鄰平行道路時，各候選道路前方最近的號誌；沒有 = null）
+  _Target? _camTarget;
+  int _adjacent = 0;
+  /// 里程記錄（最近 5 秒，每 0.1 秒）：相機結果換算「擷取當下」的距離
+  final _odoHist = <(int, double)>[];
   /// 道路畫面讀：要不要在背景跑辨識（3D 道路畫面沒開時）
   bool get wantsCamera => _running && _camWantUntil != null && DateTime.now().isBefore(_camWantUntil!);
   _Target? _cur, _hold;
@@ -148,8 +149,7 @@ class OsmExpService {
   http.Client? _client;
 
   /// 道路畫面每次 build 呼叫；啟停延到下一個 microtask（不在 build 中改 ValueNotifier）
-  void ensure(bool want, {String? host, UIState? ui, bool? junctions, bool? log, bool? collectOnly, String? osmRepo}) {
-    if (collectOnly != null) this.collectOnly = collectOnly;
+  void ensure(bool want, {String? host, UIState? ui, bool? junctions, bool? log, String? osmRepo}) {
     _host = host;
     if (ui != null) _ui = ui;
     if (junctions != null) this.junctions = junctions;
@@ -177,7 +177,7 @@ class OsmExpService {
       _dataTried = true;
       _roads = await OsmRoads.load();
       _signals = await OsmSignals.load();
-      debugPrint('[opview] OSM 實驗模式：道路資料 ${_roads == null ? '沒有' : '${_roads!.nWays} 條（${_roads!.info.source}）'}，'
+      debugPrint('[opview] 動態E2E-OSM：道路資料 ${_roads == null ? '沒有' : '${_roads!.nWays} 條（${_roads!.info.source}）'}，'
           '號誌資料 ${_signals == null ? '沒有' : '${_signals!.length} 筆'}');
     }
     if (gen != _gen) return;
@@ -193,9 +193,14 @@ class OsmExpService {
         _problem = '未允許位置權限';
       } else {
         _problem = null;
+        // 2026-12-08 修正：Android 不指定 intervalDuration 時預設 5 秒一次（實車記錄：定位每 5 秒才更新，
+        // 「定位太舊」占 43% 時間、指令一直在 ACC / 不介入之間跳）→ 指定 1 秒
         _gpsSub = Geolocator.getPositionStream(
-          locationSettings: const LocationSettings(accuracy: LocationAccuracy.bestForNavigation, distanceFilter: 0),
-        ).listen(_onFix, onError: (Object e) => debugPrint('[opview] OSM 實驗模式：GPS 錯誤 $e'));
+          locationSettings: defaultTargetPlatform == TargetPlatform.android
+              ? AndroidSettings(accuracy: LocationAccuracy.bestForNavigation, distanceFilter: 0,
+                  intervalDuration: const Duration(seconds: 1))
+              : const LocationSettings(accuracy: LocationAccuracy.bestForNavigation, distanceFilter: 0),
+        ).listen(_onFix, onError: (Object e) => debugPrint('[opview] 動態E2E-OSM：GPS 錯誤 $e'));
       }
     } catch (e) {
       _problem = '無法使用手機定位（$e）';
@@ -215,7 +220,7 @@ class OsmExpService {
       }));
     }
     _timer = Timer.periodic(tick, (_) => _onTick(gen));
-    debugPrint('[opview] OSM 號誌 → 動態實驗模式 開始');
+    debugPrint('[opview] 動態E2E模式-OSM判定 開始');
   }
 
   void _stop() {
@@ -237,6 +242,9 @@ class OsmExpService {
     _stacked = false;
     _camera = false;
     _camWantUntil = null;
+    _camTarget = null;
+    _adjacent = 0;
+    _odoHist.clear();
     _cur = _hold = null;
     _lastCmd = null;
     _commaOk = null;
@@ -245,7 +253,7 @@ class OsmExpService {
       unawaited(OsmExpLog.instance.stop({'feature': 'osm_exp', 'sent': _seq}));
     }
     _publish(status: '');
-    debugPrint('[opview] OSM 號誌 → 動態實驗模式 停止');
+    debugPrint('[opview] 動態E2E模式-OSM判定 停止');
   }
 
   /// 車速：連上 comma 用 vEgo，否則 GPS 車速
@@ -281,6 +289,21 @@ class OsmExpService {
       m = roads.match(p.latitude, p.longitude, h, _speed(), prev: trusted ? _trusted : _match, prevTrusted: trusted,
           tdxAuth: hint?.$1, tdxRoad: hint?.$2);
       _stacked = false;
+      _camTarget = null;
+      _adjacent = m?.adjacent.length ?? 0;
+      if (m != null && (m.ambiguous || m.adjacent.isNotEmpty)) {
+        // 上下重疊 / 相鄰平行道路：各候選道路往前找號誌（不含沒標號誌的路口），最近的那個觸發相機
+        RoadAhead? near;
+        for (final c in [m, ...m.alts, ...m.adjacent]) {
+          final a = roads.ahead(c);
+          if (a != null && a.kind != roadKindJunction && (near == null || a.d < near.d)) near = a;
+        }
+        if (near != null) {
+          final c = roads.centerOf(near.point);
+          _camTarget = _Target(c != null ? 'c$c' : 'p${near.point}', near.d, near.centerD, near.kind, near.road,
+              m.ambiguous ? 'stacked' : 'adjacent', odoAtFix);
+        }
+      }
       if (m == null) {
         _known = false;
         _unknownWhy = 'no_road';
@@ -290,7 +313,7 @@ class OsmExpService {
         _stacked = true;
         RoadAhead? best;
         for (final alt in [m, ...m.alts]) {
-          final a = roads.ahead(alt, junctions: junctions);
+          final a = roads.ahead(alt, junctions: junctions && !_motorway(roads, alt));
           if (a != null && (best == null || a.d < best.d)) best = a;
         }
         if (best != null) {
@@ -301,7 +324,8 @@ class OsmExpService {
         _known = true;
         _trusted = m;
         _trustedAt = now;
-        final a = roads.ahead(m, junctions: junctions);
+        // 國道（motorway / motorway_link）沒有平面路口：交流道匯入點不算無號誌路口
+        final a = roads.ahead(m, junctions: junctions && !_motorway(roads, m));
         if (a != null) {
           final c = roads.centerOf(a.point);
           t = _Target(c != null ? 'c$c' : 'p${a.point}', a.d, a.centerD, a.kind, a.road, 'road', odoAtFix);
@@ -320,6 +344,11 @@ class OsmExpService {
       }
     }
     _setTarget(t);
+  }
+
+  static bool _motorway(OsmRoads roads, RoadMatch m) {
+    final c = roads.wayClass(m.way);
+    return c == 0 || c == 8;
   }
 
   void _setTarget(_Target? t) {
@@ -341,6 +370,10 @@ class OsmExpService {
     _lastTick = now;
     final v = _speed();
     _odo += v * dt;
+    _odoHist.add((now.millisecondsSinceEpoch, _odo));
+    while (_odoHist.length > 60) {
+      _odoHist.removeAt(0);
+    }
     if (_fixAt == null || now.difference(_fixAt!) > fixStale) {
       _cur = null; // 定位太舊：不再相信新目標（保留中的照里程推算）
       _known = false;
@@ -350,25 +383,26 @@ class OsmExpService {
     if (hold != null && _dNow(hold) < -ExpDecider.passM - 2) _hold = null;
     final t = _hold ?? _cur;
     final d = t == null ? null : _dNow(t);
-    _lastD = d;
     _lastT = t;
-    // 相機：前方 200 m 內有號誌（不含沒標號誌的路口）、或上下重疊 → 開（離開後保留 30 秒）
-    if (_stacked || (t != null && d != null && t.kind != roadKindJunction && d <= cameraAheadM && d >= -ExpDecider.passM)) {
+    // 相機：上下重疊 / 相鄰平行道路，而且任一條候選道路前方 200 m 內有號誌 → 開（離開後保留 30 秒）
+    final ct = _camTarget;
+    final cd = ct == null ? null : _dNow(ct);
+    if (_fixAt != null && now.difference(_fixAt!) <= fixStale && cd != null && cd <= cameraAheadM && cd >= -ExpDecider.passM) {
       _camWantUntil = now.add(cameraLinger);
     }
     // 上下重疊時加上相機號誌框（3D 道路畫面開啟才有）
     // signalAhead 每 tick 都要呼叫（累計看到號誌後開過的距離；背景偵測時沒有別人呼叫）
     _camSeen = ObjectDetectionService.instance.signalAhead(v);
     _camera = _stacked && _camSeen;
-    _decider.update(dt, d, v, _ui?.isConnected == true ? _ui!.steeringAngleDeg : null, stacked: _stacked && _known, camera: _camera);
-    // 實驗模式（含通過路口中保留的目標）優先；否則確定在哪一條路才下 'acc'，不確定不介入
-    final cmd = _decider.command ?? (_known ? 'acc' : null);
+    _decider.update(dt, d, v, stacked: _stacked && _known, camera: _camera);
+    // 2026-12-08 第三版：只送 E2E（'blended'）或不介入（null）——遠離路口交回 comma 的 long_blend.py / AEM 判斷
+    final cmd = _decider.command;
     final changed = cmd != _lastCmd;
     if (changed) {
       if (_logOpen) {
         OsmExpLog.instance.write('exp_cmd', {'mode': cmd, 'prev': _lastCmd, 'd': _r(d), 'v': _r(v), 'why': _decider.why});
       }
-      debugPrint('[opview] OSM 實驗模式指令：${cmd ?? '不要求'}（${d == null ? '-' : '${d.round()} m'}，${(v * 3.6).round()} km/h）');
+      debugPrint('[opview] 動態E2E-OSM指令：${cmd ?? '不要求'}（${d == null ? '-' : '${d.round()} m'}，${(v * 3.6).round()} km/h）');
       _lastCmd = cmd;
     }
     if (changed || _lastSend == null || now.difference(_lastSend!) >= sendEvery) {
@@ -452,7 +486,8 @@ class OsmExpService {
         'level': roads.level(m.way), 'stacked': m.stacked, 'ambiguous': m.ambiguous,
       },
       'known': _known, if (!_known) 'unknown': _unknownWhy,
-      'stacked': _stacked, if (_stacked) 'camera': _camera, if (_stacked) 'cam_running': ObjectDetectionService.instance.running,
+      'stacked': _stacked, 'adjacent': _adjacent, if (_stacked) 'camera': _camera,
+      if (_camTarget != null) 'cam_target': {'id': _camTarget!.id, 'd': _r(_dNow(_camTarget!)), 'src': _camTarget!.src}, if (_stacked) 'cam_running': ObjectDetectionService.instance.running,
       'cam_want': wantsCamera, 'cam_seen': _camSeen,
       if (_stacked) 'cam_bg': ObjectDetectionService.instance.signalOnly,
       if (_stacked && ObjectDetectionService.instance.signalOnly) 'cam_model': ObjectDetectionService.instance.signalOnlyModel,
@@ -463,24 +498,45 @@ class OsmExpService {
         'kind': kindName(t.kind), 'road': t.road, 'src': t.src, 'hold': identical(t, _hold),
       },
       'enter_m': _r(ExpDecider.enterM(v)), 'cmd': cmd, 'why': _decider.why,
-      'active': _decider.active, 'speed_ok': _decider.speedOk, 'steer_cancel': _decider.steerCancel,
+      'active': _decider.active, 'speed_ok': _decider.speedOk,
       'http': result,
     });
   }
 
-  double? _lastD;
   _Target? _lastT;
 
   /// 每張相機辨識結果（收集資料）
-  void _onCamFrame(List<List<num>> boxes, int ahead, bool active, int totalMs, String model) {
+  /// 某個時間點（epoch ms）的里程（線性內插；超出記錄範圍用最近的）
+  double _odoAt(int ms) {
+    final h = _odoHist;
+    if (h.isEmpty) return _odo;
+    if (ms <= h.first.$1) return h.first.$2;
+    for (var i = 1; i < h.length; i++) {
+      if (h[i].$1 >= ms) {
+        final (t0, o0) = h[i - 1];
+        final (t1, o1) = h[i];
+        return t1 == t0 ? o1 : o0 + (o1 - o0) * (ms - t0) / (t1 - t0);
+      }
+    }
+    return h.last.$2;
+  }
+
+  void _onCamFrame(List<List<num>> boxes, int ahead, bool active, Map<String, Object?> info) {
     if (!_running || !_logOpen) return;
-    final t = _lastT, f = _fix, m = _match, roads = _roads;
+    final t = _lastT, ct = _camTarget, f = _fix, m = _match, roads = _roads;
+    // 距離換算到「擷取當下」（結果回來時車子已經多開了一段）
+    final capAt = info['capture_at'] as int?;
+    final back = capAt == null ? 0.0 : _odo - _odoAt(capAt);
+    double? atCap(_Target? x) => x == null ? null : _dNow(x) + back;
+    final d = atCap(t), cd = atCap(ct);
     OsmExpLog.instance.write('cam', {
-      'boxes': boxes, 'ahead': ahead, 'active': active, 'ms': totalMs, 'model': model,
+      'boxes': boxes, 'ahead': ahead, 'active': active, ...info,
       'bg': ObjectDetectionService.instance.signalOnly,
-      'd': _r(_lastD), 'target': t?.id, 'kind': t == null ? null : kindName(t.kind), 'src': t?.src,
-      'center': t?.centerD == null || _lastD == null ? null : _r(_lastD! + t!.centerD! - t.d),
-      'v': _r(_speed()), 'odo': _r(_odo), 'stacked': _stacked,
+      'd': _r(d), 'target': t?.id, 'kind': t == null ? null : kindName(t.kind), 'src': t?.src,
+      'center': t?.centerD == null || d == null ? null : _r(d + t!.centerD! - t.d),
+      'cam_d': _r(cd), 'cam_target': ct?.id, 'cam_src': ct?.src,
+      'back_m': _r(back),
+      'v': _r(_speed()), 'odo': _r(_odo), 'stacked': _stacked, 'adjacent': _adjacent,
       if (m != null && roads != null) 'road': roads.wayName(m.way),
       if (f != null) 'lat': f.latitude, if (f != null) 'lon': f.longitude,
     });
@@ -503,9 +559,9 @@ class OsmExpService {
             : !_known ? 'GPS 定位太舊（不介入）'
             : d == null ? '前方 ${OsmRoads.maxAheadM.round()} m 內沒有號誌${roadName.isEmpty ? '' : '（$roadName）'}'
             : '前方${target?.kind == roadKindJunction ? '路口' : '號誌'} ${d.round()} m'
-              '${collectOnly ? '｜收集資料（不送指令）' : _lastCmd == 'blended' ? '｜實驗模式' : _lastCmd == 'acc' ? '｜ACC' : ''}'
+              '${collectOnly ? '｜收集資料（不送指令）' : _lastCmd == 'blended' ? '｜E2E' : ''}'
               '${!collectOnly && _commaOk == true ? '｜comma 已收到' : ''}')
-        + (_stacked ? '｜上下重疊' : '')
+        + (_stacked ? '｜上下重疊' : _adjacent > 0 ? '｜相鄰平行道路' : '')
         + (wantsCamera ? '｜相機${_cameraNote()}' : '');
     state.value = OsmExpState(running: _running, sigM: d, centerM: target?.centerD == null || d == null ? null : d + target!.centerD! - target.d,
         kind: target == null ? null : kindName(target.kind), road: roadName, mode: collectOnly ? null : _lastCmd, status: s,

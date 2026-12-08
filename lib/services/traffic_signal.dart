@@ -173,7 +173,7 @@ class TrafficSignalTracker {
 //
 // 只用車型辨識模型的「traffic light」框（不判讀燈色，原生端不再解碼燈頭）：
 //   ・框中心在畫面上 65%、離消失點水平距離 ≤ 0.3（畫面寬）、高度 ≥ 1.2%、分數 ≥ 0.4
-//   ・1.5 秒內連續兩張都看到才算（單張誤判不算）
+//   ・連續兩張都看到才算（單張誤判不算）；兩張的時間窗口 [IntersectionCue.window]（實際間隔 × 2.5，至少 1.5 秒）
 //   ・最後一次看到後，本車再開 [junctionSignalKeep] m 就失效（停等紅燈時不前進，不會失效）
 //
 // 用途（lane_model_view.dart）：
@@ -185,6 +185,8 @@ const junctionSignalKeep = 50.0;
 
 class IntersectionCue {
   DateTime? _cand, _seen, _tick;
+  /// 「連續兩張」的時間窗口（2026-12-08：辨識服務依實際間隔 × 2.5 設定，至少 1.5 秒）
+  Duration window = const Duration(milliseconds: 1500);
   /// 最後一次看到後本車開過的距離（m）
   double _since = double.infinity;
 
@@ -196,7 +198,7 @@ class IntersectionCue {
   void observe(bool seen, DateTime now) {
     if (!seen) return;
     final c = _cand;
-    if (c != null && now.difference(c) <= const Duration(milliseconds: 1500)) {
+    if (c != null && now.difference(c) <= window) {
       _seen = now;
       _since = 0;
     }

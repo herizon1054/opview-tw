@@ -194,8 +194,15 @@ class Roads:
         best = min(cont)
       else:
         ambiguous = True
+    # 相鄰平行道路（同 osm_roads.dart）：30 m 內、方向差 < 30°、同高度層、和比對結果不相連
+    adj, seen2 = [], {best[1]} | {c[1] for c in stacked}
+    for c in cands:
+      if c[1] not in seen2 and c[5] <= STACK_RADIUS_M and angdiff(c[6], best[6]) < STACK_HEADING_DEG \
+         and self.level(c[1]) == self.level(best[1]) and not self.connected(best[1], c[1]):
+        seen2.add(c[1])
+        adj.append({'way': c[1], 'seg': c[2], 't': c[3], 'dir': c[4], 'd': c[5]})
     other = [c for c in cands if c[1] != best[1]]
-    return {'way': best[1], 'seg': best[2], 't': best[3], 'dir': best[4], 'd': best[5], 'score': best[0],
+    return {'adjacent': adj,'way': best[1], 'seg': best[2], 't': best[3], 'dir': best[4], 'd': best[5], 'score': best[0],
             'margin': (other[0][0] - best[0]) if other else None, 'n': len({c[1] for c in cands}),
             'ambiguous': ambiguous, 'stacked': len(stacked),
             'alts': [{'way': c[1], 'seg': c[2], 't': c[3], 'dir': c[4], 'd': c[5]} for c in stacked] if ambiguous else []}
@@ -284,44 +291,40 @@ class Roads:
 
 
 class Decider:
-  """手機的動態實驗模式判斷（同 osm_roads.dart ExpDecider）。command() → 'blended' 或 None（交給 comma 自己判斷）
-  通過號誌時的「保留舊目標」在 osm_exp_service.dart 處理（d 傳負值代表已通過）"""
+  """動態 E2E 模式判斷（同 osm_roads.dart ExpDecider，2026-12-08 第三版）。command() → 'blended'（E2E）或 None（不介入）
+  進入距離依車速插值：40 km/h 50 m、50 km/h 80 m、70 km/h 150 m；進入後維持到通過 50 m；>= 80 km/h 不要求"""
+  ENTER_KPH = (40., 50., 70.)
+  ENTER_DIST = (50., 80., 150.)
+  PASS_M = 50.
+  MAX_KPH = 80.
 
   def __init__(self):
     self.active = False
     self._pending, self._pending_t = False, 0.
     self.speed_ok = True
     self._sp_pending, self._sp_t = True, 0.
-    self.steer_cancel, self._steer_ok_t = False, 0.
 
-  @staticmethod
-  def enter_m(v):
-    return min(max(max(v, 0.) * ENTER_TIME_S, ENTER_MIN_M), ENTER_MAX_M)
+  @classmethod
+  def enter_m(cls, v):
+    import numpy as _np
+    return float(_np.interp(max(v, 0.) * 3.6, cls.ENTER_KPH, cls.ENTER_DIST))
 
-  def update(self, dt, d, v, steer_deg, stacked=False, camera=False):
+  def update(self, dt, d, v, steer_deg=None, stacked=False, camera=False):
     enter = self.enter_m(v)
-    far = enter + EXIT_EXTRA_M if self.active else enter
-    cand = (d is not None and -PASS_M <= d <= far) or (stacked and camera)
+    cand = (d is not None and d >= -self.PASS_M and (self.active or d <= enter)) or (stacked and camera)
     if cand == self._pending:
       self._pending_t += dt
     else:
       self._pending, self._pending_t = cand, 0.
     if self._pending != self.active and self._pending_t >= CONFIRM_S - 1e-6:
       self.active = self._pending
-    kph = v * 3.6
-    c = kph < STACKED_SPEED_KPH if stacked else True if kph <= SPEED_ENTER_KPH else False if kph >= SPEED_EXIT_KPH else self.speed_ok
+    c = v * 3.6 < self.MAX_KPH
     if c == self._sp_pending:
       self._sp_t += dt
     else:
       self._sp_pending, self._sp_t = c, 0.
     if self._sp_pending != self.speed_ok and self._sp_t >= CONFIRM_S - 1e-6:
       self.speed_ok = self._sp_pending
-    if steer_deg is not None and abs(steer_deg) > STEER_CANCEL_DEG:
-      self.steer_cancel, self._steer_ok_t = True, 0.
-    elif self.steer_cancel:
-      self._steer_ok_t += dt
-      if self._steer_ok_t >= STEER_RELEASE_S - 1e-6:
-        self.steer_cancel = False
 
   def command(self):
-    return 'blended' if self.active and self.speed_ok and not self.steer_cancel else None
+    return 'blended' if self.active and self.speed_ok else None

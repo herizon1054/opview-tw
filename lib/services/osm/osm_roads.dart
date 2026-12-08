@@ -1,4 +1,4 @@
-// OSM 道路資料：比對「現在在哪一條路、往哪個方向」，沿這條路往前找號誌（2026-12-08，動態實驗模式用）
+// OSM 道路資料：比對「現在在哪一條路、往哪個方向」，沿這條路往前找號誌（2026-12-08，動態E2E模式-OSM判定用）
 //
 // 資料檔 tw_roads.bin.gz 由 PC 工具 tools/osm_signals/build_tw_roads.py 產生（GitHub Actions 每月自動發佈；格式見該檔開頭）：
 //   道路線形（汽車道路）＋道路點上的號誌 / 行人穿越號誌 / 路口旗標＋路口中心＋100 m 格子空間索引。
@@ -13,6 +13,8 @@
 //         只靠位置分不出來 → 只信連續性：上一次比對可信且候選是同一條或端點相連（高架和底下的路只在匝道相連）就選它；
 //         否則標記 ambiguous，並把每一層的候選放在 alts（服務改用「任一層前方有號誌＋車速 < 80 km/h，或相機看到號誌」判斷）。
 //         TDX 也是平面比對，一樣分不出上下，不拿來解這個問題。
+//   相鄰平行道路（2026-12-08）：30 m 內、行進方向差 < 30°、同高度層、和比對結果不相連的其他道路（側車道、平行的另一條路），
+//         放在 adjacent——比對可能選錯的情況，服務在這種地方（和上下重疊）才開相機偵測號誌
 //   往前：沿行進方向走，遇到號誌點（有方向的只認同方向）就回傳「到號誌」和「到路口中心」距離；
 //         道路端點接下一條：同名且轉角 < 60° 優先，否則轉角最小且 < 45°；最多接 4 次、300 m。
 import 'dart:convert';
@@ -46,7 +48,7 @@ String _normName(String? s) => (s ?? '').replaceAll(' ', '').replaceAll('臺', '
 /// 比對結果：在 [way] 的第 [seg] 段（點 seg → seg+1）、段內比例 [t]、[dir] 1 = 順著畫的方向 / −1 = 逆著
 class RoadMatch {
   const RoadMatch(this.way, this.seg, this.t, this.dir, this.d, this.score, this.margin, this.n,
-      {this.ambiguous = false, this.stacked = 0, this.alts = const []});
+      {this.ambiguous = false, this.stacked = 0, this.alts = const [], this.adjacent = const []});
   final int way, seg, dir, n;
   /// 上下重疊、又沒有可信的上一次比對 → 分不出在哪一層
   final bool ambiguous;
@@ -54,6 +56,8 @@ class RoadMatch {
   final int stacked;
   /// ambiguous 時其他層的候選（不含自己）
   final List<RoadMatch> alts;
+  /// 相鄰平行道路（同高度層、不相連）
+  final List<RoadMatch> adjacent;
   final double t, d, score;
   /// 和第二名（不同道路）分數差；null = 只有一條候選
   final double? margin;
@@ -340,8 +344,17 @@ class OsmRoads {
       }
     }
     final n = {for (final c in cands) c.$2}.length;
+    // 相鄰平行道路
+    final adjSeen = <int>{best.$2, for (final c in stacked) c.$2};
+    final bw = best.$2, bl = level(bw), bh = best.$7;
+    final adjacent = [
+      for (final c in cands)
+        if (c.$6 <= stackRadiusM && _angDiff(c.$7, bh) < stackHeadingDeg && level(c.$2) == bl &&
+            !adjSeen.contains(c.$2) && !connected(bw, c.$2) && adjSeen.add(c.$2))
+          RoadMatch(c.$2, c.$3, c.$4, c.$5, c.$6, c.$1, null, 1),
+    ];
     return RoadMatch(best.$2, best.$3, best.$4, best.$5, best.$6, best.$1, margin, n,
-        ambiguous: ambiguous, stacked: stacked.length,
+        ambiguous: ambiguous, stacked: stacked.length, adjacent: adjacent,
         alts: ambiguous ? [for (final c in stacked) RoadMatch(c.$2, c.$3, c.$4, c.$5, c.$6, c.$1, null, 1)] : const []);
   }
 
@@ -453,17 +466,20 @@ class OsmRoads {
   }
 }
 
-/// 動態實驗模式判斷（手機端；同 roads_ref.py Decider，參考 dragonpilot AEM「接近停止線」）
-///   進入距離 = clamp(車速 × 8 s, 60, 160) m；距離 <= 進入距離 → 要實驗模式；> 進入距離 + 30 m 或通過號誌 15 m → 解除；
-///   都要連續 0.5 s。車速 <= 60 km/h 才允許（>= 70 km/h 關閉，中間維持）；方向盤 > 20° 取消（回到 <= 20° 1 秒後恢復）。
-///   上下重疊分不出哪一層（[stacked]，2026-12-08 依使用者）：任一層前方有號誌在進入距離內、車速 < 80 km/h，
-///   或相機（3D 道路畫面的號誌框，[camera]）看到前方號誌 → 要實驗模式；車速閘門改為 < 80 km/h 開、>= 80 km/h 關。
+/// 動態 E2E 模式判斷（2026-12-08 第三版，依使用者「動態E2E模式-OSM判定」）
+///   進入：前方路口或號誌的距離 <= 進入距離，進入距離依車速插值：40 km/h 50 m、50 km/h 80 m、70 km/h 150 m
+///         （40 以下 50 m、70 以上 150 m）
+///   維持：進入後一直維持到通過路口 / 號誌 50 m（中途不因車速變慢、進入距離變短而解除）
+///   解除：通過 50 m、或前方目標消失（比對不到道路等）→ 交回 comma 自己的判斷（sunnypilot long_blend.py / AEM）
+///   車速 >= 80 km/h 不進入、已進入則解除（刻意分歧：使用者只給到 70 km/h；國道等高速路段不切 E2E）
+///   防彈跳：進入 / 解除都要連續 0.5 s
+///   上下重疊分不出哪一層（[stacked]）：任一層前方路口 / 號誌在進入距離內，或相機看到前方號誌（[camera]）→ 進入
+///   刻意分歧：第一、二版的「方向盤 > 20° 取消」拿掉——使用者要求維持到通過路口 50 m（路口轉彎時正需要 E2E）
 class ExpDecider {
-  static const enterTimeS = 8.0, enterMinM = 60.0, enterMaxM = 160.0;
-  static const exitExtraM = 30.0, passM = 15.0;
-  static const speedEnterKph = 60.0, speedExitKph = 70.0;
-  static const stackedSpeedKph = 80.0;
-  static const steerCancelDeg = 20.0, steerReleaseS = 1.0;
+  static const enterKph = [40.0, 50.0, 70.0];
+  static const enterDist = [50.0, 80.0, 150.0];
+  static const passM = 50.0;
+  static const maxKph = 80.0;
   static const confirmS = 0.5;
 
   bool active = false;
@@ -472,24 +488,34 @@ class ExpDecider {
   bool speedOk = true;
   bool _spPending = true;
   double _spT = 0;
-  bool steerCancel = false;
-  double _steerOkT = 0;
   /// 這一次是相機看到號誌（log）
   bool lastCamera = false;
 
-  static double enterM(double v) => (math.max(v, 0) * enterTimeS).clamp(enterMinM, enterMaxM).toDouble();
+  /// 進入距離（m）：車速（m/s）線性插值 [enterKph] → [enterDist]，兩端夾住
+  static double enterM(double v) {
+    final kph = math.max(v, 0) * 3.6;
+    if (kph <= enterKph.first) return enterDist.first;
+    if (kph >= enterKph.last) return enterDist.last;
+    for (var i = 1; i < enterKph.length; i++) {
+      if (kph <= enterKph[i]) {
+        final t = (kph - enterKph[i - 1]) / (enterKph[i] - enterKph[i - 1]);
+        return enterDist[i - 1] + (enterDist[i] - enterDist[i - 1]) * t;
+      }
+    }
+    return enterDist.last;
+  }
 
   void reset() {
-    active = _pending = steerCancel = false;
-    _pendingT = _spT = _steerOkT = 0;
+    active = _pending = false;
+    _pendingT = _spT = 0;
     speedOk = _spPending = true;
   }
 
-  /// [d]：到號誌的距離（推算到現在；通過後為負；沒有 = null）；[v]：m/s；[steerDeg]：方向盤角度（沒有 = null）
-  void update(double dt, double? d, double v, double? steerDeg, {bool stacked = false, bool camera = false}) {
+  /// [d]：到路口 / 號誌的距離（推算到現在；通過後為負；沒有 = null）；[v]：m/s
+  void update(double dt, double? d, double v, {bool stacked = false, bool camera = false}) {
     final enter = enterM(v);
-    final far = active ? enter + exitExtraM : enter;
-    final cand = (d != null && d >= -passM && d <= far) || (stacked && camera);
+    // 已進入：維持到通過 50 m；未進入：距離 <= 進入距離
+    final cand = (d != null && d >= -passM && (active || d <= enter)) || (stacked && camera);
     lastCamera = stacked && camera;
     if (cand == _pending) {
       _pendingT += dt;
@@ -498,8 +524,7 @@ class ExpDecider {
       _pendingT = 0;
     }
     if (_pending != active && _pendingT >= confirmS - 1e-6) active = _pending;
-    final kph = v * 3.6;
-    final c = stacked ? kph < stackedSpeedKph : kph <= speedEnterKph ? true : kph >= speedExitKph ? false : speedOk;
+    final c = v * 3.6 < maxKph;
     if (c == _spPending) {
       _spT += dt;
     } else {
@@ -507,18 +532,11 @@ class ExpDecider {
       _spT = 0;
     }
     if (_spPending != speedOk && _spT >= confirmS - 1e-6) speedOk = _spPending;
-    if (steerDeg != null && steerDeg.abs() > steerCancelDeg) {
-      steerCancel = true;
-      _steerOkT = 0;
-    } else if (steerCancel) {
-      _steerOkT += dt;
-      if (_steerOkT >= steerReleaseS - 1e-6) steerCancel = false;
-    }
   }
 
-  /// 'blended' = 要求實驗模式；null = 不要求（comma 照自己的設定 / AEM）
-  String? get command => active && speedOk && !steerCancel ? 'blended' : null;
+  /// 'blended' = 要求 E2E；null = 不介入（comma 照 long_blend.py / AEM / 實驗模式開關）
+  String? get command => active && speedOk ? 'blended' : null;
 
-  /// 給 log / 狀態：為什麼沒有要求
-  String get why => !active ? 'far' : !speedOk ? 'speed' : steerCancel ? 'steer' : 'on';
+  /// 給 log / 狀態
+  String get why => !active ? 'far' : !speedOk ? 'speed' : 'on';
 }

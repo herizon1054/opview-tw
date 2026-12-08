@@ -45,15 +45,10 @@ class ViewerSettings extends ChangeNotifier {
   String detectorModel = 'lite0';
   /// 辨識性能（v2.0.10）：ultra 最高 / high 高（左右兩塊，推論 2 次）、mid 中 / low 低（正中央一塊，推論 1 次）；見 detectorModeParams
   String detectorMode = 'mid';
-  /// OSM 號誌 → 動態實驗模式（2026-12-08，預設關閉；lib/services/osm/）：手機 GPS＋OSM 道路資料比對在哪一條路、
-  /// 沿路找前方號誌，依車速決定後送「實驗模式 / ACC」指令給 comma
+  /// 動態E2E模式-OSM判定（2026-12-08，預設關閉；lib/services/osm/）：手機 GPS＋OSM 道路資料比對在哪一條路、
+  /// 沿路找前方號誌，依車速決定「實驗模式 / ACC」。目前只收集資料（不送指令、一律記錄、含沒標號誌的路口），
+  /// 見 OsmExpService.collectOnly
   bool osmExp = false;
-  /// 也包含沒有號誌標記的路口
-  bool osmExpJunctions = false;
-  /// 記錄判斷資料（osm_logs）
-  bool osmExpLog = false;
-  /// 只收集資料（預設開啟）：照常判斷、前方 200 m 有號誌就開相機偵測並記錄，但不送任何指令給 comma；開啟時一律記錄
-  bool osmExpCollectOnly = true;
   /// OSM 資料更新來源：GitHub 帳號/repo（Release 有 tw_signals.json / .bin、tw_roads.bin.gz）；空白 = 不自動更新
   String osmRepo = tlOsmRepoDefault;
   /// 速度單位固定公制 km/h（2026-12-01 依使用者取消「公制 km/h」開關）
@@ -114,9 +109,6 @@ class ViewerSettings extends ChangeNotifier {
     final mode = prefs.getString('viewer_detector_mode');
     detectorMode = const ['ultra', 'high', 'mid', 'low'].contains(mode) ? mode! : 'mid';
     osmExp = prefs.getBool('viewer_osm_exp') ?? false;
-    osmExpJunctions = prefs.getBool('viewer_osm_exp_junctions') ?? false;
-    osmExpLog = prefs.getBool('viewer_osm_exp_log') ?? false;
-    osmExpCollectOnly = prefs.getBool('viewer_osm_exp_collect_only') ?? true;
     osmRepo = prefs.getString('viewer_osm_repo') ?? tlOsmRepoDefault;
     prefs.remove('viewer_metric'); // 舊版的單位設定（mph）不再使用
     // v23：取消子母畫面（PiP）功能，一律關閉（舊設定忽略）
@@ -176,15 +168,6 @@ class ViewerSettings extends ChangeNotifier {
   }
   void setOsmExp(bool value) {
     osmExp = value; _prefs?.setBool('viewer_osm_exp', value); notifyListeners();
-  }
-  void setOsmExpJunctions(bool value) {
-    osmExpJunctions = value; _prefs?.setBool('viewer_osm_exp_junctions', value); notifyListeners();
-  }
-  void setOsmExpLog(bool value) {
-    osmExpLog = value; _prefs?.setBool('viewer_osm_exp_log', value); notifyListeners();
-  }
-  void setOsmExpCollectOnly(bool value) {
-    osmExpCollectOnly = value; _prefs?.setBool('viewer_osm_exp_collect_only', value); notifyListeners();
   }
   void setOsmRepo(String value) {
     osmRepo = value.trim(); _prefs?.setString('viewer_osm_repo', osmRepo); notifyListeners();

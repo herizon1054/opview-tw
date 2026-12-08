@@ -37,45 +37,50 @@ check('連續性加分', (R.name(m1['way']), R.name(m2['way'])), ('中山路側�
 # TDX 路名提示
 m3 = R.match(*ll(300, 15), 270, 12, tdx_road='中山路')
 check('TDX 路名提示', R.name(m3['way']), '中山路')
-# Decider：12 m/s 進入距離 96 m
-d = Decider(); seq = []
-pos = 300.
-for k in range(600):
-  pos -= 12 * .05
-  d.update(.05, pos if pos > -20 else None, 12, 0)
-  seq.append(d.command())
-first = next(i for i, c in enumerate(seq) if c); last = max(i for i, c in enumerate(seq) if c)
-check('進入點 ≈ 96 m 前 + 0.5 s', round(300 - 12 * .05 * (first + 1)), 90)
-check('通過 15 m 後解除（+0.5 s）', round(300 - 12 * .05 * (last + 1)), -21)
+# Decider（第三版）：進入距離插值、維持到通過 50 m
+check('進入距離 40/50/60/70/30/90 km/h', [round(Decider.enter_m(k / 3.6)) for k in (40, 50, 60, 70, 30, 90)], [50, 80, 115, 150, 50, 150])
+def approach(kph, start=300., stop_after=-80.):
+  d = Decider(); seq = []; pos = start; v = kph / 3.6
+  while pos > stop_after:
+    pos -= v * .05
+    d.update(.05, pos, v)
+    seq.append((pos, d.command()))
+  on = [p for p, c in seq if c]
+  return (round(on[0]), round(on[-1])) if on else None
+check('50 km/h：約 80 m 前進入（+0.5 s）、通過 50 m 後解除（+0.5 s）', approach(50), (73, -56))
+check('70 km/h：約 150 m 前進入', approach(70)[0], 140)
+check('40 km/h：約 50 m 前進入', approach(40)[0], 44)
+check('85 km/h：不要求', approach(85), None)
 d = Decider()
-for k in range(20): d.update(.05, 50, 12, 0)
-check('方向盤 25° 取消', (d.command(), [d.update(.05, 50, 12, 25), d.command()][1]), ('blended', None))
-d = Decider()
-for k in range(20): d.update(.05, 120, 20, 0)
-check('72 km/h 不進入', d.command(), None)
+for k in range(20): d.update(.05, 60, 50 / 3.6)
+for k in range(20): d.update(.05, 60, 30 / 3.6)          # 減速到 30 km/h（進入距離變 50 m）：已進入就維持
+check('已進入後減速仍維持', d.command(), 'blended')
+for k in range(20): d.update(.05, None, 30 / 3.6)
+check('目標消失 → 解除', d.command(), None)
+def run_dec(**kw):
+  d = Decider()
+  for k in range(20):
+    d.update(.05, kw.get('d'), kw['v'], stacked=kw.get('stacked', False), camera=kw.get('camera', False))
+  return d.command()
+check('重疊：相機看到號誌（OSM 沒有）→ E2E', run_dec(v=50 / 3.6, stacked=True, camera=True), 'blended')
+check('不重疊：相機不算', run_dec(v=50 / 3.6, camera=True), None)
 # 上下重疊：市民高架道路（橋、layer 1、單行東行）在中山路北邊 6 m
 m = R.match(*ll(300, 3), 90, 12)
 check('剛啟動在重疊路段 → 分不出來', m['ambiguous'], True)
+check('分不出來時兩層都列出', sorted(R.name(x['way']) for x in [m] + m['alts']), ['中山路', '市民高架道路'])
+near = min((R.ahead(x) for x in [m] + m['alts'] if R.ahead(x)), key=lambda a: a['d'])
+check('任一層前方號誌 → 中山路 400', round(near['d']), 100)
 m = R.match(*ll(300, 5), 90, 12, prev={'way': 0, 'dir': 1}, prev_trusted=True)
-check('上一次可信在中山路 → 留在中山路（GPS 偏到高架那邊也一樣）', (R.name(m['way']), m['ambiguous']), ('中山路', False))
+check('上一次可信在中山路 → 留在中山路', (R.name(m['way']), m['ambiguous']), ('中山路', False))
 m = R.match(*ll(300, 1), 90, 25, prev={'way': 6, 'dir': 1}, prev_trusted=True)
 check('上一次可信在高架 → 留在高架', (R.name(m['way']), m['ambiguous']), ('市民高架道路', False))
 m = R.match(*ll(300, 3), 90, 12, prev={'way': 0, 'dir': 1}, prev_trusted=False)
 check('上一次不可信 → 仍分不出來', m['ambiguous'], True)
 m = R.match(*ll(1300, -8), 90, 12)
 check('沒有重疊 → 可信', m['ambiguous'], False)
-m = R.match(*ll(300, 3), 90, 12)
-check('分不出來時兩層都列出', sorted(R.name(x['way']) for x in [m] + m['alts']), ['中山路', '市民高架道路'])
-near = min((R.ahead(x) for x in [m] + m['alts'] if R.ahead(x)), key=lambda a: a['d'])
-check('任一層前方號誌 → 中山路 400', round(near['d']), 100)
-def run_dec(**kw):
-  d = Decider()
-  for k in range(20):
-    d.update(.05, kw.get('d'), kw['v'], 0, stacked=kw.get('stacked', False), camera=kw.get('camera', False))
-  return d.command()
-check('重疊：75 km/h、號誌 100 m → 實驗模式', run_dec(d=100, v=75 / 3.6, stacked=True), 'blended')
-check('不重疊：75 km/h → 不要求', run_dec(d=100, v=75 / 3.6), None)
-check('重疊：82 km/h → 不要求', run_dec(d=100, v=82 / 3.6, stacked=True), None)
-check('重疊：相機看到號誌（OSM 沒有）→ 實驗模式', run_dec(v=50 / 3.6, stacked=True, camera=True), 'blended')
-check('不重疊：相機不算', run_dec(v=50 / 3.6, camera=True), None)
+# 相鄰平行道路
+m = R.match(*ll(300, 10), 90, 12, prev={'way': 0, 'dir': 1}, prev_trusted=True)
+check('相鄰平行道路：中山路旁的側車道', (R.name(m['way']), [R.name(x['way']) for x in m['adjacent']]), ('中山路', ['中山路側車道']))
+m = R.match(*ll(1300, -8), 90, 12)
+check('分隔道路對向車道不算相鄰（方向相反）', m['adjacent'], [])
 print(f'{ok} 通過')
