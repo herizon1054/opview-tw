@@ -28,6 +28,7 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
+import 'dart:typed_data' show ByteBuffer;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -521,7 +522,6 @@ class ObjectDetectionService {
   /// 背景號誌偵測：做完一張到下一張的等待；停車（< 0.5 m/s）時
   static const signalOnlyGap = Duration(milliseconds: 150);
   static const signalOnlyStoppedGap = Duration(seconds: 3);
-  DateTime? _lastCaptureAt;
   /// 每張辨識完的號誌框（2026-12-08，OSM 實驗模式收集資料用）：
   /// (框 [score, x0, y0, x1, y1, 前方 0/1], 前方框數, 路口判定, 這張的資訊：擷取時間 / 各段 ms / 硬體 / 畫面尺寸 / 裁切 / 塊數 / 模型)
   void Function(List<List<num>> boxes, int ahead, bool active, Map<String, Object?> info)? onSignals;
@@ -878,7 +878,6 @@ class ObjectDetectionService {
       } else {
         jpeg = (await track!.captureFrame().timeout(const Duration(seconds: 2))).asUint8List();
       }
-      _lastCaptureAt = t0;
       if (gen != _gen) return;
       final t1 = DateTime.now();
       detecting = true;
