@@ -5,12 +5,13 @@
 //   2. 沿這條路往前找路口或號誌（路口號誌、行人穿越號誌、沒有號誌標記的路口；國道 motorway 上不算無號誌路口）
 //      → 到號誌 / 到路口中心距離。沒有道路資料時退回直線投影法（tw_signals.bin，前方 250 m、左右 20 m）
 //   3. 每 0.1 秒用車速（comma 的 vEgo；沒連上用 GPS 車速）累計里程，推算現在的距離（兩次定位之間也會更新）
-//      通過路口時：新目標若是同一個路口中心就延續；否則舊目標保留到通過 50 m
-//   4. 判斷（ExpDecider，osm_roads.dart）：距離 <= 進入距離（車速插值：40 km/h 50 m、50 km/h 80 m、70 km/h 150 m、80 km/h 175 m）
-//      → 要 E2E，一直維持到通過 50 m；車速 >= 80 km/h 不要求；都要連續 0.5 s
+//      通過路口時：新目標若是同一個路口中心就延續；否則舊目標保留到通過 10 m
+//   4. 判斷（ExpDecider，osm_roads.dart）：距離 <= 進入距離（車速直線插值：40 km/h 30 m ～
+//      90 km/h 150 m）→ 要 E2E，一直維持到通過 10 m（2026-12-09，原本 50 m）；
+//      車速 >= 80 km/h 不要求（省道上的號誌 / 平交道 90 km/h）；都要連續 0.5 s
 //   5. 指令：
 //        "blended"：路口 / 號誌前 → comma 用 E2E（sunnypilot：不經 long_blend.py 混合，直接用模型 E2E 加速度）
-//        null     ：其他時候（遠離路口、通過 50 m 後、手機不確定在哪一條路）→ 不介入，comma 照自己的判斷（long_blend.py / AEM）
+//        null     ：其他時候（遠離路口、通過 10 m 後、手機不確定在哪一條路）→ 不介入，comma 照自己的判斷（long_blend.py / AEM）
 //      每 0.5 秒（改變時立即）POST 給 comma :5088 /api/opview/exp_command：
 //        {"seq", "mode", "ttl_ms": 1500, "reason", "sig_m", "center_m", "kind", "road", "src"}
 //      comma 1.5 秒沒收到新指令 → 回到自己的判斷
@@ -18,11 +19,11 @@
 //      一律照 OSM 距離（取最近的候選路口 / 號誌）切換；車速 >= 70 km/h 時要相機確認過前方路口才切，
 //      相機沒看到、車速 < 70 km/h 一樣視為前方有路口。相機不單獨決定（OSM 沒有路口就不切）；>= 80 km/h 不介入
 //   2026-12-09：E2E 只對有號誌的目標（路口號誌、行人穿越號誌、平交道）；沒標號誌的路口不直接切 E2E，
-//      而是開號誌偵測：相機兩次看到號誌 → 這個路口當成有號誌，照 OSM 距離切換（過路口 50 m 解除）
+//      而是開號誌偵測：相機兩次看到號誌 → 這個路口當成有號誌，照 OSM 距離切換（過路口 10 m 解除）
 //   相機：(a)「上下重疊」或「相鄰平行道路」、而且任一條候選道路前方 [cameraAheadM] m 內有路口或號誌；
 //      或 (b) 一般道路前方 [cameraAheadM] m 內有沒標號誌的路口（比有號誌的近）。國道上沒標號誌的路口不算；
 //      不需要開啟「3D 道路畫面」——背景只偵測號誌框：中央地平線以上兩塊（Lite1 太慢退 Lite0）；
-//      兩次看到（框下緣在地平線以上）→ 確認前方路口、暫停掃描，過路口 50 m 或 90 秒後恢復；離開後 30 秒停止
+//      兩次看到（框下緣在地平線以上）→ 確認前方路口、暫停掃描，過路口 10 m 或 90 秒後恢復；離開後 30 秒停止
 // comma 分支沒有這個端點（404）：狀態顯示「分支不支援」，30 秒後再試。
 // 記錄：一律記錄到 osm_logs/<時間>/exp.jsonl（osm_exp_log.dart）：exp（每 0.5 秒）、exp_cmd（指令改變）、cam（每張相機辨識）
 import 'dart:async';
@@ -136,7 +137,7 @@ class OsmExpService {
   static const cameraAheadM = 200.0;
   /// 觸發相機的號誌（上下重疊 / 相鄰平行道路時，各候選道路前方最近的號誌；沒有 = null）
   _Target? _camTarget;
-  /// 2026-12-09：相機確認過的前方路口（重疊 / 相鄰道路兩次看到號誌）。確認後暫停掃描，過路口 50 m 或逾時才解除、恢復掃描
+  /// 2026-12-09：相機確認過的前方路口（重疊 / 相鄰道路兩次看到號誌）。確認後暫停掃描，過路口 10 m 或逾時才解除、恢復掃描
   _Target? _camConf;
   DateTime? _camConfAt;
   static const camConfMax = Duration(seconds: 90);
@@ -480,7 +481,7 @@ class OsmExpService {
     final od = ObjectDetectionService.instance;
     _camSeen = od.signalAhead(v);
     // 2026-12-09：重疊 / 相鄰道路——相機兩次看到號誌（前方 200 m 內有候選號誌時）→ 確認前方路口、暫停掃描；
-    // 過路口 50 m 或逾時 → 解除、恢復掃描。確認只讓 >= 70 km/h 也能照 OSM 距離切換（相機不單獨決定）
+    // 過路口 10 m 或逾時 → 解除、恢復掃描。確認只讓 >= 70 km/h 也能照 OSM 距離切換（相機不單獨決定）
     final conf = _camConf;
     if (conf != null && (_dNow(conf) < -ExpDecider.passM || now.difference(_camConfAt!) > camConfMax)) {
       debugPrint('[opview] 背景號誌偵測：路口確認解除（${_dNow(conf) < -ExpDecider.passM ? '已過路口' : '逾時'}），恢復掃描');

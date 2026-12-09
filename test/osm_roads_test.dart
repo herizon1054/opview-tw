@@ -97,9 +97,9 @@ void main() {
     expect(n, '平交道路');
     expect(sum(a), [300, null, roadKindRail]);
   });
-  test('ExpDecider 第三版：進入距離插值、維持到通過 50 m', () {
+  test('ExpDecider 第三版：進入距離直線插值（40 km/h 30 m ～ 90 km/h 150 m）、維持到通過 10 m', () {
     expect([for (final k in [40, 50, 60, 70, 74, 78, 30, 85, 90, 100]) ExpDecider.enterM(k / 3.6).round()],
-        [50, 80, 115, 150, 160, 170, 50, 188, 200, 200]);
+        [30, 54, 78, 102, 112, 121, 30, 138, 150, 150]);
     (int, int)? approach(double kph) {
       final d = ExpDecider();
       final v = kph / 3.6;
@@ -115,17 +115,17 @@ void main() {
       }
       return first == null ? null : (first.round(), last!.round());
     }
-    expect(approach(50), (73, -56));
-    expect(approach(70)!.$1, 140);
-    expect(approach(40)!.$1, 44);
-    expect(approach(78)!.$1, 159);
+    expect(approach(50), (47, -17));
+    expect(approach(70)!.$1, 92);
+    expect(approach(40)!.$1, 24);
+    expect(approach(78)!.$1, 109);
     expect(approach(85), isNull);
     final d = ExpDecider();
     for (var k = 0; k < 20; k++) {
-      d.update(.05, 60, 50 / 3.6);
+      d.update(.05, 50, 50 / 3.6);
     }
     for (var k = 0; k < 20; k++) {
-      d.update(.05, 60, 30 / 3.6); // 已進入後減速：維持
+      d.update(.05, 50, 30 / 3.6); // 已進入後減速：維持
     }
     expect(d.command, 'blended');
     for (var k = 0; k < 20; k++) {
@@ -142,22 +142,22 @@ void main() {
       return x.command;
     }
     expect(run(kph: 50, stacked: true, camera: true), isNull); // 相機看到但 OSM 沒有路口：不切
-    expect(run(d: 60, kph: 50, stacked: true), 'blended'); // 相機沒看到：照 OSM 距離
-    expect(run(d: 140, kph: 75, stacked: true), isNull); // >= 70 km/h、相機沒確認：不切
-    expect(run(d: 140, kph: 75, stacked: true, camera: true), 'blended');
+    expect(run(d: 50, kph: 50, stacked: true), 'blended'); // 相機沒看到：照 OSM 距離
+    expect(run(d: 100, kph: 75, stacked: true), isNull); // >= 70 km/h、相機沒確認：不切
+    expect(run(d: 100, kph: 75, stacked: true, camera: true), 'blended');
     expect(run(d: 60, kph: 85, stacked: true, camera: true), isNull); // >= 80 km/h 不介入
   });
   test('省道號誌上限 90 km/h（2026-12-09）', () {
     String? run(double kph, double limit) {
       final x = ExpDecider();
       for (var k = 0; k < 20; k++) {
-        x.update(.05, 150, kph / 3.6, limitKph: limit);
+        x.update(.05, 120, kph / 3.6, limitKph: limit);
       }
       return x.command;
     }
     expect(run(85, ExpDecider.maxKph), isNull);
     expect(run(85, ExpDecider.maxKphHigh), 'blended');
     expect(run(92, ExpDecider.maxKphHigh), isNull);
-    expect(ExpDecider.enterM(90 / 3.6).round(), 200);
+    expect(ExpDecider.enterM(90 / 3.6).round(), 150);
   });
 }

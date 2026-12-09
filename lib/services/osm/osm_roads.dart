@@ -471,25 +471,26 @@ class OsmRoads {
   }
 }
 
-/// 動態 E2E 模式判斷（2026-12-08 第三版，依使用者「動態E2E模式-OSM判定」）
-///   進入：前方路口或號誌的距離 <= 進入距離，進入距離依車速插值：40 km/h 50 m、50 km/h 80 m、70 km/h 150 m、80 km/h 175 m
-///         （40 以下 50 m；80 km/h 以上不要求，所以最遠 175 m）
-///   維持：進入後一直維持到通過路口 / 號誌 50 m（中途不因車速變慢、進入距離變短而解除）
-///   解除：通過 50 m、或前方目標消失（比對不到道路等）→ 交回 comma 自己的判斷（sunnypilot long_blend.py / AEM）
-///   車速 >= 80 km/h 不進入、已進入則解除（刻意分歧：使用者只給到 70 km/h；國道等高速路段不切 E2E）
+/// 動態 E2E 模式判斷（2026-12-08 第三版，2026-12-09 更新，依使用者「動態E2E模式-OSM判定」）
+///   目標：有號誌的路口 / 號誌（路口號誌、行人穿越號誌、平交道）；沒標號誌的路口要相機確認看到號誌才算（osm_exp_service.dart）
+///   進入：距離 <= 進入距離，依車速直線插值：40 km/h 30 m ～ 90 km/h 150 m（40 以下 30 m）
+///   維持：進入後一直維持到通過 [passM]（10 m；中途不因車速變慢、進入距離變短而解除）
+///   解除：通過 [passM]、或前方目標消失（比對不到道路等）→ 交回 comma 自己的判斷（sunnypilot long_blend.py / AEM）
+///   車速上限 [limitKph]（一般 80；省道上的號誌 / 平交道 90）以上不進入、已進入則解除
 ///   防彈跳：進入 / 解除都要連續 0.5 s
-///   上下重疊分不出哪一層（[stacked]，2026-12-08 依使用者）：
-///     車速 >= 70 km/h：只看相機（[camera]：號誌偵測判定前方路口，看到後開 50 m 內有效），OSM 距離不參與
-///     車速 <  70 km/h：相機，或任一層前方路口 / 號誌在進入距離內（同一般道路，維持到通過 50 m）
-///   刻意分歧：第一、二版的「方向盤 > 20° 取消」拿掉——使用者要求維持到通過路口 50 m（路口轉彎時正需要 E2E）
+///   上下重疊分不出哪一層、或有相鄰平行道路（[stacked]）：照 OSM 距離；車速 >= [stackedOsmKph]（70）時要 [camera]
+///     （相機確認過前方路口）才切；相機不單獨決定
+///   刻意分歧：第一、二版的「方向盤 > 20° 取消」拿掉——使用者要求維持到通過路口（路口轉彎時正需要 E2E）
 class ExpDecider {
-  static const enterKph = [40.0, 50.0, 70.0, 80.0, 90.0];
-  static const enterDist = [50.0, 80.0, 150.0, 175.0, 200.0];
-  static const passM = 50.0;
+  // 2026-12-09：40 km/h 30 m 到 90 km/h 150 m 直線插值（每 km/h 2.4 m）；40 以下 30 m、90 以上 150 m
+  static const enterKph = [40.0, 90.0];
+  static const enterDist = [30.0, 150.0];
+  /// 2026-12-09：通過路口 / 號誌 10 m 就交回 comma（原本 50 m）
+  static const passM = 10.0;
   /// 一般上限：車速 >= 這個不介入
   static const maxKph = 80.0;
   /// 2026-12-09：號誌 / 行人穿越號誌 / 平交道，在省道（TDX Highway；TDX 沒在跑時用 OSM trunk / primary）上限放寬到這個；
-  /// 進入距離 90 km/h 200 m
+  /// 進入距離 150 m
   static const maxKphHigh = 90.0;
   /// 2026-12-09：上下重疊 / 相鄰道路一律照 OSM 距離切換，但車速 >= 這個時要相機確認過前方路口（兩次看到號誌）；
   /// 相機沒看到、車速低於這個 → 一樣視為前方有路口。相機不再單獨決定切換（OSM 沒有路口就不切）
@@ -528,7 +529,7 @@ class ExpDecider {
   /// [d]：到路口 / 號誌的距離（推算到現在；通過後為負；沒有 = null）；[v]：m/s
   void update(double dt, double? d, double v, {bool stacked = false, bool camera = false, double limitKph = maxKph}) {
     final enter = enterM(v);
-    // 已進入：維持到通過 50 m；未進入：距離 <= 進入距離
+    // 已進入：維持到通過 passM；未進入：距離 <= 進入距離
     final osm = d != null && d >= -passM && (active || d <= enter);
     final cand = stacked ? osm && (camera || v * 3.6 < stackedOsmKph) : osm;
     lastCamera = stacked && camera;

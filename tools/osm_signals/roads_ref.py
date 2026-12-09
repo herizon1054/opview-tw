@@ -295,10 +295,10 @@ class Roads:
 
 class Decider:
   """動態 E2E 模式判斷（同 osm_roads.dart ExpDecider，2026-12-08 第三版）。command() → 'blended'（E2E）或 None（不介入）
-  進入距離依車速插值：40 km/h 50 m、50 km/h 80 m、70 km/h 150 m、80 km/h 175 m；進入後維持到通過 50 m；>= 80 km/h 不要求"""
-  ENTER_KPH = (40., 50., 70., 80., 90.)
-  ENTER_DIST = (50., 80., 150., 175., 200.)
-  PASS_M = 50.
+  進入距離依車速插值：40 km/h 30 m ～ 90 km/h 150 m 直線插值；進入後維持到通過 10 m；>= 上限（80 / 省道號誌 90）不要求"""
+  ENTER_KPH = (40., 90.)
+  ENTER_DIST = (30., 150.)   # 2026-12-09：40 km/h 30 m ～ 90 km/h 150 m 直線插值
+  PASS_M = 10.   # 2026-12-09：通過 10 m 就交回（原本 50 m）
   MAX_KPH = 80.
   MAX_KPH_HIGH = 90.    # 2026-12-09：省道上的號誌 / 平交道
   STACKED_OSM_KPH = 70.   # 2026-12-09：重疊 / 相鄰照 OSM 距離；>= 這個車速要相機確認（相機不單獨決定）

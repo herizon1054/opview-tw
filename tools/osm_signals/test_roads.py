@@ -38,9 +38,9 @@ check('連續性加分', (R.name(m1['way']), R.name(m2['way'])), ('中山路側�
 # TDX 路名提示
 m3 = R.match(*ll(300, 15), 270, 12, tdx_road='中山路')
 check('TDX 路名提示', R.name(m3['way']), '中山路')
-# Decider（第三版）：進入距離插值、維持到通過 50 m
+# Decider（第三版）：進入距離插值、維持到通過 10 m（2026-12-09）
 check('進入距離 40/50/60/70/74/78/30/85/90/100 km/h', [round(Decider.enter_m(k / 3.6)) for k in (40, 50, 60, 70, 74, 78, 30, 85, 90, 100)],
-      [50, 80, 115, 150, 160, 170, 50, 188, 200, 200])
+      [30, 54, 78, 102, 112, 121, 30, 138, 150, 150])
 def approach(kph, start=300., stop_after=-80.):
   d = Decider(); seq = []; pos = start; v = kph / 3.6
   while pos > stop_after:
@@ -49,14 +49,14 @@ def approach(kph, start=300., stop_after=-80.):
     seq.append((pos, d.command()))
   on = [p for p, c in seq if c]
   return (round(on[0]), round(on[-1])) if on else None
-check('50 km/h：約 80 m 前進入（+0.5 s）、通過 50 m 後解除（+0.5 s）', approach(50), (73, -56))
-check('70 km/h：約 150 m 前進入', approach(70)[0], 140)
-check('40 km/h：約 50 m 前進入', approach(40)[0], 44)
-check('78 km/h：約 170 m 前進入（+0.5 s）', approach(78)[0], 159)
+check('50 km/h：約 54 m 前進入（+0.5 s）、通過 10 m 後解除（+0.5 s）', approach(50), (47, -17))
+check('70 km/h：約 102 m 前進入', approach(70)[0], 92)
+check('40 km/h：約 30 m 前進入', approach(40)[0], 24)
+check('78 km/h：約 121 m 前進入（+0.5 s）', approach(78)[0], 109)
 check('85 km/h：不要求', approach(85), None)
 d = Decider()
-for k in range(20): d.update(.05, 60, 50 / 3.6)
-for k in range(20): d.update(.05, 60, 30 / 3.6)          # 減速到 30 km/h（進入距離變 50 m）：已進入就維持
+for k in range(20): d.update(.05, 50, 50 / 3.6)
+for k in range(20): d.update(.05, 50, 30 / 3.6)          # 減速到 30 km/h（進入距離變 30 m）：已進入就維持
 check('已進入後減速仍維持', d.command(), 'blended')
 for k in range(20): d.update(.05, None, 30 / 3.6)
 check('目標消失 → 解除', d.command(), None)
@@ -66,9 +66,9 @@ def run_dec(**kw):
     d.update(.05, kw.get('d'), kw['v'], stacked=kw.get('stacked', False), camera=kw.get('camera', False))
   return d.command()
 check('重疊：相機看到但 OSM 沒有路口 → 不切', run_dec(v=50 / 3.6, stacked=True, camera=True), None)
-check('重疊 50 km/h：OSM 號誌 60 m（相機沒看到）→ E2E', run_dec(d=60, v=50 / 3.6, stacked=True), 'blended')
-check('重疊 75 km/h：OSM 號誌 140 m、相機沒確認 → 不切', run_dec(d=140, v=75 / 3.6, stacked=True), None)
-check('重疊 75 km/h：相機確認 → 照 OSM 距離', run_dec(d=140, v=75 / 3.6, stacked=True, camera=True), 'blended')
+check('重疊 50 km/h：OSM 號誌 50 m（相機沒看到）→ E2E', run_dec(d=50, v=50 / 3.6, stacked=True), 'blended')
+check('重疊 75 km/h：OSM 號誌 100 m、相機沒確認 → 不切', run_dec(d=100, v=75 / 3.6, stacked=True), None)
+check('重疊 75 km/h：相機確認 → 照 OSM 距離', run_dec(d=100, v=75 / 3.6, stacked=True, camera=True), 'blended')
 check('重疊 85 km/h → 不介入', run_dec(d=60, v=85 / 3.6, stacked=True, camera=True), None)
 # 上下重疊：市民高架道路（橋、layer 1、單行東行）在中山路北邊 6 m
 m = R.match(*ll(300, 3), 90, 12)
@@ -94,7 +94,7 @@ def run_lim(d, kph, limit):
   for k in range(20):
     dd.update(.05, d, kph / 3.6, limit_kph=limit)
   return dd.command()
-check('85 km/h、號誌 150 m、一般上限 80 → 不介入', run_lim(150, 85, None), None)
-check('85 km/h、號誌 150 m、省道上限 90 → E2E', run_lim(150, 85, 90), 'blended')
-check('92 km/h、省道上限 90 → 不介入', run_lim(150, 92, 90), None)
+check('85 km/h、號誌 120 m、一般上限 80 → 不介入', run_lim(120, 85, None), None)
+check('85 km/h、號誌 120 m、省道上限 90 → E2E', run_lim(120, 85, 90), 'blended')
+check('92 km/h、省道上限 90 → 不介入', run_lim(120, 92, 90), None)
 print(f'{ok} 通過')
