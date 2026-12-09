@@ -98,10 +98,12 @@ void main() {
     expect(sum(a), [300, null, roadKindRail]);
   });
   test('ExpDecider 第三版：進入距離直線插值（40 km/h 30 m ～ 90 km/h 150 m）、維持到通過 10 m', () {
-    expect([for (final k in [40, 50, 60, 70, 74, 78, 30, 85, 90, 100]) ExpDecider.enterM(k / 3.6).round()],
+    expect([for (final k in [40, 50, 60, 70, 74, 78, 30, 85, 90, 100]) ExpDecider.enterM(k / 3.6, profile: 'short').round()],
         [30, 54, 78, 102, 112, 121, 30, 138, 150, 150]);
+    expect([for (final k in [40, 60, 90, 100]) ExpDecider.enterM(k / 3.6).round()], [40, 88, 160, 160]); // 中（預設）
+    expect([for (final k in [30, 40, 60, 90]) ExpDecider.enterM(k / 3.6, profile: 'long').round()], [50, 50, 98, 170]);
     (int, int)? approach(double kph) {
-      final d = ExpDecider();
+      final d = ExpDecider()..profile = 'short';
       final v = kph / 3.6;
       var pos = 300.0;
       double? first, last;
@@ -120,7 +122,7 @@ void main() {
     expect(approach(40)!.$1, 24);
     expect(approach(78)!.$1, 109);
     expect(approach(85), isNull);
-    final d = ExpDecider();
+    final d = ExpDecider()..profile = 'short';
     for (var k = 0; k < 20; k++) {
       d.update(.05, 50, 50 / 3.6);
     }
@@ -135,7 +137,7 @@ void main() {
   });
   test('上下重疊 / 相鄰：OSM 距離，>= 70 km/h 要相機確認（2026-12-09）', () {
     String? run({double? d, required double kph, bool stacked = false, bool camera = false}) {
-      final x = ExpDecider();
+      final x = ExpDecider()..profile = 'short';
       for (var k = 0; k < 20; k++) {
         x.update(.05, d, kph / 3.6, stacked: stacked, camera: camera);
       }
@@ -149,7 +151,7 @@ void main() {
   });
   test('省道號誌上限 90 km/h（2026-12-09）', () {
     String? run(double kph, double limit) {
-      final x = ExpDecider();
+      final x = ExpDecider()..profile = 'short';
       for (var k = 0; k < 20; k++) {
         x.update(.05, 120, kph / 3.6, limitKph: limit);
       }
@@ -158,6 +160,6 @@ void main() {
     expect(run(85, ExpDecider.maxKph), isNull);
     expect(run(85, ExpDecider.maxKphHigh), 'blended');
     expect(run(92, ExpDecider.maxKphHigh), isNull);
-    expect(ExpDecider.enterM(90 / 3.6).round(), 150);
+    expect(ExpDecider.enterM(90 / 3.6, profile: 'short').round(), 150);
   });
 }

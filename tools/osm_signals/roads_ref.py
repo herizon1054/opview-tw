@@ -295,27 +295,28 @@ class Roads:
 
 class Decider:
   """動態 E2E 模式判斷（同 osm_roads.dart ExpDecider，2026-12-08 第三版）。command() → 'blended'（E2E）或 None（不介入）
-  進入距離依車速插值：40 km/h 30 m ～ 90 km/h 150 m 直線插值；進入後維持到通過 10 m；>= 上限（80 / 省道號誌 90）不要求"""
+  進入距離依車速插值 40 ～ 90 km/h（三段：短 30～150 m、中 40～160 m（預設）、長 50～170 m）；進入後維持到通過 10 m；>= 上限（80 / 省道號誌 90）不要求"""
   ENTER_KPH = (40., 90.)
-  ENTER_DIST = (30., 150.)   # 2026-12-09：40 km/h 30 m ～ 90 km/h 150 m 直線插值
+  PROFILES = {'short': (30., 150.), 'mid': (40., 160.), 'long': (50., 170.)}   # 2026-12-09：路口號誌 E2E 切換距離
   PASS_M = 10.   # 2026-12-09：通過 10 m 就交回（原本 50 m）
   MAX_KPH = 80.
   MAX_KPH_HIGH = 90.    # 2026-12-09：省道上的號誌 / 平交道
   STACKED_OSM_KPH = 70.   # 2026-12-09：重疊 / 相鄰照 OSM 距離；>= 這個車速要相機確認（相機不單獨決定）
 
-  def __init__(self):
+  def __init__(self, profile='mid'):
+    self.profile = profile
     self.active = False
     self._pending, self._pending_t = False, 0.
     self.speed_ok = True
     self._sp_pending, self._sp_t = True, 0.
 
   @classmethod
-  def enter_m(cls, v):
+  def enter_m(cls, v, profile='mid'):
     import numpy as _np
-    return float(_np.interp(max(v, 0.) * 3.6, cls.ENTER_KPH, cls.ENTER_DIST))
+    return float(_np.interp(max(v, 0.) * 3.6, cls.ENTER_KPH, cls.PROFILES.get(profile, cls.PROFILES['mid'])))
 
   def update(self, dt, d, v, steer_deg=None, stacked=False, camera=False, limit_kph=None):
-    enter = self.enter_m(v)
+    enter = self.enter_m(v, self.profile)
     osm = d is not None and d >= -self.PASS_M and (self.active or d <= enter)
     cand = (osm and (camera or v * 3.6 < self.STACKED_OSM_KPH)) if stacked else osm
     if cand == self._pending:

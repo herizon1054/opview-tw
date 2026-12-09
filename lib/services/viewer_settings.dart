@@ -51,6 +51,9 @@ class ViewerSettings extends ChangeNotifier {
   bool osmExp = false;
   /// OSM 資料更新來源：GitHub 帳號/repo（Release 有 tw_signals.json / .bin、tw_roads.bin.gz）；空白 = 不自動更新
   String osmRepo = tlOsmRepoDefault;
+  /// 路口號誌 E2E 切換距離（2026-12-09）：short 短（40 km/h 30 m ～ 90 km/h 150 m）、mid 中（40 ～ 160 m，預設）、
+  /// long 長（50 ～ 170 m）；見 ExpDecider.enterProfiles
+  String osmEnterDist = 'mid';
   /// 速度單位固定公制 km/h（2026-12-01 依使用者取消「公制 km/h」開關）
   bool get metric => true;
   bool pictureInPicture = false;
@@ -110,6 +113,8 @@ class ViewerSettings extends ChangeNotifier {
     detectorMode = const ['ultra', 'high', 'mid', 'low'].contains(mode) ? mode! : 'mid';
     osmExp = prefs.getBool('viewer_osm_exp') ?? false;
     osmRepo = prefs.getString('viewer_osm_repo') ?? tlOsmRepoDefault;
+    osmEnterDist = prefs.getString('viewer_osm_enter_dist') ?? 'mid';
+    if (!const {'short', 'mid', 'long'}.contains(osmEnterDist)) osmEnterDist = 'mid';
     prefs.remove('viewer_metric'); // 舊版的單位設定（mph）不再使用
     // v23：取消子母畫面（PiP）功能，一律關閉（舊設定忽略）
     pictureInPicture = false;
@@ -171,6 +176,10 @@ class ViewerSettings extends ChangeNotifier {
   }
   void setOsmRepo(String value) {
     osmRepo = value.trim(); _prefs?.setString('viewer_osm_repo', osmRepo); notifyListeners();
+  }
+  void setOsmEnterDist(String value) {
+    if (value == osmEnterDist) return;
+    osmEnterDist = value; _prefs?.setString('viewer_osm_enter_dist', value); notifyListeners();
   }
   void setDetectorModel(String value) {
     detectorModel = value; _prefs?.setString('viewer_detector_model', value); notifyListeners();

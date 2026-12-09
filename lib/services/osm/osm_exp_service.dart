@@ -135,6 +135,9 @@ class OsmExpService {
   static const cameraLinger = Duration(seconds: 30);
   /// 前方號誌在這個距離內就開相機（2026-12-08 收集資料）
   static const cameraAheadM = 200.0;
+  /// 2026-12-09：相機確認時，目標路口最遠要在這個距離內（號誌框在 720p 約 80–130 m 才認得到；
+  /// 實車 17:23:59 在 200 m 外就「確認」，看到的其實是別的號誌）
+  static const camConfirmMaxM = 130.0;
   /// 觸發相機的號誌（上下重疊 / 相鄰平行道路時，各候選道路前方最近的號誌；沒有 = null）
   _Target? _camTarget;
   /// 2026-12-09：相機確認過的前方路口（重疊 / 相鄰道路兩次看到號誌）。確認後暫停掃描，過路口 10 m 或逾時才解除、恢復掃描
@@ -181,8 +184,9 @@ class OsmExpService {
   http.Client? _client;
 
   /// 道路畫面每次 build 呼叫；啟停延到下一個 microtask（不在 build 中改 ValueNotifier）
-  void ensure(bool want, {String? host, UIState? ui, bool? junctions, bool? log, String? osmRepo}) {
+  void ensure(bool want, {String? host, UIState? ui, bool? junctions, bool? log, String? osmRepo, String? enterProfile}) {
     _host = host;
+    if (enterProfile != null) _decider.profile = enterProfile; // 路口號誌 E2E 切換距離（短 / 中 / 長）
     if (ui != null) _ui = ui;
     if (junctions != null) this.junctions = junctions;
     if (log != null) this.log = log;
@@ -472,9 +476,13 @@ class OsmExpService {
     final ct = _camTarget;
     final cd = ct == null ? null : _dNow(ct);
     // 2026-12-09：車速上限（一般 80；省道上的號誌 / 平交道 90）以上不偵測（也不切換）：不延長相機需求（30 秒後停止）
+    // 2026-12-09：相機用「相機目標」的上限——沒標號誌的路口 80 km/h（實車 17:08 台76：E2E 目標是省道號誌、上限 90，
+    // 相機在 80–87 km/h 還在掃、還確認了交流道匯入點）。先算相機的，再算 E2E 目標的（_limitKph 會記 limit_by 給 log）
+    final camLimit = ct == null ? null : _limitKph(ct);
     final limit = _limitKph(t);
     final fast = v * 3.6 >= limit;
-    if (!fast && _fixAt != null && now.difference(_fixAt!) <= fixStale && cd != null && cd <= cameraAheadM && cd >= -ExpDecider.passM) {
+    final camFast = fast || (camLimit != null && v * 3.6 >= camLimit);
+    if (!camFast && _fixAt != null && now.difference(_fixAt!) <= fixStale && cd != null && cd <= cameraAheadM && cd >= -ExpDecider.passM) {
       _camWantUntil = now.add(cameraLinger);
     }
     // signalAhead 每 tick 都要呼叫（累計看到號誌後開過的距離；背景偵測時沒有別人呼叫）
@@ -487,7 +495,8 @@ class OsmExpService {
       debugPrint('[opview] 背景號誌偵測：路口確認解除（${_dNow(conf) < -ExpDecider.passM ? '已過路口' : '逾時'}），恢復掃描');
       if (_logOpen) OsmExpLog.instance.write('cam_conf', {'on': false, 'target': conf.id, 'd': _r(_dNow(conf))});
       _camConf = _camConfAt = null;
-    } else if (conf == null && _camSeen && ct != null && cd != null && cd <= cameraAheadM && cd >= -ExpDecider.passM) {
+    } else if (conf == null && !camFast && _camSeen && ct != null && cd != null && cd <= camConfirmMaxM &&
+        cd >= -ExpDecider.passM) {
       _camConf = ct;
       _camConfAt = now;
       od.intersection.clear();
@@ -496,8 +505,8 @@ class OsmExpService {
       if (_logOpen) OsmExpLog.instance.write('cam_conf', {'on': true, 'target': ct.id, 'd': _r(cd), 'src': ct.src, 'v': _r(v)});
     }
     _camera = _camConf != null;
-    // 暫停掃描：已確認路口，或車速 >= 80 km/h（模型不釋放）
-    od.signalPaused = _camConf != null || fast;
+    // 暫停掃描：已確認路口，或車速 >= 相機目標的上限（模型不釋放）
+    od.signalPaused = _camConf != null || camFast;
     // 重疊 / 相鄰道路：照 OSM 距離，>= 70 km/h 要相機確認過（ExpDecider.stackedOsmKph）
     _decider.update(dt, d, v, stacked: (_stacked || _adjacent > 0) && _known, camera: _camera, limitKph: limit);
     // 2026-12-08 第三版：只送 E2E（'blended'）或不介入（null）——遠離路口交回 comma 的 long_blend.py / AEM 判斷
@@ -629,7 +638,7 @@ class OsmExpService {
         'id': t.id, 'd': _r(d), 'center': t.centerD == null || d == null ? null : _r(d + t.centerD! - t.d),
         'kind': kindName(t.kind), 'road': t.road, 'src': t.src, 'hold': identical(t, _hold),
       },
-      'enter_m': _r(ExpDecider.enterM(v)), 'cmd': cmd, 'why': _decider.why,
+      'enter_m': _r(ExpDecider.enterM(v, profile: _decider.profile)), 'enter_profile': _decider.profile, 'cmd': cmd, 'why': _decider.why,
       'active': _decider.active, 'speed_ok': _decider.speedOk,
       'http': result,
     });

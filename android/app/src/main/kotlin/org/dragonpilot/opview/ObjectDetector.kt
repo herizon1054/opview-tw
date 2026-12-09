@@ -366,7 +366,9 @@ class ObjectDetector private constructor(private val context: Context) {
         val gpu = cands.firstOrNull { it.gpu != null }
         val chosen = when {
             npu != null && npu.ms <= fastest * 1.1 && npu.ms < bestCpu * 0.9 -> npu
-            gpu != null && gpu.ms <= fastest * 1.1 && gpu.ms < bestCpu * 0.9 -> gpu
+            // 2026-12-09：GPU 要比 CPU 快 20% 以上才用（SM6115 Lite1 GPU 235 / CPU 262 ms 只快 10%，
+            // 背景號誌偵測佔用 GPU 時畫面每 2 秒就有 4–9 格超過 80 ms（光柵化 90–100 ms）；用 CPU 慢一點但畫面順）
+            gpu != null && gpu.ms <= fastest * 1.1 && gpu.ms < bestCpu * 0.8 -> gpu
             // CPU：4 執行緒要比 2 執行緒快 10% 以上才用（v2.0.13：Redmi Note 17 實測 208 / 208 ms 一樣快，
             // 多開 2 執行緒只會搶 webrtc 影像解碼的 CPU）
             else -> {
@@ -377,7 +379,7 @@ class ObjectDetector private constructor(private val context: Context) {
         }
         if (npu != null && chosen !== npu) notes.add(if (npu.ms >= bestCpu * 0.9) "NPU 沒有比 CPU 快" else "NPU 比 GPU 慢")
         if (gpu != null && chosen !== gpu && chosen !== npu) {
-            notes.add(if (gpu.ms < bestCpu) "GPU 沒有比 CPU 快 10%（GPU 要畫 3D 畫面，用 CPU）" else "GPU 比 CPU 慢")
+            notes.add(if (gpu.ms < bestCpu) "GPU 沒有比 CPU 快 20%（GPU 要畫畫面，用 CPU）" else "GPU 比 CPU 慢")
         }
         for (c in cands) if (c !== chosen) c.close()
 

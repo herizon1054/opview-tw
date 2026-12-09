@@ -39,10 +39,12 @@ check('連續性加分', (R.name(m1['way']), R.name(m2['way'])), ('中山路側�
 m3 = R.match(*ll(300, 15), 270, 12, tdx_road='中山路')
 check('TDX 路名提示', R.name(m3['way']), '中山路')
 # Decider（第三版）：進入距離插值、維持到通過 10 m（2026-12-09）
-check('進入距離 40/50/60/70/74/78/30/85/90/100 km/h', [round(Decider.enter_m(k / 3.6)) for k in (40, 50, 60, 70, 74, 78, 30, 85, 90, 100)],
+check('進入距離 40/50/60/70/74/78/30/85/90/100 km/h', [round(Decider.enter_m(k / 3.6, 'short')) for k in (40, 50, 60, 70, 74, 78, 30, 85, 90, 100)],
       [30, 54, 78, 102, 112, 121, 30, 138, 150, 150])
+check('進入距離 中（預設）40/60/90/100 km/h', [round(Decider.enter_m(k / 3.6)) for k in (40, 60, 90, 100)], [40, 88, 160, 160])
+check('進入距離 長 30/40/60/90 km/h', [round(Decider.enter_m(k / 3.6, 'long')) for k in (30, 40, 60, 90)], [50, 50, 98, 170])
 def approach(kph, start=300., stop_after=-80.):
-  d = Decider(); seq = []; pos = start; v = kph / 3.6
+  d = Decider('short'); seq = []; pos = start; v = kph / 3.6
   while pos > stop_after:
     pos -= v * .05
     d.update(.05, pos, v)
@@ -54,14 +56,14 @@ check('70 km/h：約 102 m 前進入', approach(70)[0], 92)
 check('40 km/h：約 30 m 前進入', approach(40)[0], 24)
 check('78 km/h：約 121 m 前進入（+0.5 s）', approach(78)[0], 109)
 check('85 km/h：不要求', approach(85), None)
-d = Decider()
+d = Decider('short')
 for k in range(20): d.update(.05, 50, 50 / 3.6)
 for k in range(20): d.update(.05, 50, 30 / 3.6)          # 減速到 30 km/h（進入距離變 30 m）：已進入就維持
 check('已進入後減速仍維持', d.command(), 'blended')
 for k in range(20): d.update(.05, None, 30 / 3.6)
 check('目標消失 → 解除', d.command(), None)
 def run_dec(**kw):
-  d = Decider()
+  d = Decider('short')
   for k in range(20):
     d.update(.05, kw.get('d'), kw['v'], stacked=kw.get('stacked', False), camera=kw.get('camera', False))
   return d.command()
@@ -90,7 +92,7 @@ check('相鄰平行道路：中山路旁的側車道', (R.name(m['way']), [R.nam
 m = R.match(*ll(1300, -8), 90, 12)
 check('分隔道路對向車道不算相鄰（方向相反）', m['adjacent'], [])
 def run_lim(d, kph, limit):
-  dd = Decider()
+  dd = Decider('short')
   for k in range(20):
     dd.update(.05, d, kph / 3.6, limit_kph=limit)
   return dd.command()

@@ -473,7 +473,7 @@ class OsmRoads {
 
 /// 動態 E2E 模式判斷（2026-12-08 第三版，2026-12-09 更新，依使用者「動態E2E模式-OSM判定」）
 ///   目標：有號誌的路口 / 號誌（路口號誌、行人穿越號誌、平交道）；沒標號誌的路口要相機確認看到號誌才算（osm_exp_service.dart）
-///   進入：距離 <= 進入距離，依車速直線插值：40 km/h 30 m ～ 90 km/h 150 m（40 以下 30 m）
+///   進入：距離 <= 進入距離，依車速直線插值 40 km/h ～ 90 km/h（設定三段：短 30～150 m、中 40～160 m（預設）、長 50～170 m）
 ///   維持：進入後一直維持到通過 [passM]（10 m；中途不因車速變慢、進入距離變短而解除）
 ///   解除：通過 [passM]、或前方目標消失（比對不到道路等）→ 交回 comma 自己的判斷（sunnypilot long_blend.py / AEM）
 ///   車速上限 [limitKph]（一般 80；省道上的號誌 / 平交道 90）以上不進入、已進入則解除
@@ -482,9 +482,18 @@ class OsmRoads {
 ///     （相機確認過前方路口）才切；相機不單獨決定
 ///   刻意分歧：第一、二版的「方向盤 > 20° 取消」拿掉——使用者要求維持到通過路口（路口轉彎時正需要 E2E）
 class ExpDecider {
-  // 2026-12-09：40 km/h 30 m 到 90 km/h 150 m 直線插值（每 km/h 2.4 m）；40 以下 30 m、90 以上 150 m
+  // 2026-12-09：進入距離三段（設定「路口號誌 E2E 切換距離」，預設中）：40 km/h → 90 km/h 直線插值，兩端夾住
+  //   短 30 → 150 m、中 40 → 160 m、長 50 → 170 m
   static const enterKph = [40.0, 90.0];
-  static const enterDist = [30.0, 150.0];
+  static const enterProfiles = <String, List<double>>{
+    'short': [30.0, 150.0],
+    'mid': [40.0, 160.0],
+    'long': [50.0, 170.0],
+  };
+  static const defaultProfile = 'mid';
+  static List<double> enterDistOf(String profile) => enterProfiles[profile] ?? enterProfiles[defaultProfile]!;
+  /// 目前用的進入距離（OsmExpService 依設定改）
+  String profile = defaultProfile;
   /// 2026-12-09：通過路口 / 號誌 10 m 就交回 comma（原本 50 m）
   static const passM = 10.0;
   /// 一般上限：車速 >= 這個不介入
@@ -506,8 +515,9 @@ class ExpDecider {
   /// 這一次是相機看到號誌（log）
   bool lastCamera = false;
 
-  /// 進入距離（m）：車速（m/s）線性插值 [enterKph] → [enterDist]，兩端夾住
-  static double enterM(double v) {
+  /// 進入距離（m）：車速（m/s）線性插值 [enterKph] → [enterProfiles]，兩端夾住
+  static double enterM(double v, {String profile = defaultProfile}) {
+    final enterDist = enterDistOf(profile);
     final kph = math.max(v, 0) * 3.6;
     if (kph <= enterKph.first) return enterDist.first;
     if (kph >= enterKph.last) return enterDist.last;
@@ -528,7 +538,7 @@ class ExpDecider {
 
   /// [d]：到路口 / 號誌的距離（推算到現在；通過後為負；沒有 = null）；[v]：m/s
   void update(double dt, double? d, double v, {bool stacked = false, bool camera = false, double limitKph = maxKph}) {
-    final enter = enterM(v);
+    final enter = enterM(v, profile: profile);
     // 已進入：維持到通過 passM；未進入：距離 <= 進入距離
     final osm = d != null && d >= -passM && (active || d <= enter);
     final cand = stacked ? osm && (camera || v * 3.6 < stackedOsmKph) : osm;

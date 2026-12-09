@@ -244,7 +244,7 @@ const _helpOsmExp = '手機判斷前方有號誌的路口，依車速在路口�
     '・沿這條路往前找，最遠 300 m；不會把旁邊平行道路、側車道的號誌算進來；兩次定位之間用車速推算距離\n'
     '・會切 E2E 的目標：路口號誌、行人穿越號誌、鐵路平交道\n'
     '・沒標號誌的路口：不直接切，改開號誌偵測；相機兩次看到號誌才當成有號誌的路口（國道上的交流道匯入點不算）\n'
-    '・進入距離依車速直線插值：40 km/h 30 m ～ 90 km/h 150 m（40 以下 30 m；例：50 km/h 54 m、60 km/h 78 m、70 km/h 102 m、80 km/h 126 m）\n'
+    '・進入距離依車速直線插值，分短 / 中 / 長三段（「路口號誌 E2E 切換距離」，預設中：40 km/h 40 m ～ 90 km/h 160 m）\n'
     '・距離到了就切 E2E，一直維持到通過路口 / 號誌 10 m，之後交回 comma 自己的判斷\n'
     '・車速 80 km/h 以上不切；省道上的號誌 / 平交道放寬到 90 km/h（有開 TDX 看 TDX 路段，沒開看 OSM 道路等級）\n'
     '・手機不確定在哪一條路時不下指令（沒有定位、還沒有行駛方向、比對不到道路）；定位超過 8 秒沒更新就放掉目標\n'
@@ -266,6 +266,14 @@ const _helpOsmExp = '手機判斷前方有號誌的路口，依車速在路口�
     '【資料】\n'
     '・號誌資料 tw_signals.bin 與道路資料 tw_roads.bin.gz 由 GitHub 自動產生，下面的「OSM 資料」會自動下載更新（道路資料第一次約數十 MB）\n'
     '・道路畫面左上（實驗模式圖示下方）顯示「號誌 85 m」：藍點 = comma 有收到；橘色外框 = 手機正在要求 E2E';
+
+const _helpOsmEnterDist = '離有號誌的路口（路口號誌、行人穿越號誌、平交道，或相機確認看到號誌的路口）多遠開始切到 E2E。'
+    '依車速在 40 km/h 與 90 km/h 之間直線插值，40 以下用 40 km/h 的距離、90 以上用 90 km/h 的距離；'
+    '實際會再晚約 0.5 秒（要連續 0.5 秒才切）。\n\n'
+    '・短：40 km/h 30 m ～ 90 km/h 150 m（例：60 km/h 78 m）\n'
+    '・中（預設）：40 km/h 40 m ～ 90 km/h 160 m（例：60 km/h 88 m）\n'
+    '・長：40 km/h 50 m ～ 90 km/h 170 m（例：60 km/h 98 m）\n\n'
+    '通過路口 10 m 後一律交回 comma 自己的判斷。';
 
 const _helpOsmData = 'OSM 號誌資料（tw_signals.bin）與道路資料（tw_roads.bin.gz：道路線形、道路上的號誌、路口中心）。\n\n'
     '【自動更新】\n'
@@ -974,6 +982,14 @@ class ViewerSettingsDialog extends StatelessWidget {
                   : OsmExpService.instance.state.value.status.isNotEmpty
                       ? OsmExpService.instance.state.value.status : '連上 comma 後運作',
               value: settings.osmExp, onChanged: settings.setOsmExp),
+            if (settings.osmExp || test)
+              _Opt(icon: const Icon(Icons.straighten), indent: true, title: '路口號誌 E2E 切換距離', help: _helpOsmEnterDist,
+                below: DropdownButton<String>(value: settings.osmEnterDist, underline: const SizedBox.shrink(),
+                  items: const [
+                    DropdownMenuItem(value: 'short', child: Text('短（40 km/h 30 m ～ 90 km/h 150 m）')),
+                    DropdownMenuItem(value: 'mid', child: Text('中（40 km/h 40 m ～ 90 km/h 160 m）')),
+                    DropdownMenuItem(value: 'long', child: Text('長（40 km/h 50 m ～ 90 km/h 170 m）')),
+                  ], onChanged: (v) { if (v != null) settings.setOsmEnterDist(v); })),
             if (settings.osmExp || test)
               _Opt(icon: const Icon(Icons.map_outlined), indent: true, title: 'OSM 資料', help: _helpOsmData,
                 status: _osmStatus(),
