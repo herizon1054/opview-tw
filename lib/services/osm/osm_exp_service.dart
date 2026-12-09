@@ -205,7 +205,7 @@ class OsmExpService {
   Future<void> _start() async {
     _running = true;
     final gen = ++_gen;
-    _publish(status: '載入 OSM 道路資料…');
+    _publish(status: '載入道路資料…');
     unawaited(OsmUpdater.instance.refresh().then((_) => OsmUpdater.instance.maybeCheck(_osmRepo)));
     OsmUpdater.instance.onRoadsUpdated = () => _dataTried = false;
     OsmUpdater.instance.onUpdated = () => _dataTried = false;
@@ -218,7 +218,7 @@ class OsmExpService {
     }
     if (gen != _gen) return;
     if (_roads == null && _signals == null) {
-      _publish(status: '沒有 OSM 資料（請在設定更新號誌資料）');
+      _publish(status: '沒有 OSM 資料，請按「檢查更新」');
       return;
     }
     try {

@@ -237,55 +237,46 @@ const _helpObjectDetection = '道路畫面改成三線道 3D 模型。周圍車�
     '・夜間、逆光、被遮住的車輛可能認不出來\n'
     '・會增加手機耗電與發熱，可在「辨識硬體」改用 NPU 或 GPU 分擔\n'
     '・裝置性能不足時自動關閉並切回道路畫面，狀態列顯示原因（條件見【自動關閉】）';
-const _helpOsmExp = '手機判斷前方有號誌的路口，依車速在路口前送「切到 E2E」的指令給 comma；通過路口 10 m 後交回 comma 自己的判斷'
-    '（sunnypilot 的 long_blend.py 縱向混合、dragonpilot 的動態實驗模式 AEM）。comma 只照指令切換，不做距離判斷。\n\n'
-    '【手機怎麼判斷】\n'
-    '・用手機 GPS（每秒一次）＋行駛方向，比對 OSM 道路資料，判斷現在在哪一條路、往哪個方向（有開 TDX 時，TDX 路段名稱也拿來輔助）\n'
-    '・沿這條路往前找，最遠 300 m；不會把旁邊平行道路、側車道的號誌算進來；兩次定位之間用車速推算距離\n'
-    '・會切 E2E 的目標：路口號誌、行人穿越號誌、鐵路平交道\n'
-    '・沒標號誌的路口：不直接切，改開號誌偵測；相機兩次看到號誌才當成有號誌的路口（國道上的交流道匯入點不算）\n'
-    '・進入距離依車速直線插值，分短 / 中 / 長三段（「路口號誌 E2E 切換距離」，預設中：40 km/h 40 m ～ 90 km/h 160 m）\n'
-    '・距離到了就切 E2E，一直維持到通過路口 / 號誌 10 m，之後交回 comma 自己的判斷\n'
-    '・車速 80 km/h 以上不切；省道上的號誌 / 平交道放寬到 90 km/h（有開 TDX 看 TDX 路段，沒開看 OSM 道路等級）\n'
-    '・手機不確定在哪一條路時不下指令（沒有定位、還沒有行駛方向、比對不到道路）；定位超過 8 秒沒更新就放掉目標\n'
-    '・上下重疊（高架 / 國道在上、一般道路在下）或旁邊有相鄰平行道路：GPS 只有平面位置，先靠連續性——'
-    '從確定的路開進重疊路段就沿用那條路；還是分不出來時，照最近的候選路口距離切換，'
-    '車速 70 km/h 以上要相機確認過前方路口才切\n'
-    '・相機號誌偵測：不需要開啟「3D 道路畫面」，在背景只偵測號誌框（不畫 3D）。'
-    '重疊 / 相鄰道路前方 200 m 內有路口或號誌、或一般道路前方 200 m 內有沒標號誌的路口時啟動；'
-    '只看畫面中央地平線以上兩塊，先用 EfficientDet-Lite1，太慢（每張超過 0.9 秒）改用 Lite0，Lite0 也太慢就停止相機'
-    '（不會動到 3D 道路畫面的設定）；兩次看到號誌就確認前方路口並暫停掃描，過路口 10 m 或 90 秒後恢復；離開後 30 秒停止\n'
-    '・沒有道路資料時，改用號誌位置直線投影（前方 250 m、左右 20 m）\n\n'
+const _helpOsmExp = '接近有號誌的路口時切到 E2E，過路口 10 m 交回 comma 自己判斷。\n\n'
+    '【判斷】\n'
+    '・GPS＋OSM 道路資料判斷所在道路，往前找 300 m\n'
+    '・目標：路口號誌、行人穿越號誌、平交道\n'
+    '・沒標號誌的路口：相機看到號誌兩次才算\n'
+    '・切換距離見「路口號誌 E2E 切換距離」\n'
+    '・80 km/h 以上不切（省道號誌 90 km/h）\n\n'
+    '【高架 / 平行道路】\n'
+    '・先沿用原本的道路判斷\n'
+    '・分不出來：70 km/h 以下照距離切，以上要相機確認\n\n'
+    '【相機】\n'
+    '・只在需要時於背景偵測號誌，不用開 3D 畫面\n'
+    '・只看畫面中央地平線以上；Lite1 太慢改用 Lite0\n\n'
     '【comma 端】\n'
-    '・需要支援這個功能的 comma 分支（/api/opview/exp_command；舊分支顯示「分支不支援」，什麼都不會改變）\n'
-    '・收到「E2E」：sunnypilot 直接用模型的 E2E 加速度（不經 long_blend.py 混合）；dragonpilot 切到實驗模式\n'
-    '・手機不介入、或 1.5 秒沒收到指令（斷線、關閉功能）→ 回到 comma 自己的判斷\n\n'
+    '・需要支援的分支；舊分支不會有任何改變\n'
+    '・1.5 秒沒收到指令 → 回到 comma 自己判斷\n\n'
+    '【畫面】\n'
+    '・左上顯示「號誌 85 m」：藍點 = comma 已收到，橘框 = 正在要求 E2E\n\n'
     '【記錄】\n'
-    '・一律記錄判斷資料（每 0.5 秒一筆）與相機辨識結果，存在手機 Android/data/org.dragonpilot.opview/files/osm_logs/'
-    '（每次啟動一個資料夾，保留最近 30 次）\n\n'
-    '【資料】\n'
-    '・號誌資料 tw_signals.bin 與道路資料 tw_roads.bin.gz 由 GitHub 自動產生，下面的「OSM 資料」會自動下載更新（道路資料第一次約數十 MB）\n'
-    '・道路畫面左上（實驗模式圖示下方）顯示「號誌 85 m」：藍點 = comma 有收到；橘色外框 = 手機正在要求 E2E';
+    '・存在 Android/data/org.dragonpilot.opview/files/osm_logs/（保留 30 次）';
 
-const _helpOsmEnterDist = '離有號誌的路口（路口號誌、行人穿越號誌、平交道，或相機確認看到號誌的路口）多遠開始切到 E2E。'
-    '依車速在 40 km/h 與 90 km/h 之間直線插值，40 以下用 40 km/h 的距離、90 以上用 90 km/h 的距離；'
-    '實際會再晚約 0.5 秒（要連續 0.5 秒才切）。\n\n'
-    '・短：40 km/h 30 m ～ 90 km/h 150 m（例：60 km/h 78 m）\n'
-    '・中（預設）：40 km/h 40 m ～ 90 km/h 160 m（例：60 km/h 88 m）\n'
-    '・長：40 km/h 50 m ～ 90 km/h 170 m（例：60 km/h 98 m）\n\n'
-    '通過路口 10 m 後一律交回 comma 自己的判斷。';
+const _helpOsmEnterDist = '離有號誌的路口多遠開始切到 E2E，依車速插值。\n\n'
+    '【40 km/h ～ 90 km/h】\n'
+    '・短：30 m ～ 150 m（60 km/h 78 m）\n'
+    '・中（預設）：40 m ～ 160 m（60 km/h 88 m）\n'
+    '・長：50 m ～ 170 m（60 km/h 98 m）\n\n'
+    '【注意】\n'
+    '・40 以下、90 以上用兩端的距離\n'
+    '・要連續 0.5 秒才切，實際會晚一點';
 
-const _helpOsmData = 'OSM 號誌資料（tw_signals.bin）與道路資料（tw_roads.bin.gz：道路線形、道路上的號誌、路口中心）。\n\n'
+const _helpOsmData = 'OSM 號誌與道路資料，打開 App 自動更新。\n\n'
     '【自動更新】\n'
-    '・來源是 GitHub repo 的 Release（預設 $tlOsmRepoDefault，按「更新來源」可改），每月由 GitHub Actions 自動產生\n'
-    '・功能開著時，打開 App（約 10 秒後）和每次回到前景自動檢查並下載（至少隔 6 小時；手機上還沒有道路資料時每次都檢查）\n'
-    '・功能關著時不下載（道路資料較大）；開啟功能時會檢查一次\n'
-    '・有比手機上新的資料才下載（號誌約 1–3 MB、道路約數十 MB）\n'
-    '・下載後驗證檔案（大小、SHA-256、格式），全部正確才替換；失敗保留舊資料\n'
-    '・更新後下次啟動生效（行駛中不換資料）\n\n'
+    '・每月由 GitHub 產生（來源可按「更新來源」修改）\n'
+    '・功能開著才下載，至少隔 6 小時檢查一次\n'
+    '・號誌約 1–3 MB、道路約數十 MB\n'
+    '・驗證正確才替換，失敗保留舊資料\n'
+    '・下次啟動生效（行駛中不換）\n\n'
     '【手動放檔】\n'
-    '也可以自己用 PC 工具 tools/osm_signals 產生，放到 Android/data/org.dragonpilot.opview/files/。\n\n'
-    '資料 © OpenStreetMap contributors，ODbL 1.0 授權（關於 → 開源授權）。';
+    '・用 tools/osm_signals 產生，放到 Android/data/org.dragonpilot.opview/files/\n\n'
+    '資料 © OpenStreetMap contributors，ODbL 1.0。';
 
 const _helpHudCard = '顯示儀表卡片（MAX｜車速｜前車）。\n\n'
     '【注意】\n'
@@ -784,7 +775,7 @@ class ViewerSettingsDialog extends StatelessWidget {
   /// OSM 資料狀態：build 裡不做任何非同步工作；狀態由功能啟動時或按「立即檢查更新」後填入
   static String _osmStatus() {
     final s = OsmUpdater.instance.status.value;
-    return s.isEmpty ? '功能啟動或按「立即檢查更新」後顯示目前資料' : s;
+    return s.isEmpty ? '按「檢查更新」查看目前資料' : s;
   }
 
   /// 更新來源（GitHub 帳號/repo）
@@ -793,7 +784,7 @@ class ViewerSettingsDialog extends StatelessWidget {
     final v = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
       title: const Text('OSM 資料更新來源'),
       content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('GitHub 公開 repo（帳號/repo），Release 裡要有 tw_signals.json、tw_signals.bin、tw_roads.bin.gz。空白 = 不自動更新。',
+        const Text('GitHub 公開 repo（帳號/repo）。空白 = 不自動更新。',
           style: TextStyle(fontSize: 13)),
         TextField(controller: ctl, autocorrect: false, enableSuggestions: false,
           decoration: const InputDecoration(isDense: true, hintText: tlOsmRepoDefault),
@@ -996,7 +987,7 @@ class ViewerSettingsDialog extends StatelessWidget {
               _Opt(icon: const Icon(Icons.map_outlined), indent: true, title: 'OSM 資料', help: _helpOsmData,
                 status: _osmStatus(),
                 below: Wrap(spacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                  OutlinedButton.icon(icon: const Icon(Icons.sync, size: 18), label: const Text('立即檢查更新'),
+                  OutlinedButton.icon(icon: const Icon(Icons.sync, size: 18), label: const Text('檢查更新'),
                     onPressed: OsmUpdater.instance.busy ? null : () => OsmUpdater.instance.check(settings.osmRepo)),
                   TextButton(child: const Text('更新來源'), onPressed: () => _editOsmRepo(context, settings)),
                 ])),
