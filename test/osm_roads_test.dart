@@ -7,7 +7,7 @@ import 'dart:math' as math;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opview/services/osm/osm_roads.dart';
 
-const _gz = 'H4sIAAAAAAAC/22XfUyVVRzHn4fL5VUopMQmg0nmC5qStVIrG2R0AUlRwjLzNSpErHwhK7IwNSS0XKatFrbcIrWGthQW6+0fN1irrbW1bG21gOSmbs5RhvRyvr/7uWBNtrPP5/7OOb9zzo/nee5zyxctmON7npfs2m7XElwrd+1b12JdS3PN/2NUtZpTL9ELeNG/f9xfomPK/2KjHIPEfGJjHAOW0fNiiGVZLM5iAWJjHa8mFkvsZtufH/QLlTcSy7dxMUpvoxWruExMm04nFk9s82Viby88m/p5TXXIk2TVI3V7kJMtyIyO6lBAsvcrIud/Rsr6kdaENSH/P5KSuSbSVT0N6SxAJlQg26qQX+qQ/FeQ5gPkGTxOZHEX0v4jMuqck7f6ztiiXnFeZPXh/fxeS+TAJ4gGK/PwEuqyyPkRkZMOH7n0DSK1SyiUxAolsUJJrFCSocFWKIkVSmKFktg2JFYfidVHYvWRqD6+xOojsfpIrD4S27PE6iOx+kisPhKrz2f3snmJ7VliW5XYDiW2MYntR2L/JomtLrFFJbaWxJb4cv7Z1G8yaiKSNxnZNRs5XYYUVSItm5BgE7JqP5LTUhMKSt5rrQkFJF98SNfJY0SWf0ok+wTy7PfID6eRmd7aiOxLR/rHIwtmIUdKnWyouESsS2KDJTZdYgkltoTEFpXYNiTaWFBiW5XY5iV2HIkOaBE7ssSKILGySKxQEiudxIopsfJKrOCFJ87YWt657xBd4Sahi4gubJPmLER3ikl/PjJUXrvxj7GERUoqiehuMnmnAdENYnLhMKK7yWTe18jAT5eIimBdJhpsoukmSmiiJUy0qIm2YTJUTG3VIkNXi45jER3QREc2URFMVBYTFcpEpTNRMU0iD33PG+maHuJ6aOe5VuBaCV8W3e0f9Bw9eqqttffI7l/37HfSs3Nf98fvS9rahnp76j861dHYV/9qT/sWN7Lv8Ou9zcfdR9fV3VHfu/VNZXjt3Z6mvU7ik8K+Ht7iGrgLvuw4OCns64vGyw372ld8LuMca+Ba2AR3QuUZKAr7OstgEXmKyVPMPMfH4OOwEb4ElXegijxVkTxihvKtJt9q5js+AdfBBrgDKv+FHWH7YhJ9OBbmQH0h/km/GAMDMAdeC8fB6LxbtG/Gi7EwCLNgNhwHr4PjYTTPDMeLzBfjYDwcDyfAiTA6b6bqxngxESbBDDgaToSTYC6M5pnl+BfzxWQ4AubCyXAKjM671fFvxospMBVOgdfDqTA67za9VDBevAJeCafCaTAPRufdrgugMTJeTIMj4RiYCfPgDXA6jOaZrRcx5ovp8Co4Hd4Ib4LReXfopY3xMfTHEA845sMC+Cis0ksccfFOOAc+DB+BmhekX7wLFsKHYCXU/Dj6xbthCK6Eq6Dmx9MvFsFiWALnwlJ4D1wCH4RL4TK4HK6AK+E6uB5ugBthLdwKt8Ht8EWo50UC+xHnwflwMXwAar+J9ItlcAG8D94PNT+JfnEhLIcVcBHU/GT6k+kfOBh5bgwe5H51vEbX4aHI9Rp/iPM6Pgk3wS3wBah6DHSSr5M8XeTpYp7jU/Bp+Dysh8o72Mf8MPPDjHd8BtbBzfA5aPmSfov0O6o/+mbsu58pQy/ZfuzwyzSul55YdyfH8gMpgR9FiTCNH0Sj+ZzJ52zGF/HjqBjOhUvhMrgCrocb4XbYAP8FXTyk9vENAAA=';
+const _gz = 'H4sIAAAAAAAC/22Xe2xURRSH7+12aUuhsqC0BlICYoGCUNEgoGKKiNsW5GlRRJ5WLaWgvESt1SLPCihSCsEIRowIaAoKtNL4+oekjdHoP0aMicYW6fJICMEg1Mf8zv12i4YmN9+3Z2bOzJzeu7N3+oyp43zP87q4a5e70tw1110t7kp2V8RdR77LKtPlWXvIi//94/7Uv+v/Yj0dw8R8Yr0cQ5bR85KIZVusk8VCxPo63kQsmdgIx3TPD/vjlTeI5Vu/JKW33ooVXyemRfcglkKs8jqxrba3YH2pxN6Zdj7jy/KyqCfJrkIqapCT+5CRjWXRkKT2GyIXf0WmXELqUhdF/f9I196LgqayYUjTWGRAMbK2FPmtAsl/A9m9lzztx4jMbEYafkZ6XnDydts5m9QrzAtm71jPHyuJ7P0MUWdl7phCTRa52CXYaceWJ+4isnIWhZJYoSRWKIkVSpLobIWSWKEkViiJLUNi9ZFYfSRWH4nq40usPhKrj8TqI7E1S6w+EquPxOojsfp88TCLl9iaJbZUia1QYguT2Hok9m+S2OwSm1Ric0lsiq8nn8/4PrM8kLzByJYxyNkpSEEJsm8VEt6ELNiD9NtXHg1LPqgrj4YkX31M08mjROZ+TqTPCeSlH5GfziKjvMWB7OiBXMpBpo5GDk10srz4GrEmiXWW2HCJJZTYFBKbVGLLkGhhYYktVWKLl9h2JNqgRWzLEiuCxMoisUJJrHQSK6bEyiuxgo8/cc7m8i78gOgON4leRXRjm+zORvSkmFzKRxLltQf/KFNYpKiEiJ4mk3c3IHpATC4fRPQ0mUz6FrnyyzWiIliTiTqbaLiJEppoChNNaqJlmCSKqaVaJHG3aDsW0QZNtGUTFcFEZTFRoUxUOhMVMyGZI5YEfUw03ESZTTS7pJtWaBEt3kT7MtGWTTxOnu7u0kmhkyHPXWPdVeSu6fFTqeGj1sOHT9fXnTq09feaPU5aN+9oOf6hpL4+0dpadeR0Y3Vb1bbWhtWuZ9vBnad2H3MfXVNLY9WpNW8pw/b3WzfVqvOnn7Qcfy9oTekc83ViiIvgFvi6TkNHnRTtg2K+TjkvN+ZrvSm59Hcsh4vhJrgZKl8kN8gjvul4pSDma8/tBeQtJG8heRyXwGdgNXwNap5IYZBP3Ka8peQtDfKKmcq/kPwLyef4LFwKN8CNUPNFFgZ5xRrHyxtjdoqKPuwL+0Gd3n/SLibBEOwHb4H9YXzcXdoH/cVkGIbZsA/sD2+FOTCeZ6TjVcaLnWAKzIED4EAYHzdKdaS/mAY7w0yYBQfCQTAXxvOMdvyL8WI67AJz4WA4BMbH3e34N/3FrjADDoG3waEwPu4e/dqhv3gD7AaHwmEwD8bH3asboDroL0Zgd9gL9oZ58HY4HMbzjNGvRsaLPeCNcDi8A94J4+Pu0y9M+ifRnkQ85JgPx8KnYal+cRIX74fj4JPwKahxYdrFB+B4+AQsgRrfiXbxQRiF8+ECqPEptIsFsBAWwQlwInwIzoKPw9lwDpwL58H5cClcBpfDFXAlXAPXwnVwPdT3RyrrESfByXAmfAxqvWm0i1PgVPgIfBRqfGfaxWlwOiyGM6DGp9OeTnukOvgeE7fr+2F/8D3Svp/n1/Fm3ZcHgvs35QD7d3wOroKr4atQ9YkcCPKKtcrfRP4m8jaTt5k8js/DF+ArsApqnkhzkE/coXxt5IuRL8Z4xxdhBayEL0Plj8SCPOJOO+/OBP0dK+3cO2Px+E9/370pJd4i/OSOtwVcv+qS3TdCMm+FqbwJpsEIb4FZfO7N5z70L+CNsBBOgLPhHDgPLoMr4Dq4Af4LanRzZuYOAAA=';
 const _lat0 = 25.05, _lon0 = 121.50;
 final _kx = 111320 * math.cos(_lat0 * math.pi / 180);
 (double, double) ll(double x, double y) => (_lat0 + y / 110540, _lon0 + x / _kx);
@@ -25,7 +25,7 @@ void main() {
   List<Object?> sum(RoadAhead? a) => a == null ? [null] : [a.d.round(), a.centerD?.round(), a.kind];
 
   test('檔頭', () {
-    expect(r.nWays, 11);
+    expect(r.nWays, 12);
     expect(r.nCenters, 4);
   });
   test('沿路找號誌', () {
@@ -92,9 +92,14 @@ void main() {
     final (la2, lo2) = ll(1300, -8);
     expect(r.match(la2, lo2, 90, 12)!.adjacent, isEmpty);
   });
+  test('平交道（2026-12-09）：不含路口也算，種類 4、沒有路口中心', () {
+    final (n, a) = run(2500, -300, 0, 12);
+    expect(n, '平交道路');
+    expect(sum(a), [300, null, roadKindRail]);
+  });
   test('ExpDecider 第三版：進入距離插值、維持到通過 50 m', () {
-    expect([for (final k in [40, 50, 60, 70, 74, 78, 30, 90]) ExpDecider.enterM(k / 3.6).round()],
-        [50, 80, 115, 150, 160, 170, 50, 175]);
+    expect([for (final k in [40, 50, 60, 70, 74, 78, 30, 85, 90, 100]) ExpDecider.enterM(k / 3.6).round()],
+        [50, 80, 115, 150, 160, 170, 50, 188, 200, 200]);
     (int, int)? approach(double kph) {
       final d = ExpDecider();
       final v = kph / 3.6;
@@ -128,7 +133,7 @@ void main() {
     }
     expect(d.command, isNull);
   });
-  test('上下重疊：相機', () {
+  test('上下重疊 / 相鄰：OSM 距離，>= 70 km/h 要相機確認（2026-12-09）', () {
     String? run({double? d, required double kph, bool stacked = false, bool camera = false}) {
       final x = ExpDecider();
       for (var k = 0; k < 20; k++) {
@@ -136,10 +141,23 @@ void main() {
       }
       return x.command;
     }
-    expect(run(kph: 50, stacked: true, camera: true), 'blended');
-    expect(run(kph: 50, camera: true), isNull);
-    expect(run(d: 60, kph: 50, stacked: true), 'blended'); // 重疊 < 70 km/h：OSM 距離也算
-    expect(run(d: 140, kph: 75, stacked: true), isNull); // 重疊 >= 70 km/h：只看相機
-    expect(run(kph: 75, stacked: true, camera: true), 'blended');
+    expect(run(kph: 50, stacked: true, camera: true), isNull); // 相機看到但 OSM 沒有路口：不切
+    expect(run(d: 60, kph: 50, stacked: true), 'blended'); // 相機沒看到：照 OSM 距離
+    expect(run(d: 140, kph: 75, stacked: true), isNull); // >= 70 km/h、相機沒確認：不切
+    expect(run(d: 140, kph: 75, stacked: true, camera: true), 'blended');
+    expect(run(d: 60, kph: 85, stacked: true, camera: true), isNull); // >= 80 km/h 不介入
+  });
+  test('省道號誌上限 90 km/h（2026-12-09）', () {
+    String? run(double kph, double limit) {
+      final x = ExpDecider();
+      for (var k = 0; k < 20; k++) {
+        x.update(.05, 150, kph / 3.6, limitKph: limit);
+      }
+      return x.command;
+    }
+    expect(run(85, ExpDecider.maxKph), isNull);
+    expect(run(85, ExpDecider.maxKphHigh), 'blended');
+    expect(run(92, ExpDecider.maxKphHigh), isNull);
+    expect(ExpDecider.enterM(90 / 3.6).round(), 200);
   });
 }

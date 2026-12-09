@@ -114,6 +114,8 @@ class ObjectDetector private constructor(private val context: Context) {
         private const val TRAFFIC_LIGHT = 9
         /// 每張最多判讀幾個燈頭（分數高的先；同 cockpit）
         private const val MAX_SIGNALS = 6
+        /// 背景號誌偵測兩塊重疊比例（接縫上的號誌由完整涵蓋的那塊負責）
+        private const val SIGNAL_TILE_OVERLAP = 0.12f
         /// 行人分數權重（v2.0.11 依使用者需求：機車太容易被認成行人 → 行人分數打五折再和其他類別比、再過門檻）。
         /// 同一框機車 0.35、行人 0.5 → 行人算 0.25，改判機車；真正的行人原始分數要到門檻的 2 倍才顯示
         private const val PERSON_WEIGHT = 0.5f
@@ -599,7 +601,7 @@ class ObjectDetector private constructor(private val context: Context) {
                     done: (Map<String, Any>?, String?) -> Unit) {
         worker.execute {
             val out = try {
-                if (signalOnly) detectSignals(jpeg, minScore, accel, model, sensorAspect, cropFrac)
+                if (signalOnly) detectSignals(jpeg, minScore, accel, model, sensorAspect, cropFrac, centerX)
                 else detect(jpeg, minScore, accel, model, high, centerX, sensorAspect, signals)
             } catch (t: Throwable) {
                 Log.w(TAG, "detect failed", t); null
@@ -742,14 +744,17 @@ class ObjectDetector private constructor(private val context: Context) {
 
     // ── 背景號誌偵測（2026-12-08，opview 動態E2E模式-OSM判定）──────────────────────────────
     // 與 [detect]（3D 道路畫面車型辨識）分開，3D 那邊行為不變：
-    //   ・JPEG 已在擷取時裁成畫面上方 [cropFrac]（地平線下約 3°；Flutter 端依校正算）→ 全解析度解碼（不降取樣）
-    //   ・切 N 塊：每塊高 = 裁切高度、寬 = 感光元件座標正方形（寬 = 高 × 畫面寬 / (整張高 × 感光元件寬高比)），
-    //     N = ceil(寬 / 塊寬)，等距排開（720p、裁 442 列時：每塊 492 寬、3 塊、接縫重疊約 98）
+    //   ・JPEG 已在擷取時裁成畫面上方 [cropFrac]（2026-12-09：地平線下 1°；Flutter 端依校正算）→ 全解析度解碼
+    //   ・2026-12-09：只取中央兩塊（見 detectSignals）；原本整條寬切 3 塊（720p 每塊 492 縮到 384）
     //   ・只解 traffic light（不掃其他 89 類）；沒有車頭蓋（裁切範圍在車頭蓋上方）；不判讀燈色
     //   ・接縫：框貼著切塊內側邊緣（被截斷）而且有別塊完整涵蓋 → 丟掉；其餘同類別 NMS
     //   ・座標換回整張畫面（0–1）；回傳各段時間（decodeMs / inferMs / postMs）
+    /// 背景號誌偵測（2026-12-09 改：中央地平線以上兩塊）
+    ///   擷取端已只截到地平線下 1°（[cropFrac]）。取最下面一條、以消失點 [centerX] 為中心左右相鄰兩塊（重疊 12%）；
+    ///   每塊在感光元件上是正方形，高度 = 720p 的 inSize 列（Lite1 384、Lite0 320；720p 不縮放，1208p 串流同視角縮小）。
+    ///   720p Lite1：兩塊約 ±12° 水平視角、地平線下 1° 到上約 11°。
     private fun detectSignals(jpeg: ByteArray, minScore: Float, accel: String, model: String, sensorAspect: Float,
-                              cropFrac: Float): Map<String, Any>? {
+                              cropFrac: Float, centerX: Float): Map<String, Any>? {
         if (!ensureLoaded(accel, model)) return null
         val t0 = SystemClock.elapsedRealtime()
         val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size,
@@ -757,16 +762,21 @@ class ObjectDetector private constructor(private val context: Context) {
         val fw = decoded.width; val ch = decoded.height
         val fhFull = Math.round(ch / cropFrac).coerceAtLeast(ch)            // 整張畫面高（座標換算用）
         val tDec = SystemClock.elapsedRealtime()
-        val th = ch
+        // 一塊的高度：720p 的 inSize 列換算到這個串流的解析度，不超過擷取高度
+        val th = Math.round(inSize * fhFull / 720f).coerceIn(1, ch)
+        val ty = ch - th                                                    // 貼著下緣（地平線下 1°）
         val ratio = if (sensorAspect > 0.3f) fw.toFloat() / (fhFull * sensorAspect) else 1f
         val tw = Math.round(th * ratio).coerceIn(1, fw)
-        val n = if (tw >= fw) 1 else Math.ceil(fw.toDouble() / tw).toInt().coerceAtLeast(2)
-        val xs = IntArray(n) { k -> if (n == 1) (fw - tw) / 2 else Math.round(k * (fw - tw).toFloat() / (n - 1)) }
+        val ov = Math.round(tw * SIGNAL_TILE_OVERLAP)
+        val span = (2 * tw - ov).coerceAtMost(fw)
+        val n = if (span <= tw) 1 else 2
+        val x0 = Math.round(centerX.coerceIn(0f, 1f) * fw - span / 2f).coerceIn(0, fw - span)
+        val xs = IntArray(n) { k -> if (k == 0) x0 else x0 + span - tw }
         val cand = ArrayList<FloatArray>()
         var inferMs = 0L
         for (tx in xs) {
             val m = Matrix().apply { setScale(inSize.toFloat() / tw, inSize.toFloat() / th) }
-            val tile = Bitmap.createBitmap(decoded, tx, 0, tw, th, m, true)
+            val tile = Bitmap.createBitmap(decoded, tx, ty, tw, th, m, true)
             val sq = if (tile.width == inSize && tile.height == inSize) tile
                      else Bitmap.createScaledBitmap(tile, inSize, inSize, true).also { if (it !== tile && tile !== decoded) tile.recycle() }
             sq.getPixels(pixels, 0, inSize, 0, 0, inSize, inSize)
@@ -778,7 +788,7 @@ class ObjectDetector private constructor(private val context: Context) {
                 runModel()
             }
             inferMs += SystemClock.elapsedRealtime() - ti
-            decodeSignalTile(minScore, tx, tw, th, fw, fhFull, xs, cand)
+            decodeSignalTile(minScore, tx, ty, tw, th, fw, fhFull, xs, cand)
         }
         decoded.recycle()
         val tPost0 = SystemClock.elapsedRealtime()
@@ -796,6 +806,8 @@ class ObjectDetector private constructor(private val context: Context) {
             "height" to fhFull,
             "cropHeight" to ch,
             "tileW" to tw,
+            "tileH" to th,
+            "tileX0" to x0,
             "inferMs" to inferMs.toInt(),
             "decodeMs" to (tDec - t0).toInt(),
             "postMs" to (t2 - tPost0).toInt(),
@@ -814,7 +826,7 @@ class ObjectDetector private constructor(private val context: Context) {
     }
 
     /// 背景號誌偵測：一塊的輸出只看 traffic light 類別，換成整張畫面座標（y 用整張高 [fhFull]）
-    private fun decodeSignalTile(minScore: Float, tx: Int, tw: Int, th: Int, fw: Int, fhFull: Int, xs: IntArray,
+    private fun decodeSignalTile(minScore: Float, tx: Int, ty: Int, tw: Int, th: Int, fw: Int, fhFull: Int, xs: IntArray,
                                  out: ArrayList<FloatArray>) {
         val boxes = boxOut!!.asFloatBuffer()
         val scores = scoreOut!!.asFloatBuffer()
@@ -838,7 +850,7 @@ class ObjectDetector private constructor(private val context: Context) {
             val innerRight = tx + tw < fw && bx1 > 1 - edge
             if ((innerLeft || innerRight) &&
                 xs.any { o -> o != tx && px0 >= o + edge * tw && px1 <= o + tw - edge * tw }) continue
-            out.add(floatArrayOf(TRAFFIC_LIGHT.toFloat(), s, px0 / fw, by0 * th / fhFull, px1 / fw, by1 * th / fhFull))
+            out.add(floatArrayOf(TRAFFIC_LIGHT.toFloat(), s, px0 / fw, (ty + by0 * th) / fhFull, px1 / fw, (ty + by1 * th) / fhFull))
         }
     }
 

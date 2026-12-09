@@ -52,6 +52,16 @@ const _geoEveryM = 150.0;
 const _geoMinGap = Duration(seconds: 15);
 const _maxStaticBytes = 64 * 1024 * 1024;
 
+/// 手機定位設定（TDX 與 動態E2E模式-OSM判定 共用，兩邊一定要一樣）。
+///
+/// 2026-12-09 修正：geolocator_android 的 getPositionStream 只建立一次定位串流，之後不論帶什麼設定都回傳
+/// 同一個串流——第一個呼叫的人決定定位間隔。TDX 比 OSM 判定先啟動，原本用 LocationSettings（Android 預設
+/// 5 秒一次），OSM 判定指定的 1 秒因此沒生效（實車記錄：12-09 定位仍約 5 秒一次，指令每 2.5 秒跳一次）。
+LocationSettings phoneLocationSettings() => defaultTargetPlatform == TargetPlatform.android
+    ? AndroidSettings(accuracy: LocationAccuracy.bestForNavigation, distanceFilter: 0,
+        intervalDuration: const Duration(seconds: 1))
+    : const LocationSettings(accuracy: LocationAccuracy.bestForNavigation, distanceFilter: 0);
+
 class TdxTrafficService {
   static final instance = TdxTrafficService();
 
@@ -164,9 +174,7 @@ class TdxTrafficService {
         status.value = '未允許位置權限';
         return;
       }
-      _gpsSub = Geolocator.getPositionStream(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 0),
-      ).listen(_onPosition, onError: (Object e) => debugPrint('[tdx] GPS 錯誤：$e'));
+      _gpsSub = Geolocator.getPositionStream(locationSettings: phoneLocationSettings()).listen(_onPosition, onError: (Object e) => debugPrint('[tdx] GPS 錯誤：$e'));
     } catch (e) {
       debugPrint('[tdx] GPS 無法啟動：$e');
       status.value = '無法使用手機定位';

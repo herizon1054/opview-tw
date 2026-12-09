@@ -38,6 +38,9 @@ final _kxGrid = 111320.0 * math.cos(23.5 * math.pi / 180);
 
 /// 號誌點種類（點旗標 bit0-1）
 const roadKindSignal = 1, roadKindCrossing = 2, roadKindJunction = 3;
+/// 2026-12-09：鐵路平交道（railway=level_crossing；點旗標 bit4，種類 bit0-1 可同時是號誌 / 路口）
+const roadKindRail = 4;
+const _fRail = 16;
 const _wOneway = 1, _wOnewayRev = 2, _wBridge = 4, _wTunnel = 8;
 const _fastClasses = {0, 1, 8, 9};
 
@@ -398,9 +401,11 @@ class OsmRoads {
   int _kindAt(int i, int dr, bool junctions) {
     final f = ptFlag(i);
     final k = f & 3;
-    if (k == 0 || (k == roadKindJunction && !junctions)) return 0;
-    if ((f & 4 != 0 && dr < 0) || (f & 8 != 0 && dr > 0)) return 0;
-    return k;
+    // 號誌（方向符合）> 平交道 > 沒標號誌的路口
+    if ((k == roadKindSignal || k == roadKindCrossing) && !((f & 4 != 0 && dr < 0) || (f & 8 != 0 && dr > 0))) return k;
+    if (f & _fRail != 0) return roadKindRail;
+    if (k == roadKindJunction && junctions) return k;
+    return 0;
   }
 
   /// 點 [i] 的路口中心；沒有 = null
@@ -478,11 +483,16 @@ class OsmRoads {
 ///     車速 <  70 km/h：相機，或任一層前方路口 / 號誌在進入距離內（同一般道路，維持到通過 50 m）
 ///   刻意分歧：第一、二版的「方向盤 > 20° 取消」拿掉——使用者要求維持到通過路口 50 m（路口轉彎時正需要 E2E）
 class ExpDecider {
-  static const enterKph = [40.0, 50.0, 70.0, 80.0];
-  static const enterDist = [50.0, 80.0, 150.0, 175.0];
+  static const enterKph = [40.0, 50.0, 70.0, 80.0, 90.0];
+  static const enterDist = [50.0, 80.0, 150.0, 175.0, 200.0];
   static const passM = 50.0;
+  /// 一般上限：車速 >= 這個不介入
   static const maxKph = 80.0;
-  /// 上下重疊時，車速低於這個才用 OSM 距離（否則只看相機）
+  /// 2026-12-09：號誌 / 行人穿越號誌 / 平交道，在省道（TDX Highway；TDX 沒在跑時用 OSM trunk / primary）上限放寬到這個；
+  /// 進入距離 90 km/h 200 m
+  static const maxKphHigh = 90.0;
+  /// 2026-12-09：上下重疊 / 相鄰道路一律照 OSM 距離切換，但車速 >= 這個時要相機確認過前方路口（兩次看到號誌）；
+  /// 相機沒看到、車速低於這個 → 一樣視為前方有路口。相機不再單獨決定切換（OSM 沒有路口就不切）
   static const stackedOsmKph = 70.0;
   static const confirmS = 0.5;
 
@@ -516,11 +526,11 @@ class ExpDecider {
   }
 
   /// [d]：到路口 / 號誌的距離（推算到現在；通過後為負；沒有 = null）；[v]：m/s
-  void update(double dt, double? d, double v, {bool stacked = false, bool camera = false}) {
+  void update(double dt, double? d, double v, {bool stacked = false, bool camera = false, double limitKph = maxKph}) {
     final enter = enterM(v);
     // 已進入：維持到通過 50 m；未進入：距離 <= 進入距離
     final osm = d != null && d >= -passM && (active || d <= enter);
-    final cand = stacked ? camera || (v * 3.6 < stackedOsmKph && osm) : osm;
+    final cand = stacked ? osm && (camera || v * 3.6 < stackedOsmKph) : osm;
     lastCamera = stacked && camera;
     if (cand == _pending) {
       _pendingT += dt;
@@ -529,7 +539,7 @@ class ExpDecider {
       _pendingT = 0;
     }
     if (_pending != active && _pendingT >= confirmS - 1e-6) active = _pending;
-    final c = v * 3.6 < maxKph;
+    final c = v * 3.6 < limitKph;
     if (c == _spPending) {
       _spT += dt;
     } else {

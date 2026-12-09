@@ -31,6 +31,9 @@ way(sorted([(1508,y) for y in list(range(-400,401,50))+[-8,8]]),{'highway':'prim
 way(sorted([(1492,y) for y in list(range(-400,401,50))+[-8,8]],reverse=True),{'highway':'primary','name':'敦化路','oneway':'yes'})
 node(1470,-8,{'highway':'traffic_signals','traffic_signals:direction':'forward'})
 node(1530,8,{'highway':'traffic_signals','traffic_signals:direction':'forward'})
+# 2026-12-09：平交道（北行 x=2500，y=0 有 railway=level_crossing，沒號誌）
+way([(2500,y) for y in range(-400,401,100)],{'highway':'tertiary','name':'平交道路'})
+node(2500,0,{'railway':'level_crossing'})
 out=['<?xml version="1.0" encoding="UTF-8"?>','<osm version="0.6" generator="t">']
 for (x,y),(i,t) in nodes.items():
   la,lo=ll(x,y)

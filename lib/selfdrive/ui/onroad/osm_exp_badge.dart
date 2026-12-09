@@ -22,7 +22,7 @@ class OsmExpBadge extends StatelessWidget {
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           Container(width: 12 * scale, height: 12 * scale, decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
           SizedBox(width: 6 * scale),
-          Text('${s.kind == 'junction' ? '路口' : '號誌'} ${d.round()} m', style: TextStyle(color: Colors.white,
+          Text('${s.kind == 'junction' ? '路口' : s.kind == 'rail' ? '平交道' : '號誌'} ${d.round()} m', style: TextStyle(color: Colors.white,
               fontSize: 14 * scale, fontWeight: FontWeight.w600, fontFeatures: const [FontFeature.tabularFigures()])),
         ]),
       ));

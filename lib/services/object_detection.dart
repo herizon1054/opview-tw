@@ -500,9 +500,9 @@ class ObjectDetectionService {
 
   // ---- 背景號誌偵測（2026-12-08，動態E2E模式-OSM判定：上下重疊分不出哪一層時用）----
   // 3D 道路畫面沒開時由道路畫面以 ensure(signalOnly: true) 啟動：
-  //   ・2026-12-08 第二版（實車記錄：號誌框太小、兩張間隔 1.5–1.7 秒湊不成「連續兩張」）：
-  //     只擷取畫面上方（地平線下約 3°，[signalCropFrac]）、全解析度、切 N 塊（720p 約 3 塊）、只解 traffic light
-  //     （原生端 detectSignals）；號誌在模型輸入放大約 1.6 倍
+  //   ・2026-12-09 第三版：只擷取地平線下 1° 以上（[signalCropFrac]），取消失點左右中央兩塊（720p 不縮放；
+  //     原生端 detectSignals），只解 traffic light；「前方號誌」框下緣要在地平線 +0.5° 以上（排除高架上看到的平面號誌）、
+  //     最小高度 [signalOnlyMinH]；重疊 / 相鄰道路確認路口後 [signalPaused] 暫停（模型不釋放）
   //   ・每張做完只等 150 ms（停車時 3 秒）；「連續兩張」的時間窗口 = 實際間隔 × 2.5（至少 1.5 秒）
   //   ・模型先用 Lite1；太慢（最近 5 張中位數 > [signalOnlyMaxMs]）或載入失敗 / 逾時 → 改 Lite0；Lite0 也不行 → 停止背景偵測
   //     （只停背景偵測，不改任何顯示設定、不通知畫面；記在 signalOnlyFailReason，關掉功能或重開 App 才再試）
@@ -518,7 +518,11 @@ class ObjectDetectionService {
   bool _bgFailed = false;
   String? signalOnlyFailReason;
   /// 背景號誌偵測：每張總時間（原生端）超過這個（最近 5 張中位數）就 Lite1 → Lite0
-  static const signalOnlyMaxMs = 1300;
+  static const signalOnlyMaxMs = 900; // 2026-12-09：中央兩塊（原本 3 塊 1300）
+  /// 背景號誌偵測暫停（2026-12-09：重疊 / 相鄰道路兩次看到號誌確認路口後，到過路口才恢復；模型不釋放）
+  bool signalPaused = false;
+  /// 背景號誌偵測的「前方號誌」框最小高度（整張畫面比例）：720p 約 5 列 ≈ 0.35 m 高的號誌在 120 m 左右
+  static const signalOnlyMinH = .007;
   /// 背景號誌偵測：做完一張到下一張的等待；停車（< 0.5 m/s）時
   static const signalOnlyGap = Duration(milliseconds: 150);
   static const signalOnlyStoppedGap = Duration(seconds: 3);
@@ -850,6 +854,10 @@ class ObjectDetectionService {
       _schedule(gen, const Duration(seconds: 1));
       return;
     }
+    if (_signalOnly && signalPaused) {
+      _schedule(gen, const Duration(milliseconds: 300));
+      return;
+    }
     var detecting = false;
     // 效能測試中用測試這一段的辨識性能；只在擷取前決定，這一張整張都用同一個
     final runMode = _signalOnly ? signalOnlyMode : _perfMode ?? mode;
@@ -925,13 +933,16 @@ class ObjectDetectionService {
       }
       // 紅綠燈燈頭（v2.0.13）
       final cx = vanishingPointX(st);
+      // 背景號誌偵測：框下緣要在地平線（+0.5°）以上 → 高架上看到的平面號誌不算
+      final maxBottom = _signalOnly ? signalHorizonFrac(st, .5) : 1.0;
       var lights = 0, ahead = 0;
       final boxes = <List<num>>[];
       for (final o in (res['objects'] as List? ?? const [])) {
         if (o is! Map || o['cls'] != 'traffic light') continue;
         lights++;
         double n(Object? v) => (v as num?)?.toDouble() ?? 0;
-        final isAhead = IntersectionCue.aheadBox(n(o['score']), n(o['x0']), n(o['y0']), n(o['x1']), n(o['y1']), centerX: cx);
+        final isAhead = IntersectionCue.aheadBox(n(o['score']), n(o['x0']), n(o['y0']), n(o['x1']), n(o['y1']), centerX: cx,
+            minH: _signalOnly ? signalOnlyMinH : .012, maxBottom: maxBottom);
         if (isAhead) ahead++;
         double r3(double v) => (v * 1000).roundToDouble() / 1000;
         boxes.add([r3(n(o['score'])), r3(n(o['x0'])), r3(n(o['y0'])), r3(n(o['x1'])), r3(n(o['y1'])), isAhead ? 1 : 0]);
@@ -959,7 +970,7 @@ class ObjectDetectionService {
         'cycle_ms': now.difference(t0).inMilliseconds,
         'model': runModel,
         'backend': newBackend,
-        'w': res['width'], 'h': res['height'], 'crop_h': res['cropHeight'], 'tile_w': res['tileW'], 'tiles': res['tiles'],
+        'w': res['width'], 'h': res['height'], 'crop_h': res['cropHeight'], 'tile_w': res['tileW'], 'tile_h': res['tileH'], 'tile_x0': res['tileX0'], 'tiles': res['tiles'],
         'crop': cropped ? cropFrac : null,
         'jpeg_kb': jpeg.length ~/ 1024,
         'window_ms': intersection.window.inMilliseconds,
@@ -1124,12 +1135,19 @@ double vanishingPointY(UIState s) {
   return v.isFinite ? v.clamp(0.0, 1.0).toDouble() : .5;
 }
 
-/// 背景號誌偵測只擷取的畫面上方比例：地平線 + 3°（號誌下緣最低：行人號誌 2 m 高、200 m 遠約在地平線下 0.3°；
-/// 留 3° 給上坡頂、加速抬頭、安裝角度），限制在 0.555–0.667（720p：400–480 列）
-double signalCropFrac(UIState s) {
+/// 地平線往下 [deg] 度的位置（0–1）
+double signalHorizonFrac(UIState s, double deg) {
   final cam = detectionCamera(s);
-  final f = vanishingPointY(s) + math.tan(3 * math.pi / 180) * cam.focalLength / cam.height;
-  return f.isFinite ? f.clamp(0.555, 0.667).toDouble() : 0.62;
+  final f = vanishingPointY(s) + math.tan(deg * math.pi / 180) * cam.focalLength / cam.height;
+  return f.isFinite ? f.clamp(0.0, 1.0).toDouble() : .5;
+}
+
+/// 背景號誌偵測只擷取的畫面上方比例（2026-12-09：地平線 + 1°，原本 + 3°）：
+/// 同一層的號誌（約 5 m 高）都在地平線以上（200 m 約 +1.1°）；高架（約 10 m 高）看平面號誌在地平線下（200 m 約 −1.4°）。
+/// 留 1° 給車身俯仰與坡度。限制在 0.45–0.667（720p：324–480 列）
+double signalCropFrac(UIState s) {
+  final f = signalHorizonFrac(s, 1);
+  return f.isFinite ? f.clamp(0.45, 0.667).toDouble() : 0.56;
 }
 
 /// 消失點（正前方無限遠）在畫面上的水平位置（0–1）：「辨識性能：中」的正方形中心對準這裡，

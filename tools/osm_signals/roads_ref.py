@@ -259,13 +259,16 @@ class Roads:
     return dist + (cx - x) * math.sin(hr) + (cy - y) * math.cos(hr)
 
   def _kind_at(self, i, dr, junctions):
+    """號誌（方向符合）> 平交道（bit4，種類 4）> 沒標號誌的路口（同 osm_roads.dart _kindAt）"""
     f = self.flag[i]
     k = f & 3
-    if not k or (k == 3 and not junctions):
-      return 0
-    if (f & 4 and dr < 0) or (f & 8 and dr > 0):
-      return 0
-    return k
+    if k in (1, 2) and not ((f & 4 and dr < 0) or (f & 8 and dr > 0)):
+      return k
+    if f & 16:
+      return 4
+    if k == 3 and junctions:
+      return k
+    return 0
 
   def _next_way(self, wi, i, prev_h, visited):
     me = self.ident(wi)
@@ -293,11 +296,12 @@ class Roads:
 class Decider:
   """動態 E2E 模式判斷（同 osm_roads.dart ExpDecider，2026-12-08 第三版）。command() → 'blended'（E2E）或 None（不介入）
   進入距離依車速插值：40 km/h 50 m、50 km/h 80 m、70 km/h 150 m、80 km/h 175 m；進入後維持到通過 50 m；>= 80 km/h 不要求"""
-  ENTER_KPH = (40., 50., 70., 80.)
-  ENTER_DIST = (50., 80., 150., 175.)
+  ENTER_KPH = (40., 50., 70., 80., 90.)
+  ENTER_DIST = (50., 80., 150., 175., 200.)
   PASS_M = 50.
   MAX_KPH = 80.
-  STACKED_OSM_KPH = 70.   # 上下重疊時，低於這個車速才用 OSM 距離（否則只看相機）
+  MAX_KPH_HIGH = 90.    # 2026-12-09：省道上的號誌 / 平交道
+  STACKED_OSM_KPH = 70.   # 2026-12-09：重疊 / 相鄰照 OSM 距離；>= 這個車速要相機確認（相機不單獨決定）
 
   def __init__(self):
     self.active = False
@@ -310,17 +314,17 @@ class Decider:
     import numpy as _np
     return float(_np.interp(max(v, 0.) * 3.6, cls.ENTER_KPH, cls.ENTER_DIST))
 
-  def update(self, dt, d, v, steer_deg=None, stacked=False, camera=False):
+  def update(self, dt, d, v, steer_deg=None, stacked=False, camera=False, limit_kph=None):
     enter = self.enter_m(v)
     osm = d is not None and d >= -self.PASS_M and (self.active or d <= enter)
-    cand = (camera or (v * 3.6 < self.STACKED_OSM_KPH and osm)) if stacked else osm
+    cand = (osm and (camera or v * 3.6 < self.STACKED_OSM_KPH)) if stacked else osm
     if cand == self._pending:
       self._pending_t += dt
     else:
       self._pending, self._pending_t = cand, 0.
     if self._pending != self.active and self._pending_t >= CONFIRM_S - 1e-6:
       self.active = self._pending
-    c = v * 3.6 < self.MAX_KPH
+    c = v * 3.6 < (self.MAX_KPH if limit_kph is None else limit_kph)
     if c == self._sp_pending:
       self._sp_t += dt
     else:

@@ -30,6 +30,7 @@ n, a = run(1300, -8, 90, 12); check('仁愛路東行 → 號誌 1470、中心 15
 n, a = run(1700, 8, 270, 12); check('仁愛路西行 → 1530 號誌（中心 1500）', (n, r(a)), ('仁愛路', (170, 200, 1)))
 n, a = run(1508, -300, 0, 12, junctions=True); check('敦化路北行（沒號誌）含路口 → 中心', (n, r(a)), ('敦化路', (292, 300, 3)))
 n, a = run(1508, -300, 0, 12); check('敦化路北行不含路口 → 無', (n, a), ('敦化路', None))
+n, a = run(2500, -300, 0, 12); check('平交道（不含路口也算）', (n, r(a)), ('平交道路', (300, None, 4)))
 # 連續性：上一次在中山路，平行側車道距離差不多時仍維持中山路
 m1 = R.match(*ll(300, 15), 270, 12)
 m2 = R.match(*ll(300, 14), 270, 12, prev={'way': 0, 'dir': -1})
@@ -38,7 +39,8 @@ check('連續性加分', (R.name(m1['way']), R.name(m2['way'])), ('中山路側�
 m3 = R.match(*ll(300, 15), 270, 12, tdx_road='中山路')
 check('TDX 路名提示', R.name(m3['way']), '中山路')
 # Decider（第三版）：進入距離插值、維持到通過 50 m
-check('進入距離 40/50/60/70/74/78/30/90 km/h', [round(Decider.enter_m(k / 3.6)) for k in (40, 50, 60, 70, 74, 78, 30, 90)], [50, 80, 115, 150, 160, 170, 50, 175])
+check('進入距離 40/50/60/70/74/78/30/85/90/100 km/h', [round(Decider.enter_m(k / 3.6)) for k in (40, 50, 60, 70, 74, 78, 30, 85, 90, 100)],
+      [50, 80, 115, 150, 160, 170, 50, 188, 200, 200])
 def approach(kph, start=300., stop_after=-80.):
   d = Decider(); seq = []; pos = start; v = kph / 3.6
   while pos > stop_after:
@@ -63,12 +65,11 @@ def run_dec(**kw):
   for k in range(20):
     d.update(.05, kw.get('d'), kw['v'], stacked=kw.get('stacked', False), camera=kw.get('camera', False))
   return d.command()
-check('重疊：相機看到號誌（OSM 沒有）→ E2E', run_dec(v=50 / 3.6, stacked=True, camera=True), 'blended')
-check('不重疊：相機不算', run_dec(v=50 / 3.6, camera=True), None)
+check('重疊：相機看到但 OSM 沒有路口 → 不切', run_dec(v=50 / 3.6, stacked=True, camera=True), None)
 check('重疊 50 km/h：OSM 號誌 60 m（相機沒看到）→ E2E', run_dec(d=60, v=50 / 3.6, stacked=True), 'blended')
-check('重疊 75 km/h：OSM 號誌 140 m、相機沒看到 → 不切（只看相機）', run_dec(d=140, v=75 / 3.6, stacked=True), None)
-check('重疊 75 km/h：相機看到 → E2E', run_dec(v=75 / 3.6, stacked=True, camera=True), 'blended')
-check('重疊：相機看到 → E2E（不管 OSM 距離）', run_dec(d=None, v=50 / 3.6, stacked=True, camera=True), 'blended')
+check('重疊 75 km/h：OSM 號誌 140 m、相機沒確認 → 不切', run_dec(d=140, v=75 / 3.6, stacked=True), None)
+check('重疊 75 km/h：相機確認 → 照 OSM 距離', run_dec(d=140, v=75 / 3.6, stacked=True, camera=True), 'blended')
+check('重疊 85 km/h → 不介入', run_dec(d=60, v=85 / 3.6, stacked=True, camera=True), None)
 # 上下重疊：市民高架道路（橋、layer 1、單行東行）在中山路北邊 6 m
 m = R.match(*ll(300, 3), 90, 12)
 check('剛啟動在重疊路段 → 分不出來', m['ambiguous'], True)
@@ -88,4 +89,12 @@ m = R.match(*ll(300, 10), 90, 12, prev={'way': 0, 'dir': 1}, prev_trusted=True)
 check('相鄰平行道路：中山路旁的側車道', (R.name(m['way']), [R.name(x['way']) for x in m['adjacent']]), ('中山路', ['中山路側車道']))
 m = R.match(*ll(1300, -8), 90, 12)
 check('分隔道路對向車道不算相鄰（方向相反）', m['adjacent'], [])
+def run_lim(d, kph, limit):
+  dd = Decider()
+  for k in range(20):
+    dd.update(.05, d, kph / 3.6, limit_kph=limit)
+  return dd.command()
+check('85 km/h、號誌 150 m、一般上限 80 → 不介入', run_lim(150, 85, None), None)
+check('85 km/h、號誌 150 m、省道上限 90 → E2E', run_lim(150, 85, 90), 'blended')
+check('92 km/h、省道上限 90 → 不介入', run_lim(150, 92, 90), None)
 print(f'{ok} 通過')

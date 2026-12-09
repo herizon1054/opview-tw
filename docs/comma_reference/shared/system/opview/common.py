@@ -111,6 +111,18 @@ def experimental_mode_status(params, long_available: bool | None) -> dict:
   }
 
 
+def _put_bool_now(params, key: str, value: bool) -> None:
+  """寫入並等到寫完再回來（之後馬上讀回才會是新值）。
+
+  2026-12-09：上游新版 Params（ctypes，common/params.py）put / put_bool 預設 block=False，
+  交給背景執行緒非同步寫入；寫完馬上 get_bool 會讀到舊值（實車：Auto Hold 按暫停，comma 回 paused=false）。
+  舊版 Params（Cython）沒有 block 參數、本來就是同步寫入 → TypeError 時退回原本的呼叫。"""
+  try:
+    params.put_bool(key, value, block=True)
+  except TypeError:
+    params.put_bool(key, value)
+
+
 def handle_experimental_mode(params, payload: Any, long_available: bool | None) -> tuple[int, dict]:
   """POST：回傳 (HTTP 狀態, JSON)。200 時帶寫入後的實際值。"""
   if not isinstance(payload, dict) or not isinstance(payload.get("enabled"), bool):
@@ -124,7 +136,7 @@ def handle_experimental_mode(params, payload: Any, long_available: bool | None) 
       return 403, {"error": reason}  # 不能開：403；409 只留給「尚未確認實驗模式說明」
     if not params.get_bool("ExperimentalModeConfirmed"):
       return 409, {"error": EXP_REASON_NOT_CONFIRMED}
-  params.put_bool("ExperimentalMode", enabled)
+  _put_bool_now(params, "ExperimentalMode", enabled)
   return 200, {"experimental_mode": params.get_bool("ExperimentalMode")}
 
 
@@ -157,7 +169,7 @@ def handle_auto_hold(params, payload: Any) -> tuple[int, dict]:
   paused = payload["paused"]
   if paused and not auto_hold_status(params)["available"]:
     return 409, {"error": AUTO_HOLD_NOT_AVAILABLE}
-  params.put_bool("OpviewAutoHoldPaused", paused)
+  _put_bool_now(params, "OpviewAutoHoldPaused", paused)
   return 200, auto_hold_status(params)
 
 

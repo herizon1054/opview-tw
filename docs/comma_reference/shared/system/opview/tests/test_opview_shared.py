@@ -30,6 +30,20 @@ class FakeParams:
     self.store[key] = bool(value)
 
 
+class AsyncParams(FakeParams):
+  """模擬上游新版 Params：put_bool 預設 block=False 時先排隊，不會馬上讀到新值"""
+  def __init__(self, **values):
+    super().__init__(**values)
+    self.pending = {}
+
+  def put_bool(self, key, value, block=False):
+    self._check(key)
+    if block:
+      self.store[key] = bool(value)
+    else:
+      self.pending[key] = bool(value)
+
+
 # ----- common：開關 -----
 @pytest.mark.parametrize("params, expected", [
   (FakeParams(OpviewEnabled=True), True),                          # sunnypilot 系
@@ -74,6 +88,10 @@ def test_auto_hold():
   p.store["OpviewAutoHoldState"] = 1 | 4
   assert common.handle_auto_hold(p, {"paused": True}) == (200, {"paused": True, "available": True, "holding": True})
   assert common.handle_auto_hold(p, {"paused": False})[0] == 200
+  # 新版 Params（非同步寫入）：一定要等寫完再讀回（2026-12-09 實車：按暫停回 paused=false）
+  ap = AsyncParams(OpviewAutoHoldState=1 | 4, OpviewAutoHoldPaused=False)
+  assert common.handle_auto_hold(ap, {"paused": True}) == (200, {"paused": True, "available": True, "holding": True})
+  assert ap.pending == {}
   # 分支沒有 Auto Hold 參數：不丟例外
   assert common.auto_hold_status(FakeParams()) == {"paused": False, "available": False, "holding": False}
 
