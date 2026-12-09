@@ -821,7 +821,7 @@ class ObjectDetectionService {
     _needLoad = true;
     _sessionFrames = 0;
     final gen = ++_gen;
-    debugPrint('[opview] 3D 道路畫面開始');
+    debugPrint('[opview] ${_signalOnly ? '背景號誌偵測' : '3D 道路畫面'}開始');
     _schedule(gen, const Duration(milliseconds: 500));
   }
 
@@ -834,7 +834,7 @@ class ObjectDetectionService {
     _timer = null;
     tracker.clear();
     intersection.clear();
-    debugPrint('[opview] 3D 道路畫面停止（$frames 張，推論 ${lastInferMs}ms）');
+    debugPrint('[opview] ${_signalOnly ? '背景號誌偵測' : '3D 道路畫面'}停止（$frames 張，推論 ${lastInferMs}ms）');
     _channel.invokeMethod('release').catchError((_) => null);
   }
 

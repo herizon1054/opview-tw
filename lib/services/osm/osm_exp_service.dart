@@ -17,7 +17,10 @@
 //   上下重疊（高架 / 國道在上、一般道路在下）分不出哪一層，或旁邊有相鄰平行道路（2026-12-09 版）：
 //      一律照 OSM 距離（取最近的候選路口 / 號誌）切換；車速 >= 70 km/h 時要相機確認過前方路口才切，
 //      相機沒看到、車速 < 70 km/h 一樣視為前方有路口。相機不單獨決定（OSM 沒有路口就不切）；>= 80 km/h 不介入
-//   相機：只在「上下重疊」或「相鄰平行道路」、而且任一條候選道路前方 [cameraAheadM] m 內有路口或號誌時才開（國道上沒標號誌的路口不算）；
+//   2026-12-09：E2E 只對有號誌的目標（路口號誌、行人穿越號誌、平交道）；沒標號誌的路口不直接切 E2E，
+//      而是開號誌偵測：相機兩次看到號誌 → 這個路口當成有號誌，照 OSM 距離切換（過路口 50 m 解除）
+//   相機：(a)「上下重疊」或「相鄰平行道路」、而且任一條候選道路前方 [cameraAheadM] m 內有路口或號誌；
+//      或 (b) 一般道路前方 [cameraAheadM] m 內有沒標號誌的路口（比有號誌的近）。國道上沒標號誌的路口不算；
 //      不需要開啟「3D 道路畫面」——背景只偵測號誌框：中央地平線以上兩塊（Lite1 太慢退 Lite0）；
 //      兩次看到（框下緣在地平線以上）→ 確認前方路口、暫停掃描，過路口 50 m 或 90 秒後恢復；離開後 30 秒停止
 // comma 分支沒有這個端點（404）：狀態顯示「分支不支援」，30 秒後再試。
@@ -348,28 +351,36 @@ class OsmExpService {
       if (m == null) {
         _known = false;
         _unknownWhy = 'no_road';
-      } else if (m.ambiguous) {
-        // 上下重疊分不出哪一層：每一層都往前找，取最近的號誌
-        _known = true;
-        _stacked = true;
-        RoadAhead? best;
-        for (final alt in [m, ...m.alts]) {
-          final a = roads.ahead(alt, junctions: junctions && !_motorway(roads, alt));
-          if (a != null && (best == null || a.d < best.d)) best = a;
-        }
-        if (best != null) {
-          final c = roads.centerOf(best.point);
-          t = _Target(c != null ? 'c$c' : 'p${best.point}', best.d, best.centerD, best.kind, best.road, 'stacked', odoAtFix);
-        }
       } else {
+        // 2026-12-09：E2E 目標只算有號誌的（路口號誌 / 行人穿越號誌 / 平交道）；
+        // 沒標號誌的路口不直接切 E2E，改成開號誌偵測（相機兩次看到號誌 → 當成有號誌的路口，照距離切換）
         _known = true;
-        _trusted = m;
-        _trustedAt = now;
-        // 國道（motorway / motorway_link）沒有平面路口：交流道匯入點不算無號誌路口
-        final a = roads.ahead(m, junctions: junctions && !_motorway(roads, m));
-        if (a != null) {
-          final c = roads.centerOf(a.point);
-          t = _Target(c != null ? 'c$c' : 'p${a.point}', a.d, a.centerD, a.kind, a.road, 'road', odoAtFix);
+        final layers = m.ambiguous ? [m, ...m.alts] : [m];
+        final src = m.ambiguous ? 'stacked' : 'road';
+        if (m.ambiguous) {
+          _stacked = true; // 上下重疊分不出哪一層：每一層都往前找，取最近的
+        } else {
+          _trusted = m;
+          _trustedAt = now;
+        }
+        RoadAhead? sig, jn;
+        for (final c in layers) {
+          final a = roads.ahead(c);
+          if (a != null && (sig == null || a.d < sig.d)) sig = a;
+          // 國道（motorway / motorway_link）沒有平面路口：交流道匯入點不算無號誌路口
+          if (junctions && !_motorway(roads, c)) {
+            final b = roads.ahead(c, junctions: true);
+            if (b != null && b.kind == roadKindJunction && (jn == null || b.d < jn.d)) jn = b;
+          }
+        }
+        if (sig != null) {
+          final c = roads.centerOf(sig.point);
+          t = _Target(c != null ? 'c$c' : 'p${sig.point}', sig.d, sig.centerD, sig.kind, sig.road, src, odoAtFix);
+        }
+        // 一般道路：前方沒標號誌的路口比有號誌的近 → 這個路口開相機（重疊 / 相鄰道路上面已經選好相機目標）
+        if (_camTarget == null && jn != null && (sig == null || jn.d < sig.d)) {
+          final c = roads.centerOf(jn.point);
+          _camTarget = _Target(c != null ? 'c$c' : 'p${jn.point}', jn.d, jn.centerD, jn.kind, jn.road, 'junction', odoAtFix);
         }
       }
     }
@@ -378,7 +389,7 @@ class OsmExpService {
     if (roads == null && sigs != null) {
       // 沒有道路資料：直線投影法（分不出上下重疊與平行道路；只有這時才用）
       _known = true;
-      final a = sigs.ahead(p.latitude, p.longitude, h) ?? (junctions ? sigs.ahead(p.latitude, p.longitude, h, junctions: true) : null);
+      final a = sigs.ahead(p.latitude, p.longitude, h); // 2026-12-09：只有號誌才切 E2E（沒標號誌的路口不算）
       if (a != null) {
         t = _Target('s${a.index}', a.along, null, switch (a.kind) { 0 => roadKindSignal, 1 => roadKindCrossing, _ => roadKindJunction },
             '', 'geo', odoAtFix);
@@ -450,7 +461,10 @@ class OsmExpService {
     _gpsStats(now);
     final hold = _hold;
     if (hold != null && _dNow(hold) < -ExpDecider.passM - 2) _hold = null;
-    final t = _hold ?? _cur;
+    // 2026-12-09：相機確認過的路口（沒標號誌、但看到號誌）也是 E2E 目標；比目前目標近就用它
+    var t = _hold ?? _cur;
+    final cf = _camConf;
+    if (cf != null && _dNow(cf) >= -ExpDecider.passM && (t == null || _dNow(cf) < _dNow(t))) t = cf;
     final d = t == null ? null : _dNow(t);
     _lastT = t;
     // 相機：上下重疊 / 相鄰平行道路，而且任一條候選道路前方 200 m 內有號誌 → 開（離開後保留 30 秒）
