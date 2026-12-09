@@ -22,10 +22,11 @@
 // 9 段中模型在距離門檻內、0.2–0.5 的幀都不在路線上（012：左側 4.5 m、機率 0.06–0.08），都不會觸發。尚無「真的低信心近距離車輛」的樣本，觸發率待實車確認。
 //
 // 低速追加（2026-12-01 依使用者，沒有另外的開關，跟著「近距離警示」）：
-//   本車 1–19 km/h（1 ≤ 車速 < 20）、視覺信心度 prob ≥ 0.5、車頭到目標 < 1.5 m、條件持續 0.5 秒，
+//   本車 1–19 km/h（1 ≤ 車速 < 20）、視覺信心度 prob ≥ 0.5、車頭到目標 < 2 m、條件連續 5 幀（約 0.25 秒），
+//   （2026-12-10 依使用者：1.5 m → 2 m、持續 0.5 秒 → 連續 5 幀，與一般條件相同）
 //   其他條件同上（預測路線 ±0.9 m、橫向位置漂移 ≤ 0.6 m、每幀距離變化 ≤ 2 m、2 秒沒資料重置）。
 //   觸發時語音「注意碰撞」（語速同起步提醒，不看起步提醒的聲音開關）；冷卻 30 秒與一般近距離警示各自計算。
-//   車速跨過 20 km/h（換成另一組條件）時重新計時。
+//   車速跨過 20 km/h（換成另一組條件）時重新計數。
 //
 // 需要 comma 端 webrtcd 的精簡 modelV2 帶 leadsV3（見 PROXIMITY_ALERT_zh-TW.md）；
 // 沒有 leadsV3 時不會觸發。僅供參考，不會控制車輛。
@@ -68,8 +69,8 @@ double proximityMaxDist(double kph) {
 const proximityLowMinKph = 1.0;
 const proximityLowMaxKph = 20.0; // 不含（20 km/h 起是一般條件）
 const proximityLowMinProb = 0.5;
-const proximityLowMaxDist = 1.5; // 2026-12-01 03:06：2 m → 1.5 m
-const proximityLowHoldSec = 0.5;
+const proximityLowMaxDist = 2.0; // 2026-12-10：1.5 m → 2 m（車頭 2 m 內）
+// 2026-12-10：低速也改成連續 holdFrames（5）幀，原本持續 0.5 秒（proximityLowHoldSec）
 
 const radarToCamera = 1.52; // selfdrive/controls/radard.py：RADAR_TO_CAMERA
 const proximityPathHalfWidth = 0.9;
@@ -137,7 +138,6 @@ class ProximityAlert extends ChangeNotifier {
   ProximityTarget? _first, _prev; // 這段持續期間的第一幀 / 上一幀
   double? _beepAt; // 上次嗶的時間
   double? _voiceAt; // 上次低速語音「注意碰撞」的時間
-  double _firstAt = 0; // 這段持續期間第一幀的時間
   double _last = -1;
   ProximityTarget? _target;
   double _shownUntil = -1;
@@ -171,14 +171,11 @@ class ProximityAlert extends ChangeNotifier {
           ((t.y - f.y).abs() > maxLatDrift || (t.dRel - pv.dRel).abs() > maxStepD || t.low != f.low)) {
         _count = 0;
       }
-      if (_count == 0) {
-        _first = t;
-        _firstAt = now;
-      }
+      if (_count == 0) _first = t;
       _prev = t;
       _count++;
-      // 一般：連續 5 幀；低速：持續 0.5 秒（至少 2 幀）
-      final held = t.low ? _count >= 2 && now - _firstAt >= proximityLowHoldSec - 1e-6 : _count >= holdFrames;
+      // 一般、低速都是連續 5 幀（2026-12-10：低速原本持續 0.5 秒）
+      final held = _count >= holdFrames;
       if (held) {
         _target = t;
         _shownUntil = now + showAfter;
