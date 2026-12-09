@@ -984,12 +984,14 @@ class ViewerSettingsDialog extends StatelessWidget {
               value: settings.osmExp, onChanged: settings.setOsmExp),
             if (settings.osmExp || test)
               _Opt(icon: const Icon(Icons.straighten), indent: true, title: '路口號誌 E2E 切換距離', help: _helpOsmEnterDist,
-                below: DropdownButton<String>(value: settings.osmEnterDist, underline: const SizedBox.shrink(),
+                // 直式手機（390 寬）要放得下：文字短、最寬 300，超過用省略號（2026-12-10 測試 overflow 235 px）
+                below: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 300), child: DropdownButton<String>(
+                  value: settings.osmEnterDist, underline: const SizedBox.shrink(), isExpanded: true,
                   items: const [
-                    DropdownMenuItem(value: 'short', child: Text('短（40 km/h 30 m ～ 90 km/h 150 m）')),
-                    DropdownMenuItem(value: 'mid', child: Text('中（40 km/h 40 m ～ 90 km/h 160 m）')),
-                    DropdownMenuItem(value: 'long', child: Text('長（40 km/h 50 m ～ 90 km/h 170 m）')),
-                  ], onChanged: (v) { if (v != null) settings.setOsmEnterDist(v); })),
+                    DropdownMenuItem(value: 'short', child: Text('短（30～150 m）', overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(value: 'mid', child: Text('中（40～160 m，預設）', overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(value: 'long', child: Text('長（50～170 m）', overflow: TextOverflow.ellipsis)),
+                  ], onChanged: (v) { if (v != null) settings.setOsmEnterDist(v); }))),
             if (settings.osmExp || test)
               _Opt(icon: const Icon(Icons.map_outlined), indent: true, title: 'OSM 資料', help: _helpOsmData,
                 status: _osmStatus(),
