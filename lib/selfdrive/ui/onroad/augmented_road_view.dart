@@ -269,7 +269,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
         child: InkWell(onTap: () { _cancelAutoFullscreen(); item.onTap(); },
           child: Padding(padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Icon(item.icon, color: item.color ?? UiPalette.current.multi(index) ?? dashboardTeal, size: iconSize),
+              Icon(item.icon, color: UiPalette.current.multi(index) ?? dashboardTeal, size: iconSize),
               SizedBox(height: 2 + 2 * t),
               _railLabel(item.label, TextStyle(fontSize: fontSize, height: 1.15,
                   color: Colors.white70)),
@@ -917,7 +917,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                 clipBehavior: Clip.antiAlias,
                 child: InkWell(onTap: () { _cancelAutoFullscreen(); items[i].onTap(); },
                   child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                    Icon(items[i].icon, color: items[i].color ?? UiPalette.current.multi(i) ?? dashboardTeal, size: 28),
+                    Icon(items[i].icon, color: UiPalette.current.multi(i) ?? dashboardTeal, size: 28),
                     const SizedBox(height: 4),
                     Padding(padding: const EdgeInsets.symmetric(horizontal: 2),
                       child: _railLabel(items[i].label, const TextStyle(fontSize: 14, height: 1.15, color: Colors.white70))),
@@ -1092,6 +1092,6 @@ class _RailItem {
   final IconData icon;
   final String label;
   final VoidCallback onTap;
-  final Color? color; // 圖示顏色（預設介面主色 dashboardTeal；實驗模式開啟時為琥珀色）
-  const _RailItem(this.icon, this.label, this.onTap, {this.color});
+  // 圖示顏色：介面主色 dashboardTeal（多彩配色時依序輪流）。原本的 color 參數沒有任何地方傳入，2026-12-10 移除（analyzer unused_element_parameter）
+  const _RailItem(this.icon, this.label, this.onTap);
 }
