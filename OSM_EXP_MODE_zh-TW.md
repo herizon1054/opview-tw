@@ -198,3 +198,12 @@ workflow `build.yml`：每月 2 日 19:17 UTC 下載 Geofabrik taiwan-latest →
 - **背景驅動辨識**：`_syncDetection` 原本只在 `build` 呼叫；背景不會 build，OSM 需要相機（`wantsCamera`）時沒有人啟動背景號誌偵測。`augmented_road_view.dart` 新增 `_bgSyncTimer`（500 ms），App 不在前景（`lifecycleState` 為 paused / hidden / detached）時改由計時器呼叫 `_syncDetection`。
 - **背景一律小模型**：背景看不到畫面，`model3d = _model3d && _appVisible`；開了 3D 道路畫面時，背景改走 signalOnly（Lite1 太慢退 Lite0、只偵測號誌），不需要相機時停止辨識；回前景下一次 build 自動切回 3D。
 - `inactive`（通知欄拉下、系統對話框）仍算看得到畫面，不切換。
+
+## 分享記錄（2026-12-10）
+
+顯示設定 → 工具 →「OSM 判定記錄」→「分享 OSM 記錄」：列出 `osm_logs/` 所有記錄（新的在前、顯示時間與大小、記錄中標示），勾選後打包成一個 zip（內含 `<開始時間>/exp.jsonl`）。
+
+- Android 10 以上：存到「下載/opview/opview-osm-<時間>.zip」再開分享選單（MediaStore，不需權限；`opview-osm-*` 只留 3 天內）。
+- Android 9 以下：存到 App 外部資料夾，畫面顯示路徑。
+- 記錄中的那一次先 flush，分享到按下為止的內容。
+- 打包在原生背景執行緒（`MainActivity.shareZip`），不會卡畫面。

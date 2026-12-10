@@ -25,6 +25,7 @@ import 'assistant_overlay.dart';
 import 'package:opview/services/assistant/gemini_config.dart';
 import '../settings/viewer_settings_dialog.dart';
 import 'package:opview/services/viewer_settings.dart';
+import 'package:opview/services/float_window.dart';
 import 'package:opview/services/object_detection.dart';
 import 'package:opview/services/osm/osm_exp_service.dart';
 import 'osm_exp_badge.dart';
@@ -235,6 +236,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     }
     widget.uiState.addListener(checkAlert);
     system.pipMode.addListener(checkAlert);
+    unawaited(FloatWindow.instance.refreshPermission()); // 懸浮窗權限狀態：開設定時重新查（2026-12-10）
     try {
       await showDialog<void>(context: context, builder: (ctx) {
         dialogContext = ctx;

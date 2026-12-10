@@ -4,7 +4,7 @@
 // 原本寫在副標題的長說明都移到 ⓘ（點了跳出說明視窗），清單本身只留名稱與即時狀態。
 // 說明（ⓘ）的寫法與排版統一由 help_text.dart 規範；每個項目都有 ⓘ。
 // 分組順序（常用到少用）：
-//   畫面 → 行車提醒 → 停等與起步 → 懸浮窗 → 交通部 TDX → 通知 → 啟動 → 工具（OP 設定網頁、連線紀錄）
+//   畫面 → 懸浮窗 → 行車提醒 → 停等與起步 → 交通部 TDX → 通知 → 啟動 → 工具（OP 設定網頁、連線紀錄）
 //
 // 排版規則（v2.0.12 整理）：
 //   ・名稱不手動換行；補充說明（適用車款、顯示位置）放狀態列，一行為主、最多兩行
@@ -31,6 +31,7 @@ import '../onroad/stop_go_overlay.dart' show stopGoSettingIcon;
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
 import 'package:opview/services/osm/osm_update.dart';
 import 'package:opview/services/osm/osm_exp_service.dart';
+import 'package:opview/services/osm/osm_exp_log.dart';
 import 'package:opview/services/parking/parking_config.dart';
 import 'package:opview/services/line_notifications.dart';
 import 'package:opview/selfdrive/ui/settings/help_text.dart';
@@ -41,6 +42,8 @@ import 'replay_test_page.dart';
 
 // 分享 / 清除 log 的結果文字（顯示在對話框底部）
 final _logResult = ValueNotifier<String?>(null);
+/// 「OSM 判定記錄」分享結果（2026-12-10）
+final _osmLogResult = ValueNotifier<String?>(null);
 
 const _muted = TextStyle(fontSize: 12, color: Colors.white54);
 const _warnColor = Colors.orangeAccent;
@@ -260,7 +263,8 @@ const _helpOsmExp = '接近有號誌的路口時切到 E2E，過路口 10 m 交�
     '・切到其他 App 或關閉螢幕時照常判斷、照常切換 E2E（保持連線，通知列顯示「opview 背景執行中」）\n'
     '・背景一律用小模型只偵測號誌（開了 3D 道路畫面也一樣），回到 opview 自動恢復\n\n'
     '【記錄】\n'
-    '・存在 Android/data/org.dragonpilot.opview/files/osm_logs/（保留 30 次）';
+    '・存在 Android/data/org.dragonpilot.opview/files/osm_logs/（保留 30 次）\n'
+    '・分享：工具 →「OSM 判定記錄」';
 
 const _helpOsmEnterDist = '離有號誌的路口多遠開始切到 E2E，依車速插值。\n\n'
     '【40 km/h ～ 90 km/h】\n'
@@ -591,6 +595,58 @@ const _helpLog = '記錄連線、探索、WebRTC、影像與各資料收到的�
     '・只保留最近 3 天\n'
     '・不含 LINE 訊息內容與 TDX 金鑰';
 
+const _helpOsmLog = '「動態E2E模式-OSM判定」每次執行都會記錄判斷過程，可分享給開發者分析切換時機。\n\n'
+    '【內容】\n'
+    '・每 0.5 秒：GPS、車速、比對到的道路、前方號誌距離、送出的指令\n'
+    '・每張相機辨識的號誌框與路口判定\n\n'
+    '【分享】\n'
+    '・按「分享 OSM 記錄」勾選要分享的幾次（預設最新一次），打包成一個 zip\n'
+    '・同時存一份到「下載/opview/」（只留 3 天內的）\n'
+    '・正在記錄中的那一次也能分享（到按下為止的內容）\n\n'
+    '【注意】\n'
+    '・手機只保留最近 30 次\n'
+    '・記錄含行車 GPS 位置，分享前請留意對象';
+
+/// 分享 OSM 判定記錄：列出所有記錄（新的在前、預設勾最新一次）→ 打包 zip 分享
+Future<void> _shareOsmLogs(BuildContext context) async {
+  _osmLogResult.value = '讀取記錄中…';
+  final list = await OsmExpLog.sessions();
+  if (!context.mounted) return;
+  if (list.isEmpty) {
+    _osmLogResult.value = '還沒有記錄（開啟「動態E2E模式-OSM判定」連上 comma 後開始記錄）';
+    return;
+  }
+  _osmLogResult.value = null;
+  final picked = await showDialog<List<OsmLogSession>>(context: context, builder: (ctx) {
+    final sel = <String>{list.first.name};
+    return StatefulBuilder(builder: (ctx, setState) => AlertDialog(
+      title: const Text('分享 OSM 記錄'),
+      contentPadding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
+      content: SizedBox(width: 360, child: ListView(shrinkWrap: true, children: [
+        for (final x in list)
+          CheckboxListTile(
+            dense: true,
+            value: sel.contains(x.name),
+            title: Text(x.label),
+            subtitle: Text(x.active ? '${x.sizeText}・記錄中' : x.sizeText),
+            onChanged: (v) => setState(() => v == true ? sel.add(x.name) : sel.remove(x.name)),
+          ),
+      ])),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
+        FilledButton(
+          onPressed: sel.isEmpty ? null
+              : () => Navigator.of(ctx).pop([for (final x in list) if (sel.contains(x.name)) x]),
+          child: Text(sel.length <= 1 ? '分享' : '分享 ${sel.length} 次'),
+        ),
+      ],
+    ));
+  });
+  if (picked == null || picked.isEmpty) return;
+  _osmLogResult.value = '打包中…';
+  _osmLogResult.value = await OsmExpLog.instance.share(picked);
+}
+
 /// 「關於 opview」連點三下計數
 final _aboutTaps = TripleTap();
 
@@ -917,7 +973,7 @@ class ViewerSettingsDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([settings, FloatWindow.instance.permitted, system.pipSupported, system.brightnessSupported, _logResult, devOptionsUnlocked,
+    listenable: Listenable.merge([settings, FloatWindow.instance.permitted, _osmLogResult, system.pipSupported, system.brightnessSupported, _logResult, devOptionsUnlocked,
       TdxTrafficService.instance.status, OsmUpdater.instance.status, OsmExpService.instance.state,
       ParkingConfig.instance, AppUpdater.instance.state,
       AppUpdater.instance.autoCheckEnabled]),
@@ -1052,6 +1108,45 @@ class ViewerSettingsDialog extends StatelessWidget {
                     nav.push(MaterialPageRoute<void>(builder: (_) => OfflinePerfTestPage(settings: settings)));
                   }))),
 
+            // ── 懸浮窗（2026-12-10）──
+            const _Section('懸浮窗'),
+            _switch(icon: const Icon(Icons.gps_fixed), title: '啟用懸浮窗', help: _helpFloat,
+              // 只有確定未允許（查詢結果 false）才警告；還沒查到（null）照一般顯示（2026-12-10）
+              status: settings.floatWindow && FloatWindow.instance.permitted.value == false
+                  ? '尚未允許「顯示在其他應用程式上層」' : '離開 opview 時顯示狙擊鏡',
+              statusColor: settings.floatWindow && FloatWindow.instance.permitted.value == false ? _warnColor : null,
+              value: settings.floatWindow, onChanged: (v) {
+                settings.setFloatWindow(v);
+                // 打開時：沒有權限才跳到系統設定頁，已允許就不跳
+                if (v) FloatWindow.instance.requestIfNeeded();
+              }),
+            if (settings.floatWindow) ...[
+              if (FloatWindow.instance.permitted.value == false)
+                _Opt(icon: const Icon(Icons.layers_outlined), indent: true, title: '顯示在其他應用程式上層',
+                  status: '按一下開啟系統設定，允許 opview', statusColor: _warnColor, help: _helpFloatPermission,
+                  onTap: FloatWindow.instance.openPermission),
+              _Opt(icon: const Icon(Icons.photo_size_select_small), indent: true, title: '大小', help: _helpFloatSize,
+                below: SegmentedButton<int>(
+                  showSelectedIcon: false,
+                  style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                  segments: [
+                    for (var i = 0; i < floatSizeLabels.length; i++)
+                      ButtonSegment(value: i, label: Text(floatSizeLabels[i])),
+                  ],
+                  selected: {settings.floatSize},
+                  onSelectionChanged: (s) => settings.setFloatSize(s.first))),
+              _Opt(icon: const Icon(Icons.opacity), indent: true, title: '不透明度', help: _helpFloatOpacity,
+                below: Row(mainAxisSize: MainAxisSize.min, children: [
+                  SizedBox(width: 44, child: Text('${(settings.floatOpacity * 100).round()}%', style: _muted)),
+                  SizedBox(width: 200, child: Slider(min: .3, max: 1, divisions: 14, value: settings.floatOpacity,
+                    onChanged: settings.setFloatOpacity)),
+                ])),
+              _switch(icon: stopGoSettingIcon(null, size: 22), indent: true, title: '停等計時與起步圖示',
+                help: _helpFloatStopGo, value: settings.floatStopGo, onChanged: settings.setFloatStopGo),
+              _switch(icon: const Icon(Icons.warning_amber_outlined), indent: true, title: '顯示 TDX 事件標題',
+                status: settings.tdx ? null : 'TDX 路況顯示關閉中', help: _helpFloatTdx,
+                value: settings.floatTdx, onChanged: settings.setFloatTdx),
+            ],
 
             // ── 行車提醒（行駛中）──
             const _Section('行車提醒'),
@@ -1105,49 +1200,6 @@ class ViewerSettingsDialog extends StatelessWidget {
               builder: (context, s, _) => s == null || settings.alertSound == AlertSoundMode.mute
                   ? const SizedBox.shrink()
                   : _resultLine('試聽結果：$s')),
-
-            // ── 懸浮窗（2026-12-10）──
-            const _Section('懸浮窗'),
-            _switch(icon: const Icon(Icons.gps_fixed), title: '啟用懸浮窗', help: _helpFloat,
-              status: !settings.floatWindow ? '離開 opview 時顯示狙擊鏡'
-                  : FloatWindow.instance.permitted.value ? '離開 opview 時顯示狙擊鏡'
-                  : '尚未允許「顯示在其他應用程式上層」',
-              statusColor: settings.floatWindow && !FloatWindow.instance.permitted.value ? _warnColor : null,
-              value: settings.floatWindow, onChanged: (v) {
-                settings.setFloatWindow(v);
-                if (v) {
-                  FloatWindow.instance.refreshPermission().then((ok) {
-                    if (!ok) FloatWindow.instance.openPermission();
-                  });
-                }
-              }),
-            if (settings.floatWindow) ...[
-              if (!FloatWindow.instance.permitted.value)
-                _Opt(icon: const Icon(Icons.layers_outlined), indent: true, title: '顯示在其他應用程式上層',
-                  status: '按一下開啟系統設定，允許 opview', statusColor: _warnColor, help: _helpFloatPermission,
-                  onTap: FloatWindow.instance.openPermission),
-              _Opt(icon: const Icon(Icons.photo_size_select_small), indent: true, title: '大小', help: _helpFloatSize,
-                below: SegmentedButton<int>(
-                  showSelectedIcon: false,
-                  style: const ButtonStyle(visualDensity: VisualDensity.compact),
-                  segments: [
-                    for (var i = 0; i < floatSizeLabels.length; i++)
-                      ButtonSegment(value: i, label: Text(floatSizeLabels[i])),
-                  ],
-                  selected: {settings.floatSize},
-                  onSelectionChanged: (s) => settings.setFloatSize(s.first))),
-              _Opt(icon: const Icon(Icons.opacity), indent: true, title: '不透明度', help: _helpFloatOpacity,
-                below: Row(mainAxisSize: MainAxisSize.min, children: [
-                  SizedBox(width: 44, child: Text('${(settings.floatOpacity * 100).round()}%', style: _muted)),
-                  SizedBox(width: 200, child: Slider(min: .3, max: 1, divisions: 14, value: settings.floatOpacity,
-                    onChanged: settings.setFloatOpacity)),
-                ])),
-              _switch(icon: stopGoSettingIcon(null, size: 22), indent: true, title: '停等計時與起步圖示',
-                help: _helpFloatStopGo, value: settings.floatStopGo, onChanged: settings.setFloatStopGo),
-              _switch(icon: const Icon(Icons.warning_amber_outlined), indent: true, title: '顯示 TDX 事件標題',
-                status: settings.tdx ? null : 'TDX 路況顯示關閉中', help: _helpFloatTdx,
-                value: settings.floatTdx, onChanged: settings.setFloatTdx),
-            ],
 
             // ── 交通部 TDX ──
             const _Section('交通部 TDX'),
@@ -1245,6 +1297,13 @@ class ViewerSettingsDialog extends StatelessWidget {
                     await AppLog.instance.clear();
                     _logResult.value = 'log 已清除';
                   }),
+              ])),
+            // OSM 判定記錄（2026-12-10 依使用者）：選幾次打包成 zip 分享
+            _Opt(icon: const Icon(Icons.route_outlined), title: 'OSM 判定記錄', help: _helpOsmLog,
+              status: _osmLogResult.value ?? '動態E2E模式-OSM判定每次執行的判斷記錄',
+              below: Wrap(spacing: 4, children: [
+                OutlinedButton.icon(icon: const Icon(Icons.share, size: 18), label: const Text('分享 OSM 記錄'),
+                  onPressed: () => _shareOsmLogs(context)),
               ])),
 
             // ── 關於（v2.0.9；連點三下顯示 / 隱藏開發者選項）──

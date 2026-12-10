@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 import 'package:opview/services/comma_models_api.dart';
 import 'package:opview/services/parked_car.dart';
 import 'package:opview/services/viewer_settings.dart';
+import 'package:opview/services/float_window.dart';
 import 'package:opview/selfdrive/ui/settings/viewer_settings_dialog.dart';
 import 'package:opview/selfdrive/ui/settings/op_settings_link.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
@@ -380,8 +381,11 @@ class _HomePageState extends State<HomePage> {
     return t == null ? '尚未記錄（P 檔自動記錄）' : '$t 記錄';
   }
 
-  Future<void> _openSettings() => showDialog<void>(context: context,
-      builder: (_) => ViewerSettingsDialog(settings: widget.settings, opHost: widget.hostGetter));
+  Future<void> _openSettings() {
+    unawaited(FloatWindow.instance.refreshPermission()); // 懸浮窗權限狀態：開設定時重新查（2026-12-10）
+    return showDialog<void>(context: context,
+        builder: (_) => ViewerSettingsDialog(settings: widget.settings, opHost: widget.hostGetter));
+  }
 
   @override
   Widget build(BuildContext context) {

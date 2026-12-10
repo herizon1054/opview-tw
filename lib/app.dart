@@ -251,6 +251,8 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _uiState.addListener(_updatePipOffer);
     _updatePipOffer();
     _loadSettings();
+    // 懸浮窗權限：一打開 App 就查（設定畫面顯示狀態用；之前只在需要顯示時才查，剛開 App 會誤報「尚未允許」）
+    unawaited(FloatWindow.instance.refreshPermission());
     _connectionManager.start();
     // 前車起步 / 綠燈起步：聲音在直向、橫向都播放
     _stopGoSub = StopGoAlerts.instance.events.listen((k) {

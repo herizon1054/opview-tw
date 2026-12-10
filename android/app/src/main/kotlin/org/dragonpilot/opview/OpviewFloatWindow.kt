@@ -60,8 +60,22 @@ class OpviewFloatWindow(private val ctx: Context) {
         private const val TDX_BORDER = 0xFF854F0B.toInt()
         private const val TDX_TEXT = 0xFFFAC775.toInt()
 
-        fun canDraw(ctx: Context): Boolean =
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx)
+        /**
+         * 是否已允許「顯示在其他應用程式上層」。
+         * Android 8.0 / 8.1 的已知問題：剛在系統設定開啟後 Settings.canDrawOverlays 仍可能回 false，
+         * 再用 AppOps 的實際授權狀態確認一次（2026-12-10，剛開 App 偶爾誤報「尚未允許」）
+         */
+        fun canDraw(ctx: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+            if (Settings.canDrawOverlays(ctx)) return true
+            return try {
+                val ops = ctx.getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager
+                @Suppress("DEPRECATION")
+                val mode = ops.checkOpNoThrow(android.app.AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
+                    android.os.Process.myUid(), ctx.packageName)
+                mode == android.app.AppOpsManager.MODE_ALLOWED
+            } catch (_: Exception) { false }
+        }
 
         /** 開啟系統「顯示在其他應用程式上層」設定頁 */
         fun openPermission(ctx: Context): Boolean = try {

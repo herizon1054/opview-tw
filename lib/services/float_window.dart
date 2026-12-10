@@ -124,8 +124,9 @@ class FloatWindow {
   FloatWindow._();
   static final FloatWindow instance = FloatWindow._();
 
-  /// 是否已允許「顯示在其他應用程式上層」（設定畫面顯示狀態用）
-  final permitted = ValueNotifier<bool>(false);
+  /// 是否已允許「顯示在其他應用程式上層」（設定畫面顯示狀態用）。
+  /// null = 還沒查（剛打開 App）：設定畫面不顯示「尚未允許」，避免查詢結果回來前誤報（2026-12-10）
+  final permitted = ValueNotifier<bool?>(null);
 
   Timer? _timer;
   UIState? _state;
@@ -167,18 +168,35 @@ class FloatWindow {
     unawaited(_invoke('floatState', f.toMap()));
   }
 
+  /// 向 Android 查詢權限。查詢失敗（通道錯誤）時保留原本的值，不當成「未允許」
   Future<bool> refreshPermission() async {
     try {
-      permitted.value = await _channel.invokeMethod<bool>('floatCanDraw') ?? false;
+      final v = await _channel.invokeMethod<bool>('floatCanDraw');
+      if (v != null) permitted.value = v;
     } on PlatformException {
-      permitted.value = false;
+      // 保留原值
     } on MissingPluginException {
-      permitted.value = false;
+      // 測試 / 非 Android
     }
-    return permitted.value;
+    return permitted.value ?? false;
   }
 
   Future<void> openPermission() => _invoke('floatOpenPermission', null);
+
+  /// 打開「啟用懸浮窗」時呼叫：重新向 Android 查詢，**確定未允許**才跳到系統設定頁；
+  /// 已允許、或查詢失敗（不知道）都不跳（2026-12-10 依使用者：已開啟權限就不用跳轉）
+  Future<void> requestIfNeeded() async {
+    bool? v;
+    try {
+      v = await _channel.invokeMethod<bool>('floatCanDraw');
+    } on PlatformException {
+      v = null;
+    } on MissingPluginException {
+      v = null;
+    }
+    if (v != null) permitted.value = v;
+    if (v == false) await openPermission();
+  }
 
   void dispose() {
     _timer?.cancel();

@@ -2,7 +2,9 @@
 //
 // 設定「記錄判斷資料」或「只收集資料」開啟時，每次功能啟動（進入道路畫面、連上 comma）建立一個資料夾：
 //   手機 Android/data/org.dragonpilot.opview/files/osm_logs/<開始時間>/exp.jsonl（每行一筆 JSON，最多保留 [keepSessions] 次）
-// 設定頁不提供匯出（2026-12-08 依使用者）：用檔案管理員或 USB 從上面的資料夾取出。
+// 分享（2026-12-10 依使用者）：顯示設定 → 工具 →「OSM 判定記錄」選幾次記錄，打包成 zip
+//   （Android 10 以上存到「下載/opview/opview-osm-*.zip」再開分享選單；見 MainActivity.shareZip）。
+//   也可以用檔案管理員或 USB 從上面的資料夾取出。
 //
 // exp.jsonl 的 type（時間 t 一律是手機 epoch 毫秒）：
 //   session  開始：道路 / 號誌資料筆數與 OSM 日期、設定
@@ -15,7 +17,32 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+
+/// 一次記錄（osm_logs/<開始時間>/）
+class OsmLogSession {
+  /// 資料夾名稱 yyyyMMdd-HHmmss
+  final String name;
+  final String dirPath;
+  /// exp.jsonl 位元組數
+  final int bytes;
+  /// 正在記錄中
+  final bool active;
+  const OsmLogSession(this.name, this.dirPath, this.bytes, {this.active = false});
+
+  String get filePath => '$dirPath/exp.jsonl';
+
+  /// 顯示用：12/10 20:30:38
+  String get label {
+    final m = RegExp(r'^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$').firstMatch(name);
+    if (m == null) return name;
+    return '${int.parse(m[2]!)}/${int.parse(m[3]!)} ${m[4]}:${m[5]}:${m[6]}';
+  }
+
+  String get sizeText => bytes >= 1 << 20 ? '${(bytes / (1 << 20)).toStringAsFixed(1)} MB'
+      : '${(bytes / 1024).ceil()} KB';
+}
 
 class OsmExpLog {
   OsmExpLog._();
@@ -87,6 +114,51 @@ class OsmExpLog {
       _lines++;
     } catch (e) {
       debugPrint('[opview] OSM 實驗模式記錄寫入失敗：$e');
+    }
+  }
+
+  /// 所有記錄（新的在前；沒有 exp.jsonl 的資料夾略過）
+  static Future<List<OsmLogSession>> sessions() async {
+    final r = await root();
+    if (r == null || !await r.exists()) return const [];
+    final cur = instance.sessionPath;
+    final out = <OsmLogSession>[];
+    try {
+      for (final d in (await r.list().toList()).whereType<Directory>()) {
+        final f = File('${d.path}/exp.jsonl');
+        if (!await f.exists()) continue;
+        out.add(OsmLogSession(d.uri.pathSegments.where((x) => x.isNotEmpty).last, d.path, await f.length(),
+            active: d.path == cur));
+      }
+    } catch (_) {}
+    out.sort((a, b) => b.name.compareTo(a.name));
+    return out;
+  }
+
+  static const _logChannel = MethodChannel('org.dragonpilot.opview/log');
+
+  /// 把選的記錄打包成 zip 分享（zip 內為 <開始時間>/exp.jsonl）；回傳給設定畫面顯示的結果
+  Future<String> share(List<OsmLogSession> list) async {
+    if (list.isEmpty) return '沒有選擇記錄';
+    // 記錄中的那一次：先寫入磁碟，分享到目前為止的內容
+    try {
+      await _sink?.flush();
+    } catch (_) {}
+    final name = list.length == 1 ? 'opview-osm-${list.first.name}.zip'
+        : 'opview-osm-${list.last.name}_${list.first.name}.zip';
+    try {
+      final r = await _logChannel.invokeMethod<String>('shareZip', {
+        'files': [for (final x in list) x.filePath],
+        'entries': [for (final x in list) '${x.name}/exp.jsonl'],
+        'name': name,
+      }) ?? 'error';
+      if (r.startsWith('ok:')) return '已存到 ${r.substring(3)}，並開啟分享';
+      if (r.startsWith('saved:')) return 'Android 9 以下無法直接分享，已存到 ${r.substring(6)}';
+      return '分享失敗：$r';
+    } on PlatformException catch (e) {
+      return '分享失敗：${e.message}';
+    } on MissingPluginException {
+      return '此平台不支援分享';
     }
   }
 
