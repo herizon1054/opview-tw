@@ -239,7 +239,7 @@ class ModelRendererPainter extends CustomPainter {
     // 新版 upstream（selfdriveState 沒有 experimentalMode 欄位，如 sptest2；2026-12-05）：
     //   實驗模式已移除，comma 的 model_renderer.py 改成「有 openpilot 縱向控制 → 一律依模型加速度著色；
     //   沒有 → 原廠綠色漸層 STOCK_PATH_GRADIENT」，不再看 allowThrottle。
-    //   縱向控制未知（opviewd 還沒回應）時先當作有（sptest2 的 Corolla TSS2 用 openpilot 縱向）。
+    //   縱向控制未知時當作有（sptest2 的 Corolla TSS2 用 openpilot 縱向）；2026-12-10 拿掉實驗模式端點後一律未知。
     //   【刻意偏離原版】綠色漸層沿用 throttleColors（色相相同，透明度 70% / 60% / 0%，原版 40% / 35% / 0%），理由同上方常數註解。
     if (state.selfdriveHasExperimentalField == false) {
       if (state.commaLongControl ?? true) {

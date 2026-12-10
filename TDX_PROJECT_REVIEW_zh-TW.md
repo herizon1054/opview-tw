@@ -1,5 +1,7 @@
 # opview-tdx 分支統整與審查（2026-11-10）
 
+> **2026-12-10 更新**：opview 已整個拿掉實驗模式（E2E）切換按鈕，comma 端 `/api/experimental_mode` 端點、`common.py` 實驗模式函式、`COMMA_EXPERIMENTAL_ENDPOINT_zh-TW.md`、dp `test_experimental_mode.py` 一併移除，不用再移植。下文關於實驗模式按鈕 / 端點的內容僅為歷史紀錄。
+
 本文件整理 opview-tdx 分支相對原始 opview-stopcar 的所有變更、逐檔審查結果、這次修正的問題、
 畫面配置的合理性檢查，以及仍存在的限制。可單獨閱讀，也可提供給其他分支開發者參考。
 

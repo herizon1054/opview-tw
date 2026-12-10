@@ -62,7 +62,7 @@
 - HUD：
   - ICBM（非 PCM 巡航的車在 MAX 位置顯示車上巡航速度）需要 `CarParamsSP.pcmCruiseSpeed`，opview 收不到，一律當作 PCM 車（Toyota 都是 PCM）。
   - 速限輔助（SLA）啟用時的綠色 MAX / 設定車速需要 `longitudinalPlanSP`，dp 分支沒有，不畫。
-  - 實驗模式鈕只顯示、不能按；切換用下方操作列的「實驗」按鈕。專業模式不顯示 opview 自己的實驗模式圖示。
+  - 實驗模式鈕只顯示、不能按；（opview 的實驗模式切換按鈕已於 2026-12-10 拿掉）。專業模式不顯示 opview 自己的實驗模式圖示。
   - 字型：sunnypilot 用 Inter，opview 用系統字型（粗細相同），寬度會有些微差異。
 - 沒有做的 sunnypilot HUD 元件：速限標誌（speed_limit）、路名（road_name）、SCC 圖示（smart_cruise_control）都要 sp 專用的 `longitudinalPlanSP` / `liveMapDataSP`；
   circular_alerts、rocket_fuel、torque_bar、底部開發者列、chevron 距離 / 速度文字在 sunnypilot 是另外的開關；TDX UI、系統監控依使用者先前指示不做。

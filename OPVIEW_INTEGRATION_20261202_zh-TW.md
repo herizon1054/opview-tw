@@ -1,5 +1,7 @@
 # opview 修改整合清單（2026-11-27 ～ 2026-12-02）
 
+> **2026-12-10 更新**：opview 已整個拿掉實驗模式（E2E）切換按鈕，comma 端 `/api/experimental_mode` 端點、`common.py` 實驗模式函式、`COMMA_EXPERIMENTAL_ENDPOINT_zh-TW.md`、dp `test_experimental_mode.py` 一併移除，不用再移植。下文關於實驗模式按鈕 / 端點的內容僅為歷史紀錄。
+
 > 基準：opview repo commit `b72836b`（v216，2026-11-27 00:18）。
 > 範圍：這段期間所有 opview App 端與 comma 端（dplcc、dp0111pre、Candy0707 test）的修改，給整合用。
 > 版本號已更新為 **v2.0.17（versionCode 217）**（`pubspec.yaml`、README 更新紀錄）。
