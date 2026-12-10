@@ -422,17 +422,12 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
       home: !_ready
           ? const Scaffold(body: Center(child: CircularProgressIndicator()))
           : _onHome
-          // 主畫面不跟著底部系統導覽列調整（2026-12-11）：導覽列平常隱藏（底部留白 0），只有顯示設定開著時才出現；
-          // 不拿掉的話，按「顯示設定」那一瞬間主畫面會往上縮一條導覽列的高度（設定頁淡入時看得到），關掉時再往下彈。
-          // 設定頁是另一層（全螢幕蓋住主畫面與行車畫面的快捷列），照常讓開導覽列。
-          ? Builder(builder: (context) => MediaQuery.removePadding(
-              context: context, removeBottom: true,
-              child: HomePage(
-                settings: _settings,
-                hostGetter: () => _connectionManager.commaApiHost,
-                onHostUnreachable: _connectionManager.refreshHost,
-                onEnterOpview: _enterOpview,
-              )))
+          ? HomePage(
+              settings: _settings,
+              hostGetter: () => _connectionManager.commaApiHost,
+              onHostUnreachable: _connectionManager.refreshHost,
+              onEnterOpview: _enterOpview,
+            )
           // opview 畫面：Android 返回鍵回主畫面（不直接關 App）
           : PopScope(
               canPop: false,
@@ -449,17 +444,15 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
                   // Gemini 語音助理：直向語音按鈕 / 橫向全螢幕麥克風鈕的出現與消失（狀態動畫由按鈕自己更新）
                   GeminiConfig.instance,
                 ]),
-                // 行車畫面同主畫面：不跟著底部系統導覽列（只在顯示設定開著時出現）往上縮（2026-12-11）
-                builder: (context, _) => MediaQuery.removePadding(context: context, removeBottom: true,
-                  child: AugmentedRoadView(
-                    settings: _settings,
-                    pip: system.pipMode.value,
-                    uiState: _uiState,
-                    videoRenderer: _connectionManager.videoRenderer,
-                    opHost: () => _connectionManager.commaApiHost,
-                    onExit: _goHome,
-                    onReconnect: () => _connectionManager.reconnect(),
-                  )),
+                builder: (context, _) => AugmentedRoadView(
+                  settings: _settings,
+                  pip: system.pipMode.value,
+                  uiState: _uiState,
+                  videoRenderer: _connectionManager.videoRenderer,
+                  opHost: () => _connectionManager.commaApiHost,
+                  onExit: _goHome,
+                  onReconnect: () => _connectionManager.reconnect(),
+                ),
               ),
             ),
     );

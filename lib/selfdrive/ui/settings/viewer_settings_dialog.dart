@@ -34,7 +34,6 @@ import 'package:opview/services/osm/osm_update.dart';
 import 'package:opview/services/osm/osm_exp_service.dart';
 import 'package:opview/services/osm/osm_exp_log.dart';
 import 'package:opview/services/parking/parking_config.dart';
-import 'package:opview/services/parking/parking_system_ui.dart' show setSettingsNavBarVisible;
 import 'package:opview/services/line_notifications.dart';
 import 'package:opview/selfdrive/ui/settings/help_text.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
@@ -997,14 +996,8 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
   void initState() {
     super.initState();
     _page = widget.initialPage;
-    // 顯示設定開著時底部系統導覽列（返回 / 主畫面 / 多工）固定顯示（2026-12-11 依使用者）
-    setSettingsNavBarVisible(true);
-  }
-
-  @override
-  void dispose() {
-    setSettingsNavBarVisible(false);
-    super.dispose();
+    // 系統導覽列維持隱藏（2026-12-11 依使用者改回）：設定頁開著時切成顯示會讓 Android 縮短整個 App 視窗，
+    // 主畫面往上縮、行車畫面影像重建而卡頓。返回用左上角 ← / ✕；需要系統導覽列時從底部往上滑
   }
 
   void _go(SettingsPage? p) => setState(() => _page = p);

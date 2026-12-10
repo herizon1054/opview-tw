@@ -3,7 +3,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'alert_sound.dart' show onTdxVoiceProgress;
-import 'parking/parking_system_ui.dart' show settingsNavBarWanted;
 
 const _channel = MethodChannel('org.dragonpilot.opview/system');
 final pipMode = ValueNotifier<bool>(false);
@@ -67,14 +66,9 @@ Future<void> setStatusBarVisible(bool show) async {
 
 Future<void> _applySystemUi() async {
   final show = _statusBarWanted;
-  // 顯示設定開著時底部導覽列固定顯示（2026-12-11，parking_system_ui.dart setSettingsNavBarVisible）
-  final nav = settingsNavBarWanted;
   try {
-    if (show || nav) {
-      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: [
-        if (show) SystemUiOverlay.top,
-        if (nav) SystemUiOverlay.bottom,
-      ]);
+    if (show) {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: const [SystemUiOverlay.top]);
       // 黑底白字，和 opview 深色背景一致
       SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
         statusBarColor: Color(0xFF000000),
