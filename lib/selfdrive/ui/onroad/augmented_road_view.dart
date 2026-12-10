@@ -29,7 +29,6 @@ import 'package:opview/services/object_detection.dart';
 import 'package:opview/services/osm/osm_exp_service.dart';
 import 'osm_exp_badge.dart';
 import 'lane_model_view.dart' show LaneModelView;
-import 'package:opview/services/comma_experimental_api.dart';
 import 'package:opview/services/comma_auto_hold_api.dart';
 import 'package:opview/services/comma_models_api.dart' show CommaApiException;
 import 'package:opview/services/parking/parking_config.dart';
@@ -196,7 +195,6 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     // Watchdog runs on the phone, with no polling or network requests.
     _freshnessTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted && _stale) setState(() {});
-      _checkExpStatusRefresh();
     });
     _checkAutoFullscreen();
     if (!widget.pip) _addDetectListeners();
@@ -303,115 +301,6 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     if (!_forcedLandscape) return;
     _forcedLandscape = false;
     system.setLandscapeOnly(false);
-  }
-
-  bool _expBusy = false;
-  /// 影像串流沒連上時，最後一次從 comma（:5088）讀到 / 寫入的實驗模式；連上後以 selfdriveState 為準
-  bool? _expFromComma;
-
-  /// 按鈕顯示的實驗模式：串流連線中用 selfdriveState，否則用最後一次從 comma 讀到的值
-  bool get _expShown => widget.uiState.isConnected ? widget.uiState.experimentalMode
-      : (_expFromComma ?? widget.uiState.experimentalMode);
-
-  // 能不能開（2026-11-28，三個問題第 2 節）：comma :5088 GET 回報 available / reason。
-  //   false：按鈕變灰，按下直接顯示 reason、不送 POST（已經開著的話仍可以關）
-  //   null ：舊版 comma 沒有 available 欄位 / 還沒讀到 → 維持原本行為
-  // 進入畫面約 1 秒後讀一次（看門狗計時器），之後每次串流重新連上（可能換車 / 剛發動）再讀一次；
-  // POST 被 403 拒絕時也標成不能開。
-  bool? _expAvailable;
-  String _expReason = '';
-  bool _expWasConnected = false;
-  bool _expStatusBusy = false;
-  bool _expStatusTried = false;
-
-  bool get _expGrayed => _expAvailable == false && !_expShown;
-
-  void _checkExpStatusRefresh() {
-    final c = widget.uiState.isConnected;
-    if (!_expStatusTried || (c && !_expWasConnected)) _refreshExpStatus();
-    _expWasConnected = c;
-  }
-
-  Future<void> _refreshExpStatus() async {
-    if (_expStatusBusy || widget.pip || !mounted) return;
-    final host = widget.opHost?.call();
-    if (host == null || host.isEmpty) return;
-    _expStatusTried = true;
-    _expStatusBusy = true;
-    try {
-      final st = await getCommaExperimentalStatus(host);
-      if (!mounted) return;
-      if (st.available != _expAvailable || st.reason != _expReason) {
-        debugPrint('[opview] E2E 模式 available=${st.available}${st.reason.isEmpty ? '' : '（${st.reason}）'}');
-      }
-      widget.uiState.commaLongControl = st.longControl;
-      setState(() {
-        _expAvailable = st.available;
-        _expReason = st.reason;
-        if (!widget.uiState.isConnected) _expFromComma = st.enabled;
-      });
-    } catch (e) {
-      debugPrint('[opview] 讀取實驗模式狀態失敗：$e'); // 讀不到時維持原本行為（不變灰）
-    } finally {
-      _expStatusBusy = false;
-    }
-  }
-
-  /// 實驗模式開關（2026-11-17 修正）：
-  ///   原本要求 uiState.isConnected（WebRTC 影像通道 connected）才送出，但切換走的是 :5088 設定服務，與影像串流無關；
-  ///   串流重新協商 / 重連的空檔（畫面仍停在最後一格）會被擋下並誤報「未連線」。
-  ///   現在只要有 comma IP 就送出；串流沒連上時先 GET 目前狀態再切成相反值。
-  Future<void> _toggleExperimental() async {
-    if (_expBusy) return;
-    final host = widget.opHost?.call();
-    void say(String text) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 2)));
-    }
-    if (host == null || host.isEmpty) {
-      say('找不到 comma 的 IP，無法切換 E2E 模式');
-      return;
-    }
-    if (_expGrayed) {
-      say(_expReason.isNotEmpty ? _expReason : experimentalUnavailableFallback);
-      unawaited(_refreshExpStatus()); // 背景再確認一次（換車 / 剛發動後就會恢復）
-      return;
-    }
-    final streaming = widget.uiState.isConnected;
-    setState(() => _expBusy = true);
-    try {
-      final current = streaming ? widget.uiState.experimentalMode : await getCommaExperimentalMode(host);
-      final want = !current;
-      var now = await setCommaExperimentalMode(host, want);
-      debugPrint('[opview] E2E 模式：串流${streaming ? '連線中' : '未連線（改讀 :5088）'}，'
-          '要求 ${want ? '開' : '關'} → comma 回報 ${now ? '開' : '關'}');
-      // 2026-11-30：實車 log（dplcc）HTTP 回應的值與要求相反，但 selfdriveState 隨即切換（攝影機也跟著換）。
-      //   串流連線中以 selfdriveState.experimentalMode 為準：回應不一致時最多等 1.5 秒看 selfdriveState。
-      if (now != want && streaming) {
-        for (var i = 0; i < 15 && mounted && widget.uiState.experimentalMode != want; i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-        }
-        if (mounted && widget.uiState.experimentalMode == want) {
-          debugPrint('[opview] E2E 模式：HTTP 回應與要求不同，但 selfdriveState 已是 ${want ? '開' : '關'}（以它為準）');
-          now = want;
-        }
-      }
-      _expFromComma = now;
-      say(now == want ? (now ? '已開啟 E2E 模式' : '已關閉 E2E 模式（輕鬆模式）') : 'comma 未切換 E2E 模式');
-    } catch (e) {
-      debugPrint('[opview] E2E 模式切換失敗（串流${streaming ? '連線中' : '未連線'}）：$e');
-      if (e is CommaExperimentalRefused && e.unavailable && mounted) {
-        setState(() {
-          _expAvailable = false;
-          _expReason = e.message;
-        });
-      }
-      say(e is CommaApiException ? e.message : '連不到 comma，E2E 模式未切換');
-    } finally {
-      if (mounted) setState(() => _expBusy = false);
-    }
   }
 
   bool _autoHoldBusy = false;
@@ -600,15 +489,8 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   ];
 
   List<_RailItem> _railItems() => [
-    // 第一顆：實驗模式開關（寫入 comma 的 ExperimentalMode，見 comma_experimental_api.dart）。
-    // 顯示的狀態：串流連線中以 selfdriveState.experimentalMode 為準，否則用最後一次從 comma :5088 讀到的值（_expShown）。
+    // 2026-12-10：實驗模式（E2E）切換按鈕整個拿掉（新版 openpilot 已移除實驗模式開關；E2E 改由「動態E2E模式-OSM判定」自動切換）
     // （km/h 按鈕已移除，單位在顯示設定切換；介面 / 儀表卡片也只在顯示設定切換）
-    // comma 回報不能開（available == false）時變灰，按下只顯示原因
-    _RailItem(
-      _expShown ? Icons.science : Icons.science_outlined,
-      _expBusy ? '切換中…' : _expGrayed ? 'E2E 不可用' : _expShown ? 'E2E 開' : 'E2E 關',
-      _toggleExperimental,
-      color: _expShown ? Colors.amberAccent : _expGrayed ? Colors.grey : null),
     // TDX 路況顯示開關已移到「顯示設定」
     if (widget.settings != null && widget.uiState.alertSize == 0)
       _RailItem(Icons.settings_outlined, '顯示設定', _openSettings),

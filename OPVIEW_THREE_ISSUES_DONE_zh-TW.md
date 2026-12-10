@@ -1,5 +1,7 @@
 # opview 三個問題：修改紀錄（2026-11-28）
 
+> **2026-12-10 更新**：opview 已整個拿掉實驗模式（E2E）切換按鈕，comma 端 `/api/experimental_mode` 端點、`common.py` 實驗模式函式、`COMMA_EXPERIMENTAL_ENDPOINT_zh-TW.md`、dp `test_experimental_mode.py` 一併移除，不用再移植。下文關於實驗模式按鈕 / 端點的內容僅為歷史紀錄。
+
 對應 `OPVIEW_THREE_ISSUES_zh-TW.md` 的三節。這份只記「改了什麼、怎麼驗證、還沒驗證什麼」。
 
 ---

@@ -15,7 +15,7 @@ opview 的 comma 端邏輯集中在一個資料夾，**dplcc、dp0111pre、Candy
 
 | 檔案 | 內容 |
 |---|---|
-| `system/opview/common.py` | opview 開關 `opview_enabled()`；:5088 的實驗模式、Auto Hold 判斷與回應格式 |
+| `system/opview/common.py` | opview 開關 `opview_enabled()`；:5088 的 Auto Hold 判斷與回應格式、動態E2E指令解析 |
 | `system/opview/stream.py` | service 別名 / 不轉送的 service、精簡 modelV2 與欄位表、opviewTracks / opviewEgpu / opviewAutoHold、主通道訊息組裝 `OpviewOutgoing`、專業模式除錯通道（`OpviewDebugLinkBase` 加上 aiortc 版 `OpviewDebugLinkAiortc`、libdatachannel 版 `OpviewDebugLinkLdc`） |
 | `system/opview/tests/test_opview_shared.py` | 共用模組測試（不需要 aiortc / libdatachannel） |
 
@@ -53,15 +53,14 @@ opview 的 comma 端邏輯集中在一個資料夾，**dplcc、dp0111pre、Candy
 
 | 檔案 | 分支內路徑 | 說明 |
 |---|---|---|
-| `docs/comma_reference/shared/system/opview/common.py` | `system/opview/common.py`（Candy：`openpilot/system/opview/`） | **三個分支同一份**：開關、實驗模式、Auto Hold |
+| `docs/comma_reference/shared/system/opview/common.py` | `system/opview/common.py`（Candy：`openpilot/system/opview/`） | **三個分支同一份**：開關、Auto Hold、動態E2E指令（實驗模式 2026-12-10 移除） |
 | `docs/comma_reference/shared/system/opview/stream.py` | `system/opview/stream.py` | **三個分支同一份**：精簡資料、雷達點、eGPU、Auto Hold 欄位、主通道訊息組裝、專業模式除錯通道（aiortc / libdatachannel 兩種） |
 | `docs/comma_reference/shared/system/opview/tests/test_opview_shared.py` | `system/opview/tests/` | 共用模組測試 |
 | `docs/comma_reference/dragonpilot/webrtcd.py` | `system/webrtc/webrtcd.py`（dplcc / dp0111pre 同一份） | aiortc 傳輸層：接共用模組、`bufferedAmount` 壅塞判斷、`opviewDebug` 通道分流 |
-| `docs/comma_reference/dragonpilot/serverd.py` | `dragonpilot/dashy/serverd.py` | dashy :5088：實驗模式 / Auto Hold 端點交給 `common.py`；IPv4 + IPv6 雙協定 |
-| `docs/comma_reference/dragonpilot/test_experimental_mode.py` | `dragonpilot/dashy/tests/` | 實驗模式端點測試 |
+| `docs/comma_reference/dragonpilot/serverd.py` | `dragonpilot/dashy/serverd.py` | dashy :5088：Auto Hold 端點交給 `common.py`；IPv4 + IPv6 雙協定 |
 | `docs/comma_reference/sunnypilot/webrtcd.py` | Candy0707 test `openpilot/system/webrtc/webrtcd.py` | libdatachannel 傳輸層：區網開放、請求轉換、不逾時、不綁定路由、記憶體回收、`send()` 壅塞判斷、`opviewDebug` 通道分流 |
 | `docs/comma_reference/sunnypilot/test_opview.py` | `openpilot/system/webrtc/tests/` | 請求轉換、別名、tdx、bridge_services_in 403、壅塞與節流 |
-| `docs/comma_reference/sunnypilot/opviewd.py` | `openpilot/sunnypilot/opview/opviewd.py` | 沒有 dashy 的分支用的 :5088 服務（車型讀寫；實驗模式 / Auto Hold 交給 `common.py`；雙協定） |
+| `docs/comma_reference/sunnypilot/opviewd.py` | `openpilot/sunnypilot/opview/opviewd.py` | 沒有 dashy 的分支用的 :5088 服務（車型讀寫；Auto Hold 交給 `common.py`；動態E2E指令發 `opviewIntersection`；雙協定） |
 | `docs/comma_reference/sunnypilot/test_opviewd.py` | `openpilot/sunnypilot/opview/tests/` | opviewd 測試 |
 | `docs/comma_reference/{dragonpilot,sunnypilot}/loggerd.h`、`process_config.py` | `system/loggerd/`、`system/manager/` | 720p 那一段（4.1）、`opview_enabled()`（3.4） |
 
@@ -76,7 +75,6 @@ opview 的 comma 端邏輯集中在一個資料夾，**dplcc、dp0111pre、Candy
 
 相關文件：
 - `AUTO_HOLD_BUTTON_zh-TW.md`：Auto Hold 按鈕完整規格（card.py 部分）
-- `COMMA_EXPERIMENTAL_ENDPOINT_zh-TW.md`：實驗模式端點規格
 - `DEBUG_MODE_zh-TW.md`：專業模式（除錯通道、sp HUD）
 - `PROXIMITY_ALERT_zh-TW.md`：近距離警示（需要 leadsV3）
 
@@ -109,9 +107,9 @@ opview 的 comma 端邏輯集中在一個資料夾，**dplcc、dp0111pre、Candy
 | D5 | `carState.opviewAutoHold` | 選用（豐田 Auto Hold） | 沒有 Auto Hold 按鈕 / 提示 | 6.3 |
 | D6 | `selfdriveState.engageable` | 選用（2026-11-30） | 專業模式 HUD 的實驗模式鈕，沒啟用時永遠半透明 | 5.2 |
 | E1 | :5088 `/api/init`、`/api/models`、`/api/models/select` | 建議 | 主畫面不能讀寫車型 | 7 |
-| E2 | :5088 `/api/experimental_mode`（含 `available` / `reason`、403 / 409） | 建議 | 實驗模式按鈕顯示「請更新 comma 分支」；不能開時不會變灰 | 7 |
+| E2 | ~~:5088 `/api/experimental_mode`~~ | **2026-12-10 移除** | opview 已拿掉實驗模式切換按鈕，不用移植 | 7 |
 | E3 | :5088 `/api/auto_hold` | 選用 | Auto Hold 按鈕不能用 | 7 |
-| E4 | :5088 同時聽 IPv4 與 IPv6 | 建議（2026-11-28） | 手機熱點拿到 comma 的 IPv6 時，實驗模式 / 車型 / OP 設定連不上（errno 111） | 7.1 |
+| E4 | :5088 同時聽 IPv4 與 IPv6 | 建議（2026-11-28） | 手機熱點拿到 comma 的 IPv6 時，Auto Hold / 車型 / OP 設定連不上（errno 111） | 7.1 |
 | F1 | 舊 service 名稱別名（liveCalibration 等） | **必要**（新版 upstream） | 500 unknown service | 3.3 |
 | F2 | 請求帶 `tdx` 時拿掉 | 建議 | 舊版 App 帶 tdx → 500 | 3.3 |
 | F3 | 區網禁止 `bridge_services_in` | **必要**（安全） | 區網任何人可往 comma 發 cereal 訊息 | 3.3 |
@@ -446,8 +444,8 @@ data channel 是可靠、有序的，送出佇列沒有上限。網路（例如 
 
 ## 7. :5088 設定服務（E1–E4）
 
-opview 的車型讀寫、實驗模式按鈕、Auto Hold 按鈕走 `http://<comma>:5088`。實驗模式與 Auto Hold 的判斷、回應格式、錯誤訊息都在共用模組 `common.py`（`experimental_mode_status`、`handle_experimental_mode`、`auto_hold_status`、`handle_auto_hold`），dp serverd 與 sp opviewd 只負責 HTTP。
-- dp：dashy `serverd`，原生就有車型端點；實驗模式端點是另外加的（參考檔 `dragonpilot/serverd.py`）。
+opview 的車型讀寫、Auto Hold 按鈕、動態E2E指令走 `http://<comma>:5088`。Auto Hold 的判斷、回應格式、錯誤訊息都在共用模組 `common.py`（`auto_hold_status`、`handle_auto_hold`），dp serverd 與 sp opviewd 只負責 HTTP。（實驗模式按鈕 2026-12-10 移除）
+- dp：dashy `serverd`，原生就有車型端點；Auto Hold 端點是另外加的（參考檔 `dragonpilot/serverd.py`）。
 - sp：沒有 dashy，用 `opviewd.py`。manager 在 `OpviewEnabled` 時啟動，offroad 也跑。
 
 | 方法 | 路徑 | 請求 | 回應 |
@@ -455,21 +453,12 @@ opview 的車型讀寫、實驗模式按鈕、Auto Hold 按鈕走 `http://<comma
 | GET | `/api/init` | — | sp：`{"branch": "sp", "opview": true, "isOffroad": bool}`；dp：dashy 原生（含 `dp_dev_dashy` 等） |
 | GET | `/api/models` | — | `{"model_list": {品牌: [車型, …]}, "selected_model": "<車型>" \| "", "apply_hint"?: "..."}` |
 | POST | `/api/models/select` | `{"selected_model": "<車型>" \| "[AUTO]" \| ""}` | 200；`[AUTO]` 或空字串 = 清除（自動偵測） |
-| GET | `/api/experimental_mode` | — | `{"experimental_mode": bool, "available": bool, "confirmed": bool, "reason": "<不能開的原因>" \| ""}` |
-| POST | `/api/experimental_mode` | `{"enabled": bool}` | 200 `{"experimental_mode": bool}`（寫入後實際值）；400；**403** = 不能開（沒有 openpilot 縱向控制、從未發動）；**409** = 只用於尚未確認實驗模式說明；錯誤都是 `{"error": "<原因>"}` |
 | GET | `/api/auto_hold` | — | `{"paused": bool, "available": bool, "holding": bool}` |
 | POST | `/api/auto_hold` | `{"paused": bool}` | 200 同上；400 / 409 `{"error": "<原因>"}` |
 
 - **分支判斷**：opview 以 `/api/init` 的 `branch == "sp"` 判斷是 sunnypilot，「OP 設定」按鈕就改開 sunnylink 網頁，而不是 :5088 網頁。所以 sp 的 `/api/init` **刻意不帶** `dp_dev_dashy`。
 - **sp 車型寫入**：寫 `CarPlatformBundle`（`{**car_list[name], "name": name}`），與設定 → 車輛 → 車型選擇相同，下次發動生效。
-- **實驗模式（2026-11-28 更新）**：
-  - `available` 的判斷比照設定頁：有 alpha long 時看 `AlphaLongitudinalEnabled`，否則看 `CarParamsPersistent.openpilotLongitudinalControl`；從未發動（沒有 CarParamsPersistent）視為不能開。
-  - `reason` 是不能開的原因（可以開時是空字串）。opview 依 `available == false` 把按鈕變灰，按下只顯示 `reason`、不送 POST；實驗模式已經開著時仍可以關。
-  - **不要代替使用者寫入 `ExperimentalModeConfirmed`**。
-  - 細節見 `COMMA_EXPERIMENTAL_ENDPOINT_zh-TW.md`。
-- **相容性**：
-  - 沒有 `available` 的舊版：opview 照舊送 POST，comma 回 409 時顯示原因。
-  - 有 `available` 但沒有 `reason` 的版本：opview 一樣變灰，顯示通用原因。
+- **實驗模式（2026-12-10 移除）**：opview 拿掉實驗模式切換按鈕，`/api/experimental_mode` 與 `common.py` 的實驗模式函式一併移除。分支若還留著舊端點也無妨（opview 不再呼叫）。E2E 改由「動態E2E模式-OSM判定」的 `/api/opview/exp_command` 自動切換。
 - **錯誤訊息**：回應的 `error` 字串 opview 會直接顯示給使用者，請寫中文。
 - **opview 端的保險**：串流連線中，POST 回應的值與要求不同時，opview 最多等 1.5 秒看 `selfdriveState.experimentalMode`，已經切換就算成功（2026-11-30，實車曾出現回應相反但實際已切換）。
 
@@ -585,7 +574,6 @@ webrtcd 有多條執行緒（HTTP、asyncio、libdatachannel），glibc 預設�
 - 不要用 `to_dict()` 整筆送 modelV2 給 opview。
 - 不要在單一分支修改 `system/opview/` 的檔案（改共用來源，再複製到每個分支）。
 - libdatachannel 版不要呼叫 `buffered_amount()`（5.4、8.1）。
-- 不要代替使用者寫入 `ExperimentalModeConfirmed`（7）。
 
 ---
 
@@ -602,7 +590,6 @@ webrtcd 有多條執行緒（HTTP、asyncio、libdatachannel），glibc 預設�
 | 橫向 HUD 裝置狀態、跟車個性、eGPU | D3、D4 |
 | Auto Hold 按鈕 | D5、E3 |
 | 主畫面車型讀寫 | E1 |
-| 實驗模式按鈕（含不能開時變灰） | E2、E4 |
 | 專業模式道路畫面（sp HUD、原版前車三角、方向燈 / 盲點） | 5.2（含 engageable）、C1（leadsV3） |
 | 專業模式除錯區塊、雷達點雲、加速度趨勢、裝置狀態、onroadEvents、錯誤列表 | H1–H4 |
 
@@ -623,7 +610,6 @@ webrtcd 有多條執行緒（HTTP、asyncio、libdatachannel），glibc 預設�
 | roll 來源（專業模式橫向） | `liveParameters` | `vehicleParameters` | 看 `SERVICE_LIST` |
 | onroadEventsSP | 沒有 | 有 | 有才訂閱，沒有送 null |
 | eGPU | `UsbGpuPresent` / `UsbGpuCompiled` | `ChestnutActive` / `ChestnutLoading` | 看參數存不存在（6.2） |
-| CarParams 解析（實驗模式） | `cereal.car` | `opendbc.car.structs.car` | 先試 `cereal.car` |
 
 各分支自己的檔案仍然不同的地方（傳輸層，無法共用）：
 
@@ -659,11 +645,8 @@ curl -s -o /dev/null -w "%{http_code}\n" "http://<comma IP>:5001/schema?services
 # 5. :5088（含 IPv6）
 ss -ltnp | grep 5088          # dp：0.0.0.0:5088 與 [::]:5088；sp：[::]:5088
 curl -s http://<comma IP>:5088/api/init
-curl -s http://<comma IP>:5088/api/experimental_mode       # 要有 available / reason
-curl -g -s "http://[<comma IPv6>]:5088/api/experimental_mode"
 # 6. 語法與測試
 python -m py_compile system/webrtc/webrtcd.py
-pytest dragonpilot/dashy/tests/test_experimental_mode.py                   # dp
 pytest openpilot/system/webrtc/tests/test_opview.py openpilot/sunnypilot/opview/tests/test_opviewd.py   # sp
 ```
 
@@ -711,7 +694,7 @@ opview 端（App → 分享 log；專業模式另有分享報告）：
 | D3 MEM / CPU / TEMP、opviewEgpu | ✓（UsbGpu） | ✓（UsbGpu） | ✓（chestnut） |
 | D4 personality、D5 opviewAutoHold、D6 engageable | ✓ | ✓ | ✓ |
 | E1 車型 | ✓（dashy 原生） | ✓（dashy 原生） | ✓（opviewd） |
-| E2 實驗模式、E3 Auto Hold（`common.py`） | ✓ | ✓ | ✓ |
+| E3 Auto Hold（`common.py`；E2 實驗模式 2026-12-10 移除） | ✓ | ✓ | ✓ |
 | E4 :5088 雙協定 | ✓ | ✓ | ✓ |
 | H1–H4 專業模式除錯通道 | ✓ | ✓ | ✓ |
 | G1 記憶體回收 | n/a | n/a | ✓ |
@@ -723,7 +706,7 @@ opview 端（App → 分享 log；專業模式另有分享報告）：
 驗證方式：
 - 共用模組測試在兩種匯入結構（頂層 `cereal` / 只有 `openpilot.cereal`）下都通過（17 項）。
 - Candy 的 `test_opview.py`（21 項）、`test_opviewd.py`（11 項，IPv6 那項因沙箱沒有 IPv6 略過）用 stub 環境跑過。原本 2 項測試的預期值與現行精簡欄位不符（carState 假資料、cruiseState），已一併更正。
-- dp 的 `test_experimental_mode.py`、`test_auto_hold.py`（8 項）對共用模組跑過；dp webrtcd 的送出、壅塞、tdx 過濾與兩種除錯通道（aiortc / libdatachannel）用假通道測過。
+- dp 的 `test_auto_hold.py` 對共用模組跑過；dp webrtcd 的送出、壅塞、tdx 過濾與兩種除錯通道（aiortc / libdatachannel）用假通道測過。
 - **還沒在實車驗證**；dp 的 `test_stream_session.py` 需要 aiortc，沙箱沒有。
 
 ---

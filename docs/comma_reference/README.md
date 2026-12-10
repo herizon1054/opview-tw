@@ -17,7 +17,6 @@
 |---|---|
 | `webrtcd.py` | `system/webrtc/webrtcd.py`（aiortc 傳輸層） |
 | `serverd.py` | `dragonpilot/dashy/serverd.py`（:5088） |
-| `test_experimental_mode.py` | `dragonpilot/dashy/tests/` |
 | `loggerd.h` | `system/loggerd/loggerd.h`（720p 那一段） |
 | `encoderd.cc` | `system/loggerd/encoderd.cc`（只為 opview 時延後車內鏡頭；`common/params_keys.h` 要加 `IsLiveStreaming`） |
 | `process_config.py` | `system/manager/process_config.py`（`opview_enabled()`） |
