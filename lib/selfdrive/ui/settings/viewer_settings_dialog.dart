@@ -49,6 +49,8 @@ final _logResult = ValueNotifier<String?>(null);
 final _osmLogResult = ValueNotifier<String?>(null);
 
 const _muted = TextStyle(fontSize: 12, color: Colors.white54);
+/// 「試聽」粗體（2026-12-11）
+const _bold = TextStyle(fontWeight: FontWeight.bold);
 const _warnColor = Colors.orangeAccent;
 
 // ---- 說明文字（ⓘ）----
@@ -809,9 +811,9 @@ class _GeminiPageState extends State<_GeminiPage> {
   Widget build(BuildContext context) => ListenableBuilder(listenable: cfg, builder: (context, _) {
     final on = cfg.enabled;
     return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      // 底下的說明 2026-12-11 依使用者拿掉（長按或右上角「？」看說明）
       _Opt(icon: const Icon(Icons.mic_none, color: Color(0xFF4FC3F7)), title: 'Gemini 語音助理',
         help: helpGeminiAssistant,
-        status: on ? '直向在 Auto Hold 下方，橫向全螢幕在左側' : '語音截圖、錄影，問路況、天氣、停車',
         control: _compactSwitch(on, setGeminiAssistant), onTap: () => setGeminiAssistant(!on)),
       if (on && !cfg.hasKey)
         _Opt(icon: const Icon(Icons.vpn_key_outlined, color: _warnColor), indent: true, title: '設定 Gemini 金鑰',
@@ -921,9 +923,15 @@ class _GeminiKeyOptState extends State<_GeminiKeyOpt> {
 }
 
 /// 選項下方的一行結果（試聽結果、最近一次播報）：對齊上一列的名稱，最多兩行（v2.0.12 排版整理）
+/// 開頭是「試聽」的（試聽結果）把「試聽」兩字設粗體（2026-12-11 依使用者：所有「試聽」粗體）
 Widget _resultLine(String text, {bool indent = false}) => Padding(
   padding: EdgeInsets.only(left: (indent ? _indentW : 0) + _iconW, right: 8, bottom: 6),
-  child: Text(text, style: _muted, maxLines: 2, overflow: TextOverflow.ellipsis));
+  child: text.startsWith('試聽')
+      ? Text.rich(TextSpan(style: _muted, children: [
+          TextSpan(text: '試聽', style: _bold),
+          TextSpan(text: text.substring(2)),
+        ]), maxLines: 2, overflow: TextOverflow.ellipsis)
+      : Text(text, style: _muted, maxLines: 2, overflow: TextOverflow.ellipsis));
 
 /// 專業模式子項目的開關（縮排）
 _Opt _proSwitch(ViewerSettings s, String key, IconData icon, String title, bool value, {String? status}) =>
@@ -942,12 +950,12 @@ Widget _compactSwitch(bool value, ValueChanged<bool> onChanged) =>
 
 /// 設定的子頁（2026-12-10 改版：主頁＋8 個子頁）
 enum SettingsPage {
-  display('畫面', Icons.dashboard_outlined),
+  display('行車畫面', Icons.dashboard_outlined),
   alerts('行車提醒', Icons.notifications_active_outlined),
   assist('駕駛輔助（會控制車）', Icons.directions_car_filled_outlined),
   traffic('路況與停車', Icons.traffic_outlined),
-  leaveApp('離開 App 時', Icons.open_in_new),
-  assistant('語音助理', Icons.mic_none),
+  leaveApp('當離開 App 時', Icons.open_in_new),
+  assistant('AI 語音助理', Icons.mic_none),
   notify('通知與啟動', Icons.chat_bubble_outline),
   tools('帳號與工具', Icons.build_outlined);
 
@@ -963,7 +971,7 @@ const _pageIntro = <SettingsPage, String>{
   SettingsPage.assist: '這一頁的功能會改變 openpilot 的行為（送指令給 comma），開啟前請先看說明。',
   SettingsPage.traffic: '交通部 TDX 路況、語音播報與附近停車場。TDX 金鑰在「帳號與工具」。',
   SettingsPage.leaveApp: '切到導航等其他 App 時，opview 要怎麼運作。',
-  SettingsPage.assistant: 'Gemini 語音助理。Gemini 金鑰在「帳號與工具」，說話速度在「行車提醒」。',
+  SettingsPage.assistant: 'AI 語音助理（Gemini）。Gemini 金鑰在「帳號與工具」，說話速度在「行車提醒」。',
   SettingsPage.notify: 'LINE 通知，以及打開 App 時的行為。',
   SettingsPage.tools: '金鑰、App 更新、OP 設定網頁、紀錄分享與關於。',
 };
@@ -1258,7 +1266,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
               options: [for (final m in AutoHoldSoundMode.values) (m, autoHoldSoundLabel(m))],
               onChanged: settings.setAutoHoldSound,
               below: settings.autoHoldSound == AutoHoldSoundMode.mute ? null
-                  : TextButton.icon(icon: const Icon(Icons.volume_up_outlined, size: 18), label: const Text('試聽'),
+                  : TextButton.icon(icon: const Icon(Icons.volume_up_outlined, size: 18), label: const Text('試聽', style: _bold),
                       onPressed: () => playAutoHoldSound(settings.autoHoldSound))),
             ValueListenableBuilder<String?>(valueListenable: lastAutoHoldSoundStatus,
               builder: (context, s, _) => s == null || settings.autoHoldSound == AutoHoldSoundMode.mute
@@ -1278,7 +1286,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
             options: [for (final m in AlertSoundMode.values) (m, alertSoundLabel(m))],
             onChanged: settings.setAlertSound,
             below: settings.alertSound == AlertSoundMode.mute ? null
-                : TextButton.icon(icon: const Icon(Icons.volume_up_outlined, size: 18), label: const Text('試聽'),
+                : TextButton.icon(icon: const Icon(Icons.volume_up_outlined, size: 18), label: const Text('試聽', style: _bold),
                     onPressed: () => playStopGoSound(StopGoKind.leadDepart, settings.alertSound))),
           // 試聽結果：例如「媒體音量 0/15（靜音…）」「手機沒有中文語音資料…」，方便現場判斷沒聲音的原因
           ValueListenableBuilder<String?>(valueListenable: lastAlertSoundStatus,
@@ -1288,7 +1296,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
           // 說話速度：語音助理、起步提醒、TDX 播報共用（2026-12-10 從語音助理移來）
           ListenableBuilder(listenable: GeminiConfig.instance, builder: (context, _) =>
             _choice<double>(context, icon: const Icon(Icons.record_voice_over_outlined), title: '說話速度',
-              status: '語音助理、起步提醒、TDX 播報共用', value: GeminiConfig.instance.speechRate,
+              status: 'AI 語音助理、起步提醒、TDX 播報共用', value: GeminiConfig.instance.speechRate,
               options: [for (final r in speechRateChoices) (r, speechRateLabel(r))],
               onChanged: (v) {
                 GeminiConfig.instance.setSpeechRate(v);
@@ -1392,7 +1400,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
                 control: _compactSwitch(settings.tdxVoice, settings.setTdxVoice),
                 onTap: () => settings.setTdxVoice(!settings.tdxVoice),
                 below: Row(mainAxisSize: MainAxisSize.min, children: [
-                  TextButton.icon(icon: const Icon(Icons.volume_up_outlined, size: 18), label: const Text('試聽'),
+                  TextButton.icon(icon: const Icon(Icons.volume_up_outlined, size: 18), label: const Text('試聽', style: _bold),
                     onPressed: () => playTdxVoice(tdxVoiceSampleSegments)),
                   if (settings.tdxVoice && syn != null && !syn.running)
                     TextButton.icon(icon: const Icon(Icons.refresh, size: 18), label: const Text('重新合成'),

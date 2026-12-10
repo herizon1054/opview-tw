@@ -1,5 +1,5 @@
 // Gemini 語音助理的說明文字（2026-11-24）
-// 設定選項本身直接列在顯示設定的「語音助理」分組（viewer_settings_dialog.dart 的 _GeminiSection），
+// 設定選項本身直接列在顯示設定的「AI 語音助理」子頁（viewer_settings_dialog.dart 的 _GeminiPage；Gemini 金鑰在「帳號與工具」），
 // 不再另開子視窗；這個檔只放 ⓘ 說明文字。
 
 const helpGeminiAssistant = '直向：按 Auto Hold 下方的「AI 語音助理」按鈕；橫向全螢幕：按畫面左側的圓形麥克風鈕，說一句話：\n'
