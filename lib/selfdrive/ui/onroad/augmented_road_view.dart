@@ -237,15 +237,10 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     widget.uiState.addListener(checkAlert);
     system.pipMode.addListener(checkAlert);
     unawaited(FloatWindow.instance.refreshPermission()); // 懸浮窗權限狀態：開設定時重新查（2026-12-10）
-    // 直向時最下方操作列（顯示設定／全螢幕／退出）露出來不被設定頁蓋住（2026-12-11 依使用者）：
-    // 設定頁底部留操作列高度（LIVE 列 18 + 按鈕 64），遮罩透明；點操作列區域 = 關閉設定
-    final portraitBar = _isPortrait(context) && _showRail && widget.showControls && !widget.pip;
     try {
-      await showDialog<void>(context: context,
-          barrierColor: portraitBar ? Colors.transparent : Colors.black54, builder: (ctx) {
+      await showDialog<void>(context: context, builder: (ctx) {
         dialogContext = ctx;
-        return ViewerSettingsDialog(settings: widget.settings!, opHost: widget.opHost,
-            bottomReserve: portraitBar ? _barHeight + 18 : 0);
+        return ViewerSettingsDialog(settings: widget.settings!, opHost: widget.opHost);
       });
     } finally {
       dialogContext = null;

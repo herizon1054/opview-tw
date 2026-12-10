@@ -49,7 +49,7 @@ final _logResult = ValueNotifier<String?>(null);
 final _osmLogResult = ValueNotifier<String?>(null);
 
 const _muted = TextStyle(fontSize: 12, color: Colors.white54);
-/// 「試聽」粗體（2026-12-11）
+/// 「試聽」按鈕粗體，讓按鈕更明顯（2026-12-11 依使用者；結果列與說明不加粗）
 const _bold = TextStyle(fontWeight: FontWeight.bold);
 const _warnColor = Colors.orangeAccent;
 
@@ -377,7 +377,7 @@ const _helpStandstill = '車輛靜止時在畫面上顯示停等時間（分:秒
     '・顯示在道路畫面右側圓形，直向、橫向都有\n'
     '・只在停車中且 openpilot 未啟用時顯示\n'
     '・沒有聲音';
-const _helpAlertSound = '前車起步、綠燈起步提醒要播的聲音，按喇叭圖示可試聽。\n\n'
+const _helpAlertSound = '前車起步、綠燈起步提醒要播的聲音，按「試聽」可以先聽聽看。\n\n'
     '【選項】\n'
     '・靜音（預設）\n'
     '・Google 語音：手機 Google 文字轉語音的台灣中文預設聲音\n'
@@ -460,7 +460,7 @@ const _helpTdxDrop = '國道前方開始回堵、而且比本車慢很多時提�
     '・「TDX 語音播報」開啟時改用語音：「前方 1 公里車速驟降至 30 公里，請提早減速」\n\n'
     '【注意】\n'
     '・關閉只取消聲音，畫面照常顯示';
-const _helpTdxVoice = '用 Google 語音播報前方的 TDX 路況事件與國道回堵，按喇叭圖示可試聽。\n\n'
+const _helpTdxVoice = '用 Google 語音播報前方的 TDX 路況事件與國道回堵，按「試聽」可以先聽聽看。\n\n'
     '【觸發條件】\n'
     '・國道：前方 2 公里、1 公里、500 公尺各播一次\n'
     '・省道：前方 1 公里、500 公尺各播一次\n'
@@ -582,7 +582,7 @@ const _helpTdxTestMode = '開啟停車設定並進入測試模式，可選 10 �
     '【注意】\n'
     '・會消耗 TDX API 額度\n'
     '・測試模式只在這次開啟的停車設定有效，關閉設定視窗後恢復一般模式';
-const _helpAutoHoldSound = 'comma 的自動煞車維持開始煞住車（進入「煞車保持中」）時，手機播一次提示音，按喇叭圖示可試聽。\n\n'
+const _helpAutoHoldSound = 'comma 的自動煞車維持開始煞住車（進入「煞車保持中」）時，手機播一次提示音，按「試聽」可以先聽聽看。\n\n'
     '【選項】\n'
     '・靜音（預設）\n'
     '・Google 語音：「自動煞車維持中」\n'
@@ -923,15 +923,9 @@ class _GeminiKeyOptState extends State<_GeminiKeyOpt> {
 }
 
 /// 選項下方的一行結果（試聽結果、最近一次播報）：對齊上一列的名稱，最多兩行（v2.0.12 排版整理）
-/// 開頭是「試聽」的（試聽結果）把「試聽」兩字設粗體（2026-12-11 依使用者：所有「試聽」粗體）
 Widget _resultLine(String text, {bool indent = false}) => Padding(
   padding: EdgeInsets.only(left: (indent ? _indentW : 0) + _iconW, right: 8, bottom: 6),
-  child: text.startsWith('試聽')
-      ? Text.rich(TextSpan(style: _muted, children: [
-          TextSpan(text: '試聽', style: _bold),
-          TextSpan(text: text.substring(2)),
-        ]), maxLines: 2, overflow: TextOverflow.ellipsis)
-      : Text(text, style: _muted, maxLines: 2, overflow: TextOverflow.ellipsis));
+  child: Text(text, style: _muted, maxLines: 2, overflow: TextOverflow.ellipsis));
 
 /// 專業模式子項目的開關（縮排）
 _Opt _proSwitch(ViewerSettings s, String key, IconData icon, String title, bool value, {String? status}) =>
@@ -988,10 +982,7 @@ class ViewerSettingsDialog extends StatefulWidget {
   final String? Function()? opHost;
   /// 直接打開某一個子頁（測試、從其他地方跳過來用）
   final SettingsPage? initialPage;
-  /// 底部保留的高度（2026-12-11）：opview 直向畫面最下方的操作列（顯示設定／全螢幕／退出）不被設定頁蓋住
-  final double bottomReserve;
-  const ViewerSettingsDialog({super.key, required this.settings, this.opHost, this.initialPage,
-      this.bottomReserve = 0});
+  const ViewerSettingsDialog({super.key, required this.settings, this.opHost, this.initialPage});
 
   @override
   State<ViewerSettingsDialog> createState() => _ViewerSettingsDialogState();
@@ -1647,8 +1638,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
           // 子頁按返回 = 回主頁；主頁按返回 = 關閉設定
           canPop: p == null,
           onPopInvokedWithResult: (didPop, _) { if (!didPop) _go(null); },
-          child: Padding(padding: EdgeInsets.only(bottom: widget.bottomReserve),
-            child: Dialog.fullscreen(child: Scaffold(
+          child: Dialog.fullscreen(child: Scaffold(
             appBar: AppBar(
               titleSpacing: 0,
               leading: p == null
@@ -1670,7 +1660,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
                   ? _mainPage(context, showAutoHold)
                   : ListView(key: PageStorageKey('settings-${p.name}'),
                       padding: const EdgeInsets.fromLTRB(16, 0, 8, 24), children: rows))),
-          ))),
+          )),
         ),
       );
     },
