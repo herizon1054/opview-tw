@@ -1,6 +1,6 @@
 // 手機顯示設定（2026-11-14 重新整理；2026-12-10 依使用者改版：主頁＋8 個子頁）
 //
-// 全螢幕。主頁：常用快速開關（OSM 判定、3D 畫面、懸浮窗、語音助理）＋8 個分類，副標題只寫目前狀態。
+// 全螢幕。主頁：8 個分類（名稱 19、副標題 14，副標題只寫目前狀態；2026-12-11 拿掉快速開關）。
 // 分類（照用途，不照程式模組）：
 //   畫面 → 行車提醒（含停等與起步、說話速度）→ 駕駛輔助（會控制車：OSM 判定、相機辨識、自動煞車維持按鈕）
 //   → 路況與停車 → 離開 App 時（懸浮窗、背景執行）→ 語音助理 → 通知與啟動 → 帳號與工具（金鑰、更新、紀錄、關於）
@@ -693,8 +693,11 @@ class _Opt extends StatelessWidget {
   final Widget? below;
   final VoidCallback? onTap;
   final bool indent;
+  /// 字級（主頁分類列放大用；2026-12-11 依使用者：大項 19、說明 14）
+  final double titleSize;
+  final double statusSize;
   const _Opt({this.icon, required this.title, this.status, this.statusColor, this.help, this.control,
-      this.below, this.onTap, this.indent = false});
+      this.below, this.onTap, this.indent = false, this.titleSize = 15, this.statusSize = 12});
 
   @override
   Widget build(BuildContext context) {
@@ -703,10 +706,10 @@ class _Opt extends StatelessWidget {
           data: const IconThemeData(size: 22), child: icon!)),
       Expanded(child: Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Column(
         mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(title, style: const TextStyle(fontSize: 15)),
+          Text(title, style: TextStyle(fontSize: titleSize)),
           if (status != null && status!.isNotEmpty)
             Text(status!, maxLines: 2, overflow: TextOverflow.ellipsis,
-                style: _muted.copyWith(color: statusColor)),
+                style: _muted.copyWith(fontSize: statusSize, color: statusColor)),
         ]))),
       if (control != null) control!,
     ]));
@@ -845,7 +848,7 @@ class _GeminiPageState extends State<_GeminiPage> {
   });
 }
 
-/// 開關語音助理（主頁快速開關與語音助理頁共用）：開啟時順便要通知權限（Android 13+，錄影完成通知用；只問一次）
+/// 開關語音助理：開啟時順便要通知權限（Android 13+，錄影完成通知用；只問一次）
 void setGeminiAssistant(bool v) {
   GeminiConfig.instance.setEnabled(v);
   if (v) askCaptureNotifyPermission();
@@ -966,7 +969,7 @@ const _pageIntro = <SettingsPage, String>{
 
 /// 手機顯示設定（2026-12-10 依使用者改版）
 ///
-/// 全螢幕；主頁 = 常用快速開關（OSM 判定、3D 畫面、懸浮窗、語音助理）＋8 個分類（副標題只寫目前狀態），
+/// 全螢幕；主頁 = 8 個分類（副標題只寫目前狀態；2026-12-11 拿掉快速開關），
 /// 點分類進子頁。子頁在同一個畫面切換（不另開 route）：系統返回鍵在子頁回主頁、在主頁關閉；
 /// 道路畫面有 comma 警示時自動關閉（augmented_road_view.dart）會一起關掉子頁。
 /// 每列沒有 ⓘ：長按看說明，子頁右上角「？」列出本頁說明。顏色跟隨「介面配色」，駕駛輔助固定警示色。
@@ -976,7 +979,10 @@ class ViewerSettingsDialog extends StatefulWidget {
   final String? Function()? opHost;
   /// 直接打開某一個子頁（測試、從其他地方跳過來用）
   final SettingsPage? initialPage;
-  const ViewerSettingsDialog({super.key, required this.settings, this.opHost, this.initialPage});
+  /// 底部保留的高度（2026-12-11）：opview 直向畫面最下方的操作列（顯示設定／全螢幕／退出）不被設定頁蓋住
+  final double bottomReserve;
+  const ViewerSettingsDialog({super.key, required this.settings, this.opHost, this.initialPage,
+      this.bottomReserve = 0});
 
   @override
   State<ViewerSettingsDialog> createState() => _ViewerSettingsDialogState();
@@ -1154,34 +1160,23 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
   static String _osmDistShort(String v) => switch (v) { 'short' => '短', 'long' => '長', _ => '中' };
 
   Widget _mainPage(BuildContext context, bool showAutoHold) {
-    final cfg = GeminiConfig.instance;
     final warn = assistWarnColor();
+    // 主頁只有 8 個分類（2026-12-11 依使用者拿掉「常用」快速開關與標籤）
     return ListView(key: const PageStorageKey('settings-main'), padding: const EdgeInsets.fromLTRB(12, 4, 8, 16), children: [
-      Padding(padding: const EdgeInsets.fromLTRB(4, 8, 4, 6),
-        child: Text('常用（點一下切換）', style: _muted)),
-      Row(children: [
-        _QuickToggle(icon: Icons.alt_route, label: 'OSM 判定', on: settings.osmExp, warn: true,
-          onTap: () => settings.setOsmExp(!settings.osmExp)),
-        _QuickToggle(icon: Icons.view_in_ar_outlined, label: '3D 畫面', on: settings.objectDetection,
-          onTap: () => settings.setObjectDetection(!settings.objectDetection)),
-        _QuickToggle(icon: Icons.gps_fixed, label: '懸浮窗', on: settings.floatWindow, onTap: () {
-          final v = !settings.floatWindow;
-          settings.setFloatWindow(v);
-          if (v) FloatWindow.instance.requestIfNeeded();
-        }),
-        _QuickToggle(icon: Icons.mic_none, label: '語音助理', on: cfg.enabled,
-          onTap: () => setGeminiAssistant(!cfg.enabled)),
-      ]),
-      const SizedBox(height: 10),
+      const SizedBox(height: 8),
       for (final p in SettingsPage.values)
         Builder(builder: (context) {
           final (text, isWarn) = _summary(p, showAutoHold);
           final assist = p == SettingsPage.assist;
-          // key：測試與日後跳轉用（「語音助理」同時是快速開關文字，不能只靠文字找）
-          return KeyedSubtree(key: ValueKey('settings-cat-${p.name}'), child: _Opt(
-            icon: Icon(p.icon, color: assist ? warn : Theme.of(context).colorScheme.primary),
-            title: p.title, status: text, statusColor: isWarn ? _warnColor : null,
-            control: const Icon(Icons.chevron_right), onTap: () => _go(p)));
+          // key：測試與日後跳轉用
+          // 分類列（2026-12-11 依使用者放大）：名稱 19、狀態 14
+          return KeyedSubtree(key: ValueKey('settings-cat-${p.name}'), child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: _Opt(
+              icon: Icon(p.icon, color: assist ? warn : Theme.of(context).colorScheme.primary),
+              title: p.title, status: text, statusColor: isWarn ? _warnColor : null,
+              titleSize: 19, statusSize: 14,
+              control: const Icon(Icons.chevron_right), onTap: () => _go(p))));
         }),
     ]);
   }
@@ -1635,7 +1630,8 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
           // 子頁按返回 = 回主頁；主頁按返回 = 關閉設定
           canPop: p == null,
           onPopInvokedWithResult: (didPop, _) { if (!didPop) _go(null); },
-          child: Dialog.fullscreen(child: Scaffold(
+          child: Padding(padding: EdgeInsets.only(bottom: widget.bottomReserve),
+            child: Dialog.fullscreen(child: Scaffold(
             appBar: AppBar(
               titleSpacing: 0,
               leading: p == null
@@ -1657,57 +1653,9 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
                   ? _mainPage(context, showAutoHold)
                   : ListView(key: PageStorageKey('settings-${p.name}'),
                       padding: const EdgeInsets.fromLTRB(16, 0, 8, 24), children: rows))),
-          )),
+          ))),
         ),
       );
     },
   );
 }
-
-/// 主頁的常用快速開關：大顆、點一下切換；開啟時用主色（OSM 判定用駕駛輔助警示色）
-class _QuickToggle extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final bool on;
-  final bool warn;
-  final VoidCallback onTap;
-  const _QuickToggle({required this.icon, required this.label, required this.on, required this.onTap, this.warn = false});
-
-  @override
-  Widget build(BuildContext context) {
-    final c = warn ? assistWarnColor() : Theme.of(context).colorScheme.primary;
-    return Expanded(child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 3),
-      child: Semantics(button: true, toggled: on, label: label, child: Material(
-        color: on ? c.withValues(alpha: .22) : Colors.white.withValues(alpha: .06),
-        borderRadius: BorderRadius.circular(14),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(14),
-          onTap: onTap,
-          child: ConstrainedBox(constraints: const BoxConstraints(minHeight: 72), child: Column(
-            mainAxisAlignment: MainAxisAlignment.center, children: [
-              Icon(icon, size: 26, color: on ? c : Colors.white54),
-              const SizedBox(height: 4),
-              Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: on ? c : Colors.white60)),
-              Text(on ? '開' : '關', style: TextStyle(fontSize: 11, color: on ? c : Colors.white38)),
-            ])),
-        ),
-      )),
-    ));
-  }
-}
-
-/// 尚未授權通知存取權：說明後開啟系統設定頁
-Future<void> _askNotificationAccess(BuildContext context) => showDialog<void>(context: context,
-  builder: (ctx) => AlertDialog(
-    title: const Text('需要通知存取權'),
-    content: const Text('opview 需要「通知存取權」才能讀取 LINE 通知。\n\n'
-      '請在接下來的系統設定中找到 opview 並開啟。\n'
-      '若開關無法開啟（Android 13 以上的側載 App），請先到「應用程式資訊 → opview → 右上角選單 → 允許受限制的設定」。'),
-    actions: [
-      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('稍後')),
-      FilledButton(onPressed: () { Navigator.pop(ctx); openNotificationAccessSettings(); },
-        child: const Text('前往設定')),
-    ],
-  ));

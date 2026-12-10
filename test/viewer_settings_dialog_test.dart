@@ -35,14 +35,14 @@ void main() {
   }
 
   for (final (name, size) in [('portrait', const Size(390, 844)), ('landscape', const Size(844, 390))]) {
-    testWidgets('main page: quick toggles and 8 categories, no overflow ($name)', (tester) async {
+    testWidgets('main page: 8 categories only (no quick toggles), no overflow ($name)', (tester) async {
       final settings = await open(tester, size);
       expect(tester.takeException(), isNull);
-      for (final s in ['OSM 判定', '3D 畫面', '懸浮窗', '語音助理']) {
-        expect(find.text(s), findsWidgets, reason: s);
-      }
+      // 2026-12-11：快速開關與「常用」標籤拿掉
+      expect(find.text('OSM 判定'), findsNothing);
+      expect(find.text('3D 畫面'), findsNothing);
       for (final p in SettingsPage.values) {
-        // 用分類列的 key 找（「語音助理」同時是快速開關文字；橫向時下面的分類還沒建立，不能用 .last）
+        // 用分類列的 key 找（橫向時下面的分類還沒建立，要先捲動）
         final row = find.byKey(ValueKey('settings-cat-${p.name}'));
         await tester.scrollUntilVisible(row, 80, scrollable: find.byType(Scrollable).first);
         expect(row, findsOneWidget, reason: p.title);
@@ -79,7 +79,8 @@ void main() {
     await tester.tap(find.byTooltip('返回'));
     await tester.pump();
     expect(find.text('近距離警示'), findsNothing);
-    expect(find.text('常用（點一下切換）'), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings-cat-alerts')), findsOneWidget); // 回到主頁
+    expect(find.text('常用（點一下切換）'), findsNothing); // 2026-12-11 拿掉標籤
     await tester.pumpWidget(const SizedBox.shrink());
     settings.dispose();
   });
