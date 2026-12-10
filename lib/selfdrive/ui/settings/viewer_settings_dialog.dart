@@ -4,7 +4,7 @@
 // 原本寫在副標題的長說明都移到 ⓘ（點了跳出說明視窗），清單本身只留名稱與即時狀態。
 // 說明（ⓘ）的寫法與排版統一由 help_text.dart 規範；每個項目都有 ⓘ。
 // 分組順序（常用到少用）：
-//   畫面 → 行車提醒 → 停等與起步 → 交通部 TDX → 通知 → 啟動 → 工具（OP 設定網頁、連線紀錄）
+//   畫面 → 行車提醒 → 停等與起步 → 懸浮窗 → 交通部 TDX → 通知 → 啟動 → 工具（OP 設定網頁、連線紀錄）
 //
 // 排版規則（v2.0.12 整理）：
 //   ・名稱不手動換行；補充說明（適用車款、顯示位置）放狀態列，一行為主、最多兩行
@@ -24,6 +24,7 @@ import 'gemini_settings_dialog.dart';
 import 'package:opview/services/assistant/gemini_config.dart';
 import 'package:opview/services/assistant/voice_assistant.dart';
 import 'package:opview/services/stop_go_alerts.dart';
+import 'package:opview/services/float_window.dart';
 import 'package:opview/services/alert_sound.dart';
 import 'package:opview/services/app_update.dart';
 import '../onroad/stop_go_overlay.dart' show stopGoSettingIcon;
@@ -383,8 +384,50 @@ const _helpBackground = '切到其他 App 或關閉螢幕時，繼續連線並�
     '【注意】\n'
     '・通知列顯示「opview 背景執行中」，按「停止」可結束\n'
     '・耗電與流量和開著畫面相同\n'
-    '・小米、OPPO 等手機請把 opview 的省電策略設為「無限制」';
-const _helpTdx = '用手機定位向交通部 TDX 抓前方車速、壅塞分級與路況事件。\n\n'
+    '・小米、OPPO 等手機請把 opview 的省電策略設為「無限制」\n'
+    '・開啟「懸浮窗」時，不論這裡開不開，離開 App 都會保持連線（狙擊鏡才有資料）';
+const _helpFloat = '切到導航等其他 App 時，在畫面上層顯示一顆狙擊鏡，不用切回 opview 也看得到前車狀況。\n\n'
+    '【狙擊鏡】\n'
+    '・白色、沒有小車：沒有鎖定前車\n'
+    '・介面主色＋白色小車：已鎖定前車（顏色跟著介面配色）\n'
+    '・紅色：車距小於 20 公尺\n'
+    '・狙擊鏡正下方：車距\n'
+    '・車距下方：前方最近一則 TDX 事件（掉落物、天氣異常、施工、道路管制…）\n\n'
+    '【旁邊的圓】\n'
+    '・停車時顯示停等時間，前車起步 / 綠燈起步時換成起步圖示（3 秒）\n'
+    '・樣式和道路畫面右上角的起步提醒相同\n\n'
+    '【操作】\n'
+    '・拖曳移動，放開自動貼左右邊（位置會記住）\n'
+    '・點一下回到 opview\n\n'
+    '【需要】\n'
+    '・允許「顯示在其他應用程式上層」\n'
+    '・只在 opview 畫面切出去時顯示，主畫面不顯示\n\n'
+    '【注意】\n'
+    '・開啟後離開 App 也保持連線，通知列顯示「opview 背景執行中」\n'
+    '・耗電與流量和開著畫面相同';
+const _helpFloatPermission = 'Android 規定 App 要在其他 App 上層顯示，必須由使用者在系統設定允許。\n\n'
+    '【步驟】\n'
+    '・按這一列開啟系統設定\n'
+    '・找到 opview，開啟「允許顯示在其他應用程式上層」\n'
+    '・返回 opview，這一列會自動消失';
+const _helpFloatSize = '狙擊鏡的大小；旁邊的停等 / 起步圓與狙擊鏡一樣大。\n\n'
+    '【選項】\n'
+    '・小、中（預設）、大';
+const _helpFloatOpacity = '整個懸浮窗的不透明度，數字越小越透明，可以看到下面導航畫面。\n\n'
+    '【範圍】\n'
+    '・30% ～ 100%（預設 90%）';
+const _helpFloatStopGo = '在狙擊鏡旁邊顯示停等計時與起步提醒圖示。\n\n'
+    '【顯示】\n'
+    '・停車時：停等中＋分:秒（不受「車輛停等計時」開關影響）\n'
+    '・前車起步、綠燈起步：取代計時顯示 3 秒，外框白綠閃爍\n\n'
+    '【需要】\n'
+    '・起步圖示要先開「前車起步偵測」或「綠燈起步偵測」';
+const _helpFloatTdx = '在車距下方顯示前方最近一則 TDX 路況事件的標題。\n\n'
+    '【標題】\n'
+    '・掉落物、落石、天氣異常、道路積水、事故、道路封閉、故障車、施工、道路管制、壅塞、災變\n\n'
+    '【需要】\n'
+    '・「TDX 路況顯示」開啟';
+const _helpTdx ='用手機定位向交通部 TDX 抓前方車速、壅塞分級與路況事件。\n\n'
     '【顯示位置】\n'
     '・儀表介面：路況卡\n'
     '・原版介面：上方警示列\n'
@@ -871,7 +914,7 @@ class ViewerSettingsDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([settings, system.pipSupported, system.brightnessSupported, _logResult, devOptionsUnlocked,
+    listenable: Listenable.merge([settings, FloatWindow.instance.permitted, system.pipSupported, system.brightnessSupported, _logResult, devOptionsUnlocked,
       TdxTrafficService.instance.status, OsmUpdater.instance.status, OsmExpService.instance.state,
       ParkingConfig.instance, AppUpdater.instance.state,
       AppUpdater.instance.autoCheckEnabled]),
@@ -1059,6 +1102,49 @@ class ViewerSettingsDialog extends StatelessWidget {
               builder: (context, s, _) => s == null || settings.alertSound == AlertSoundMode.mute
                   ? const SizedBox.shrink()
                   : _resultLine('試聽結果：$s')),
+
+            // ── 懸浮窗（2026-12-10）──
+            const _Section('懸浮窗'),
+            _switch(icon: const Icon(Icons.gps_fixed), title: '啟用懸浮窗', help: _helpFloat,
+              status: !settings.floatWindow ? '離開 opview 時顯示狙擊鏡'
+                  : FloatWindow.instance.permitted.value ? '離開 opview 時顯示狙擊鏡'
+                  : '尚未允許「顯示在其他應用程式上層」',
+              statusColor: settings.floatWindow && !FloatWindow.instance.permitted.value ? _warnColor : null,
+              value: settings.floatWindow, onChanged: (v) {
+                settings.setFloatWindow(v);
+                if (v) {
+                  FloatWindow.instance.refreshPermission().then((ok) {
+                    if (!ok) FloatWindow.instance.openPermission();
+                  });
+                }
+              }),
+            if (settings.floatWindow) ...[
+              if (!FloatWindow.instance.permitted.value)
+                _Opt(icon: const Icon(Icons.layers_outlined), indent: true, title: '顯示在其他應用程式上層',
+                  status: '按一下開啟系統設定，允許 opview', statusColor: _warnColor, help: _helpFloatPermission,
+                  onTap: FloatWindow.instance.openPermission),
+              _Opt(icon: const Icon(Icons.photo_size_select_small), indent: true, title: '大小', help: _helpFloatSize,
+                below: SegmentedButton<int>(
+                  showSelectedIcon: false,
+                  style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                  segments: [
+                    for (var i = 0; i < floatSizeLabels.length; i++)
+                      ButtonSegment(value: i, label: Text(floatSizeLabels[i])),
+                  ],
+                  selected: {settings.floatSize},
+                  onSelectionChanged: (s) => settings.setFloatSize(s.first))),
+              _Opt(icon: const Icon(Icons.opacity), indent: true, title: '不透明度', help: _helpFloatOpacity,
+                below: Row(mainAxisSize: MainAxisSize.min, children: [
+                  SizedBox(width: 44, child: Text('${(settings.floatOpacity * 100).round()}%', style: _muted)),
+                  SizedBox(width: 200, child: Slider(min: .3, max: 1, divisions: 14, value: settings.floatOpacity,
+                    onChanged: settings.setFloatOpacity)),
+                ])),
+              _switch(icon: stopGoSettingIcon(null, size: 22), indent: true, title: '停等計時與起步圖示',
+                help: _helpFloatStopGo, value: settings.floatStopGo, onChanged: settings.setFloatStopGo),
+              _switch(icon: const Icon(Icons.warning_amber_outlined), indent: true, title: '顯示 TDX 事件標題',
+                status: settings.tdx ? null : 'TDX 路況顯示關閉中', help: _helpFloatTdx,
+                value: settings.floatTdx, onChanged: settings.setFloatTdx),
+            ],
 
             // ── 交通部 TDX ──
             const _Section('交通部 TDX'),

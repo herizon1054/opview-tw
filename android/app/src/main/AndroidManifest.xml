@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- 懸浮窗（狙擊鏡，2026-12-10）：離開 opview 時顯示在其他 App 上層，使用者在系統設定開啟（OpviewFloatWindow.kt） -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
 
     <!-- remove permissions leaked by flutter_webrtc (we do not need camera) -->
     <uses-permission android:name="android.permission.CAMERA" tools:node="remove"/>

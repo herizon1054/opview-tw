@@ -466,6 +466,8 @@ class UIState extends ChangeNotifier {
   /// （語音助理「現在在哪條路」用，2026-11-24）；不在路段上為空字串
   String tdxSectionName = '', tdxRoadName = '';
   List<TdxVoiceItem> tdxVoiceItems = const [];
+  /// 懸浮窗用（2026-12-10）：路徑前方的事件（近的在前），TDX 關閉或過期時為空
+  List<TdxVoiceItem> get tdxFloatItems => _tdxAlive ? tdxVoiceItems : const [];
   /// 每次 TDX 更新發出一次（app.dart 的語音播報排程監聽）
   final _tdxUpdates = StreamController<void>.broadcast();
   Stream<void> get tdxUpdates => _tdxUpdates.stream;

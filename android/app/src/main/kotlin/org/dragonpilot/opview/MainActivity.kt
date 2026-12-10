@@ -1007,6 +1007,26 @@ class MainActivity: FlutterActivity() {
         OpviewKeepAliveService.stop(this)
     }
 
+    // ---- 懸浮窗（狙擊鏡，2026-12-10）----
+    // opview 不在畫面上（onStop）且 Dart 端要求時顯示，回到畫面（onStart）收起。見 OpviewFloatWindow.kt
+    private val floatWin by lazy { OpviewFloatWindow(applicationContext) }
+
+    override fun onStop() {
+        super.onStop()
+        if (floatWin.wanted && !isFinishing && !floatWin.showing) {
+            val err = floatWin.show()
+            nativeLog(if (err == null) "懸浮窗：顯示" else "懸浮窗：無法顯示（$err）")
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (floatWin.showing) {
+            floatWin.hide()
+            nativeLog("懸浮窗：回到 App，收起")
+        }
+    }
+
     // Android 13+：前景服務的通知需要通知權限（沒有權限服務照樣運作，只是通知列看不到）。只詢問一次。
     private fun askNotificationPermissionOnce() {
         if (Build.VERSION.SDK_INT < 33) return
@@ -1025,6 +1045,7 @@ class MainActivity: FlutterActivity() {
 
     override fun onDestroy() {
         VoiceAssistant.dispose()
+        floatWin.hide()
         OpviewKeepAliveService.stop(this)
         ObjectDetector.dispose()
         beepClip?.track?.release()
@@ -1395,6 +1416,20 @@ class MainActivity: FlutterActivity() {
                     if (keepAliveWanted) askNotificationPermissionOnce()
                     result.success(true)
                 }
+                // 懸浮窗（2026-12-10）：設定 {wanted, size, opacity, accent, stopGo, tdx}
+                "floatConfig" -> {
+                    (call.arguments as? Map<*, *>)?.let { floatWin.configure(it) }
+                    result.success(true)
+                }
+                // 懸浮窗狀態 {lead, dist, alert, standstill, tdx}（Dart 有變化才送）
+                "floatState" -> {
+                    (call.arguments as? Map<*, *>)?.let { floatWin.update(it) }
+                    result.success(true)
+                }
+                // 是否已允許「顯示在其他應用程式上層」
+                "floatCanDraw" -> result.success(OpviewFloatWindow.canDraw(this))
+                // 開啟「顯示在其他應用程式上層」設定頁
+                "floatOpenPermission" -> result.success(OpviewFloatWindow.openPermission(this))
                 // 預先準備提醒聲音（Dart 在設定變更、App 啟動時呼叫）：{mode, texts}
                 "alertSoundPrepare" -> {
                     val mode = call.argument<String>("mode") ?: "mute"

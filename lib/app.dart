@@ -18,6 +18,7 @@ import 'package:opview/services/connection_manager.dart';
 import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/services/stop_go_alerts.dart';
+import 'package:opview/services/float_window.dart';
 import 'package:opview/services/proximity_alert.dart';
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
 import 'package:opview/services/tdx/tdx_voice.dart';
@@ -110,6 +111,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     StopGoAlerts.instance.configure(greenLight: _settings.greenLightAlert,
         leadDepart: _settings.leadDepartAlert, standstillTimer: _settings.standstillTimer);
     _syncBackgroundWish();
+    _syncFloat();
     prepareStopGoSounds(_settings.alertSound);
     prepareAutoHoldSound(_settings.autoHoldSound);
     if (_settings.tdx && _settings.tdxVoice) prepareTdxVoice();
@@ -140,8 +142,13 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   // 不符合時維持原行為：離開 App 就暫停串流，回來再重連。
   // 2026-11-24（v2.0.14，依使用者：語音都必須能在背景使用）：原本只看起步提醒，
   // 只開 TDX 語音 / 車速驟降 / 近距離警示 / 巡航解除 / 煞車保持提示音時，離開 App 就斷線、不會響。
-  bool get _wantBackground =>
-      _settings.backgroundRun && !_onHome && backgroundSoundWanted(_settings);
+  // 懸浮窗（2026-12-10）開啟時也保持連線：離開 App 後狙擊鏡要有前車 / 停等 / TDX 資料
+  bool get _wantBackground => !_onHome &&
+      ((_settings.backgroundRun && backgroundSoundWanted(_settings)) || _settings.floatWindow);
+
+  /// 懸浮窗：設定開啟且在 opview 畫面才要求 Android 端在離開 App 時顯示（見 float_window.dart）
+  void _syncFloat() => FloatWindow.instance
+      .configure(_settings, wanted: _ready && _settings.floatWindow && !_onHome, state: _uiState);
 
   void _syncBackgroundWish() {
     final want = _wantBackground;
@@ -197,6 +204,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _connectionManager.setStreaming(false);
     _syncTdx();
     _syncBackgroundWish();
+    _syncFloat();
     _updatePipOffer();
   }
 
@@ -207,6 +215,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _connectionManager.setStreaming(true);
     _syncTdx();
     _syncBackgroundWish();
+    _syncFloat();
     _updatePipOffer();
   }
 
@@ -217,6 +226,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _syncBackgroundWish();
     if (mounted) setState(() => _ready = true);
     _syncTdx();
+    _syncFloat();
   }
 
   @override
@@ -311,6 +321,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _noticeSpeed.dispose();
     if (RoadCapture.instance.isRecording) unawaited(RoadCapture.instance.stopRecording(reason: 'App 結束'));
     system.setBackgroundKeepAlive(false);
+    FloatWindow.instance.dispose();
     WidgetsBinding.instance.removeObserver(this);
     ParkingStartup.instance.stop();
     TdxTrafficService.instance.setActive(false, _uiState);
@@ -336,6 +347,8 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     }
     if (state == AppLifecycleState.resumed) {
       ParkingStartup.instance.foreground(true);
+      // 懸浮窗：從系統「顯示在其他應用程式上層」設定頁回來時更新權限狀態
+      unawaited(FloatWindow.instance.refreshPermission());
       if (_autoUpdateTimer?.isActive != true) {
         unawaited(AppUpdater.instance.autoCheck());
         unawaited(OsmUpdater.instance.appOpenCheck(enabled: _settings.osmExp, repo: _settings.osmRepo));

@@ -1,0 +1,199 @@
+// 懸浮窗（狙擊鏡，2026-12-10）— Dart 端
+//
+// 離開 opview 畫面（切到導航等其他 App）時，Android 端（OpviewFloatWindow.kt）在所有 App 上層畫一顆狙擊鏡。
+// 這裡負責：
+//   ・設定（floatConfig）：要不要顯示（設定開啟且在 opview 畫面）、大小、不透明度、介面主色、停等起步 / TDX 開關
+//   ・狀態（floatState）：每 100 ms 從 UIState 算一次，有變化才送
+//       lead  0 未鎖定（白色、沒有小車）/ 1 已鎖定（介面主色＋白色小車）/ 2 車距 < 20 m（紅色，寫死）
+//       dist  車距文字（狙擊鏡正下方），沒有前車為「-- m」
+//       alert 前車起步 / 綠燈起步（3 秒，與道路畫面的起步提醒同一個事件）
+//       standstill 停等計時 m:ss（不看「車輛停等計時」開關；起步提醒出現時由提醒取代）
+//       tdx   最近一則 TDX 事件的標題（掉落物 / 天氣異常 / 施工 / 道路管制…），最多 4 個字
+//   ・權限：「顯示在其他應用程式上層」
+// 懸浮窗開啟時，離開 App 也保持連線（app.dart _wantBackground → 前景服務），否則沒有資料可顯示。
+
+import 'dart:async';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:opview/selfdrive/ui/ui_state.dart';
+import 'package:opview/selfdrive/ui/ui_palette.dart';
+import 'package:opview/services/stop_go_alerts.dart';
+import 'package:opview/services/tdx/tdx_voice.dart' show TdxVoiceItem;
+import 'package:opview/services/viewer_settings.dart';
+
+const _channel = MethodChannel('org.dragonpilot.opview/system');
+
+/// 車距小於這個值狙擊鏡改紅色（m，寫死）
+const floatCloseDist = 20.0;
+
+/// 大小（狙擊鏡直徑 dp）：小 / 中 / 大
+const floatSizes = [56.0, 68.0, 84.0];
+const floatSizeLabels = ['小', '中', '大'];
+
+/// 懸浮窗狀態（純資料，方便測試）
+@immutable
+class FloatState {
+  final int lead;
+  final String dist;
+  final String? alert;
+  final String? standstill;
+  final String? tdx;
+  const FloatState({required this.lead, required this.dist, this.alert, this.standstill, this.tdx});
+
+  Map<String, Object?> toMap() =>
+      {'lead': lead, 'dist': dist, 'alert': alert, 'standstill': standstill, 'tdx': tdx};
+
+  @override
+  bool operator ==(Object other) => other is FloatState && other.lead == lead && other.dist == dist &&
+      other.alert == alert && other.standstill == standstill && other.tdx == tdx;
+  @override
+  int get hashCode => Object.hash(lead, dist, alert, standstill, tdx);
+  @override
+  String toString() => 'FloatState(${toMap()})';
+}
+
+/// 前車狀態：0 未鎖定 / 1 已鎖定 / 2 車距 < 20 m
+int floatLeadLevel(double? d) => d == null || !d.isFinite ? 0 : d < floatCloseDist ? 2 : 1;
+
+/// 車距文字（m，四捨五入到整數；沒有前車為「-- m」）
+String floatDistText(double? d) => d == null || !d.isFinite ? '-- m' : '${d < 0 ? 0 : d.round()} m';
+
+/// TDX 事件標題（懸浮窗用，最多 4 個字）：
+///   1. 危險物、天候、事故的關鍵字（優先序同 tdx_voice.dart）
+///   2. EventType 施工 / 管制（施工的說明常寫「外側車道封閉」，要先認成施工）
+///   3. 其他關鍵字（封閉、故障、施工、管制）
+///   4. EventType 其他種類；都沒有用 TDX 標題前 4 個字
+const _tdxDangerKeywords = <(List<String>, String)>[
+  (['散落物', '掉落物', '落物', '掉落'], '掉落物'),
+  (['落石', '坍方'], '落石'),
+  (['濃霧', '強風', '豪雨', '大雨', '颱風', '天候', '天氣', '能見度', '冰雹', '路面結冰'], '天氣異常'),
+  (['淹水', '積水'], '道路積水'),
+  (['事故', '車禍'], '事故'),
+];
+const _tdxOtherKeywords = <(List<String>, String)>[
+  (['施工', '工程', '修路', '養護'], '施工'),
+  (['管制'], '道路管制'),
+  (['封閉', '封路'], '道路封閉'),
+  (['故障'], '故障車'),
+];
+
+String tdxFloatTitle(TdxVoiceItem e) {
+  final s = '${e.title} ${e.desc}';
+  for (final (words, title) in _tdxDangerKeywords) {
+    if (words.any(s.contains)) return title;
+  }
+  if (e.code == 2) return '施工';
+  if (e.code == 5) return '道路管制';
+  for (final (words, title) in _tdxOtherKeywords) {
+    if (words.any(s.contains)) return title;
+  }
+  final t = switch (e.code) {
+    1 => '事故',
+    2 => '施工',
+    3 => '壅塞',
+    4 => '特殊事件',
+    5 => '道路管制',
+    6 => '災變',
+    _ => e.title.trim().isNotEmpty ? e.title.trim() : '路況',
+  };
+  return t.length <= 4 ? t : t.substring(0, 4);
+}
+
+/// 從 UIState 算懸浮窗狀態
+FloatState floatStateOf(UIState s, {StopGoAlerts? alerts}) {
+  final a = alerts ?? StopGoAlerts.instance;
+  final connected = s.isConnected;
+  final d = connected ? s.leadDistance : null;
+  final kind = connected ? a.activeAlert : null;
+  final sec = connected && kind == null ? a.standstillSecondsAny : null;
+  String? tdx;
+  if (connected) {
+    final items = s.tdxFloatItems;
+    if (items.isNotEmpty) tdx = tdxFloatTitle(items.first);
+  }
+  return FloatState(
+    lead: floatLeadLevel(d),
+    dist: floatDistText(d),
+    alert: kind == null ? null : kind == StopGoKind.greenLight ? 'green' : 'lead',
+    standstill: sec == null ? null : formatStandstill(sec),
+    tdx: tdx,
+  );
+}
+
+class FloatWindow {
+  FloatWindow._();
+  static final FloatWindow instance = FloatWindow._();
+
+  /// 是否已允許「顯示在其他應用程式上層」（設定畫面顯示狀態用）
+  final permitted = ValueNotifier<bool>(false);
+
+  Timer? _timer;
+  UIState? _state;
+  FloatState? _sent;
+  Map<String, Object?>? _sentConfig;
+
+  /// 設定 / 畫面變更（app.dart）：[wanted] = 設定開啟且在 opview 畫面
+  void configure(ViewerSettings st, {required bool wanted, required UIState state}) {
+    _state = state;
+    final cfg = <String, Object?>{
+      'wanted': wanted,
+      'size': floatSizes[st.floatSize.clamp(0, 2)],
+      'opacity': st.floatOpacity,
+      'accent': UiPalette.current.accent.toARGB32(),
+      'stopGo': st.floatStopGo,
+      'tdx': st.floatTdx,
+    };
+    if (!mapEquals(cfg, _sentConfig)) {
+      _sentConfig = cfg;
+      unawaited(_invoke('floatConfig', cfg));
+    }
+    if (wanted) {
+      _timer ??= Timer.periodic(const Duration(milliseconds: 100), (_) => _push());
+      _push();
+      unawaited(refreshPermission());
+    } else {
+      _timer?.cancel();
+      _timer = null;
+      _sent = null;
+    }
+  }
+
+  void _push() {
+    final s = _state;
+    if (s == null) return;
+    final f = floatStateOf(s);
+    if (f == _sent) return;
+    _sent = f;
+    unawaited(_invoke('floatState', f.toMap()));
+  }
+
+  Future<bool> refreshPermission() async {
+    try {
+      permitted.value = await _channel.invokeMethod<bool>('floatCanDraw') ?? false;
+    } on PlatformException {
+      permitted.value = false;
+    } on MissingPluginException {
+      permitted.value = false;
+    }
+    return permitted.value;
+  }
+
+  Future<void> openPermission() => _invoke('floatOpenPermission', null);
+
+  void dispose() {
+    _timer?.cancel();
+    _timer = null;
+    unawaited(_invoke('floatConfig', {'wanted': false}));
+    _sentConfig = null;
+  }
+
+  Future<void> _invoke(String method, Object? args) async {
+    try {
+      await _channel.invokeMethod(method, args);
+    } on PlatformException {
+      // best-effort
+    } on MissingPluginException {
+      // 測試 / 非 Android
+    }
+  }
+}

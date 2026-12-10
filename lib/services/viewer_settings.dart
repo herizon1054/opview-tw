@@ -66,6 +66,17 @@ class ViewerSettings extends ChangeNotifier {
   bool standstillTimer = false;
   AlertSoundMode alertSound = AlertSoundMode.mute; // 預設靜音
   bool backgroundRun = true; // 背景執行：離開 App 時保留連線與所有語音 / 提示音（見 backgroundSoundWanted、app.dart _wantBackground）
+  // 懸浮窗（狙擊鏡，2026-12-10）：離開 opview 時在其他 App 上層顯示前車鎖定 / 車距 / 停等與起步 / TDX 事件
+  // （lib/services/float_window.dart、android OpviewFloatWindow.kt）。開啟時離開 App 也保持連線
+  bool floatWindow = false;
+  /// 大小：0 小、1 中（預設）、2 大
+  int floatSize = 1;
+  /// 不透明度 0.3–1.0
+  double floatOpacity = .9;
+  /// 狙擊鏡旁顯示停等計時與起步圖示
+  bool floatStopGo = true;
+  /// 車距下方顯示 TDX 事件標題
+  bool floatTdx = true;
   bool lineNotify = false; // 直向下方顯示 LINE 通知（需通知存取權）
   bool rainbowPath = false; // 彩虹模式：儀表介面的行駛路徑改為流動彩虹色
   bool hideHudCard = false; // 儀表介面不顯示儀表卡片（直向空間讓給 LINE / 停車）
@@ -127,6 +138,11 @@ class ViewerSettings extends ChangeNotifier {
     final snd = prefs.getString('viewer_alert_sound');
     alertSound = AlertSoundMode.values.firstWhere((e) => e.name == snd, orElse: () => AlertSoundMode.mute);
     backgroundRun = prefs.getBool('viewer_background_run') ?? true;
+    floatWindow = prefs.getBool('viewer_float_window') ?? false;
+    floatSize = (prefs.getInt('viewer_float_size') ?? 1).clamp(0, 2);
+    floatOpacity = (prefs.getDouble('viewer_float_opacity') ?? .9).clamp(.3, 1.0).toDouble();
+    floatStopGo = prefs.getBool('viewer_float_stop_go') ?? true;
+    floatTdx = prefs.getBool('viewer_float_tdx') ?? true;
     lineNotify = prefs.getBool('viewer_line_notify') ?? false;
     rainbowPath = prefs.getBool('viewer_rainbow_path') ?? false;
     hideHudCard = prefs.getBool('viewer_hide_hud_card') ?? false;
@@ -277,6 +293,21 @@ class ViewerSettings extends ChangeNotifier {
   }
   void setBackgroundRun(bool value) {
     backgroundRun = value; _prefs?.setBool('viewer_background_run', value); notifyListeners();
+  }
+  void setFloatWindow(bool value) {
+    floatWindow = value; _prefs?.setBool('viewer_float_window', value); notifyListeners();
+  }
+  void setFloatSize(int value) {
+    floatSize = value.clamp(0, 2); _prefs?.setInt('viewer_float_size', floatSize); notifyListeners();
+  }
+  void setFloatOpacity(double value) {
+    floatOpacity = value.clamp(.3, 1.0).toDouble(); _prefs?.setDouble('viewer_float_opacity', floatOpacity); notifyListeners();
+  }
+  void setFloatStopGo(bool value) {
+    floatStopGo = value; _prefs?.setBool('viewer_float_stop_go', value); notifyListeners();
+  }
+  void setFloatTdx(bool value) {
+    floatTdx = value; _prefs?.setBool('viewer_float_tdx', value); notifyListeners();
   }
   void setPip(bool value) {
     pictureInPicture = value; _prefs?.setBool('viewer_pip', value); notifyListeners();

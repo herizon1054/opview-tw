@@ -77,6 +77,10 @@ class StopGoAlerts extends ChangeNotifier {
   double? get standstillSeconds =>
       standstillTimerEnabled && _standstill && _standstillSince != null ? _now - _standstillSince! : null;
 
+  /// 停等計時（秒），不看「車輛停等計時」開關；懸浮窗用（2026-12-10）。不在停等時 null
+  double? get standstillSecondsAny =>
+      _standstill && _standstillSince != null ? _now - _standstillSince! : null;
+
   // 偵測狀態
   double? _lastUpdate;
   double? _lastMovingAt;
