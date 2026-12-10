@@ -143,8 +143,17 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   // 2026-11-24（v2.0.14，依使用者：語音都必須能在背景使用）：原本只看起步提醒，
   // 只開 TDX 語音 / 車速驟降 / 近距離警示 / 巡航解除 / 煞車保持提示音時，離開 App 就斷線、不會響。
   // 懸浮窗（2026-12-10）開啟時也保持連線：離開 App 後狙擊鏡要有前車 / 停等 / TDX 資料
+  // 動態E2E模式-OSM判定（2026-12-10 依使用者）開啟時也保持連線：切到背景時 OSM 判定與小模型號誌辨識照常執行、
+  // 照常切換 comma 的實驗模式（背景辨識的驅動見 augmented_road_view.dart _bgSyncTimer）
   bool get _wantBackground => !_onHome &&
-      ((_settings.backgroundRun && backgroundSoundWanted(_settings)) || _settings.floatWindow);
+      ((_settings.backgroundRun && backgroundSoundWanted(_settings)) || _settings.floatWindow || _settings.osmExp);
+
+  /// 背景保持連線的原因（log 用）
+  List<String> get _backgroundReasons => [
+    if (_settings.backgroundRun) ...backgroundSoundList(_settings),
+    if (_settings.floatWindow) '懸浮窗',
+    if (_settings.osmExp) '動態E2E模式-OSM判定',
+  ];
 
   /// 懸浮窗：設定開啟且在 opview 畫面才要求 Android 端在離開 App 時顯示（見 float_window.dart）
   void _syncFloat() => FloatWindow.instance
@@ -161,7 +170,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     if (_inBackground) return;
     _inBackground = true;
     _connectionManager.backgroundMode = true;
-    debugPrint('[opview] 背景執行：保持連線，語音 / 提示音照常播放（${backgroundSoundList(_settings).join('、')}）');
+    debugPrint('[opview] 背景執行：保持連線（${_backgroundReasons.join('、')}）');
   }
 
   void _leaveBackground() {

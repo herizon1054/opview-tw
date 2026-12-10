@@ -189,3 +189,12 @@ workflow `build.yml`：每月 2 日 19:17 UTC 下載 Geofabrik taiwan-latest →
 - 上下重疊在剛啟動 / GPS 中斷時只能靠「任一層號誌＋車速 < 80」或相機；高架塞車時底下有號誌會進實驗模式。
 - OSM 號誌標記不完整的路口會漏；「也包含沒有號誌標記的路口」可補，但會更常進實驗模式。
 - 手機 GPS 在高樓間可能飄 20–30 m，平行側車道可能比錯；請用收集的記錄評估。
+
+## 背景執行（2026-12-10）
+
+切到其他 App（例如導航）或關閉螢幕時，OSM 判定與號誌辨識照常執行、照常切換 comma 的 E2E。
+
+- **保持連線**：`app.dart` 的 `_wantBackground` 納入 `osmExp`；開啟時離開 App 一律啟動 `OpviewKeepAliveService`（connectedDevice＋location，GPS 在背景照常更新），不受「背景執行」開關與聲音提醒影響。log：`背景執行：保持連線（…、動態E2E模式-OSM判定）`。
+- **背景驅動辨識**：`_syncDetection` 原本只在 `build` 呼叫；背景不會 build，OSM 需要相機（`wantsCamera`）時沒有人啟動背景號誌偵測。`augmented_road_view.dart` 新增 `_bgSyncTimer`（500 ms），App 不在前景（`lifecycleState` 為 paused / hidden / detached）時改由計時器呼叫 `_syncDetection`。
+- **背景一律小模型**：背景看不到畫面，`model3d = _model3d && _appVisible`；開了 3D 道路畫面時，背景改走 signalOnly（Lite1 太慢退 Lite0、只偵測號誌），不需要相機時停止辨識；回前景下一次 build 自動切回 3D。
+- `inactive`（通知欄拉下、系統對話框）仍算看得到畫面，不切換。

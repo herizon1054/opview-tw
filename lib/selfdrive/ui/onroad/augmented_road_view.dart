@@ -88,6 +88,9 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   late bool _showRail;
   bool _showDetails = false;
   Timer? _freshnessTimer;
+  /// 切到背景時驅動辨識 / OSM 同步（2026-12-10）：背景不會 build，_syncDetection 原本只在 build 呼叫，
+  /// OSM 判定需要相機時（前方有號誌）沒有人啟動小模型辨識。背景每 500 ms 改由這裡呼叫
+  Timer? _bgSyncTimer;
 
   // -- 自動進入全螢幕（顯示設定）--
   // 連線（false→true）或剛開啟此設定時排程；畫面資料開始更新後倒數 3 秒收起側欄。
@@ -193,6 +196,9 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     super.initState();
     _showRail = widget.initialRailVisible;
     // Watchdog runs on the phone, with no polling or network requests.
+    _bgSyncTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (mounted && !widget.pip && !_appVisible) _syncDetection(LandscapeHud.off);
+    });
     _freshnessTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted && _stale) setState(() {});
     });
@@ -203,6 +209,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   @override
   void dispose() {
     _freshnessTimer?.cancel();
+    _bgSyncTimer?.cancel();
     _autoFsTimer?.cancel();
     _releaseLandscape(); // 離開 opview 畫面（回主畫面）時恢復可直向
     if (!widget.pip) {
@@ -357,13 +364,21 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   bool get _model3d => (widget.settings?.objectDetection ?? false) && !(widget.settings?.debugMode ?? false) &&
       !ObjectDetectionService.instance.failed;
 
+  /// opview 畫面看得到（前景，或只是被通知欄 / 對話框暫時蓋住）；切到其他 App、關螢幕為 false
+  bool get _appVisible {
+    final st = WidgetsBinding.instance.lifecycleState;
+    return st == null || st == AppLifecycleState.resumed || st == AppLifecycleState.inactive;
+  }
+
   void _syncDetection(LandscapeHud style) {
     final s = widget.settings;
-    final want = _model3d && s != null && !_stale && widget.videoRenderer != null;
+    // 背景（2026-12-10）：看不到 3D 畫面，3D 辨識不跑；OSM 需要相機時改用背景號誌偵測（小模型），回前景自動切回 3D
+    final model3d = _model3d && _appVisible;
+    final want = model3d && s != null && !_stale && widget.videoRenderer != null;
     final svc = ObjectDetectionService.instance;
     // 背景號誌偵測（2026-12-08）：3D 道路畫面沒開、OSM 實驗模式需要相機時（前方 200 m 有號誌、或上下重疊），只偵測號誌框
     // （固定寬畫幅推論 2 次、Lite1 太慢退 Lite0；不畫 3D、不改任何顯示設定；見 object_detection.dart _signalOnly）
-    final bg = !_model3d && (s?.osmExp ?? false) && OsmExpService.instance.wantsCamera;
+    final bg = !model3d && (s?.osmExp ?? false) && OsmExpService.instance.wantsCamera;
     if (bg) {
       svc.ensure(s != null && !_stale && widget.videoRenderer != null, signalOnly: true, state: widget.uiState,
           track: _videoTrack, accel: s?.detectorAccel);
@@ -371,7 +386,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
       svc.ensure(want, enabled: s?.objectDetection ?? false, state: widget.uiState, track: _videoTrack,
           accel: s?.detectorAccel, mode: s?.detectorMode, model: s?.detectorModel, signals: true); // 紅綠燈路口偵測：一律開啟（2026-11-24 依使用者，不再有顯示設定）
     }
-    svc.monitor3d(_model3d); // 3D 畫面顯示中：監看每格繪製時間
+    svc.monitor3d(model3d); // 3D 畫面顯示中：監看每格繪製時間
     // 動態E2E模式-OSM判定（2026-12-08）：連上 comma 就執行（不需要道路畫面）
     OsmExpService.instance.ensure((s?.osmExp ?? false) && widget.uiState.isConnected, host: widget.opHost?.call(),
         ui: widget.uiState, osmRepo: s?.osmRepo, enterProfile: s?.osmEnterDist);
