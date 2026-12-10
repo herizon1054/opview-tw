@@ -230,7 +230,10 @@ class ObjectDetector private constructor(private val context: Context) {
             val pi = context.packageManager.getPackageInfo(context.packageName, 0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
         } catch (_: Throwable) { 0L }
-        "$ver|${Build.FINGERPRINT}|npu4" // npu3：v2.0.13 改了 NPU 候選（指定加速器）與 CPU×4 選法；npu4：GPU 要比 CPU 快 10%，舊的比速結果作廢
+        // npu3：v2.0.13 改了 NPU 候選（指定加速器）與 CPU×4 選法；npu4：GPU 要比 CPU 快 10%，舊的比速結果作廢；
+        // npu5（2026-12-10）：GPU 要比 CPU 快 20%。App 版本號沒變（2.0.17），不換這個標記就會一直用舊的「已記住」結果
+        //   （實車 12-10 SM6115 仍顯示 GPU 235／CPU 262「已記住」→ 仍用 GPU、背景偵測時畫面卡）
+        "$ver|${Build.FINGERPRINT}|npu5"
     }
     /// 比速 / 失敗紀錄的快取鍵：App 版本 + 系統版本 + 辨識模型（v2.0.13：不同模型速度不同，分開記）
     private val cacheKey: String get() = "$baseKey|${loadedModel ?: DEFAULT_MODEL}"
