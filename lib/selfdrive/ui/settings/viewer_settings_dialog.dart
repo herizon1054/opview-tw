@@ -1659,3 +1659,17 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
     },
   );
 }
+
+/// 尚未授權通知存取權：說明後開啟系統設定頁
+Future<void> _askNotificationAccess(BuildContext context) => showDialog<void>(context: context,
+  builder: (ctx) => AlertDialog(
+    title: const Text('需要通知存取權'),
+    content: const Text('opview 需要「通知存取權」才能讀取 LINE 通知。\n\n'
+      '請在接下來的系統設定中找到 opview 並開啟。\n'
+      '若開關無法開啟（Android 13 以上的側載 App），請先到「應用程式資訊 → opview → 右上角選單 → 允許受限制的設定」。'),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('稍後')),
+      FilledButton(onPressed: () { Navigator.pop(ctx); openNotificationAccessSettings(); },
+        child: const Text('前往設定')),
+    ],
+  ));
