@@ -2,7 +2,7 @@
 //
 // 設定「記錄判斷資料」或「只收集資料」開啟時，每次功能啟動（進入道路畫面、連上 comma）建立一個資料夾：
 //   手機 Android/data/org.dragonpilot.opview/files/osm_logs/<開始時間>/exp.jsonl（每行一筆 JSON，最多保留 [keepSessions] 次）
-// 分享（2026-12-10 依使用者）：顯示設定 → 工具 →「OSM 判定記錄」選幾次記錄，打包成 zip
+// 分享（2026-12-10 依使用者）：顯示設定 → 帳號與工具 →「OSM 判定記錄」選幾次記錄，打包成 zip
 //   （Android 10 以上存到「下載/opview/opview-osm-*.zip」再開分享選單；見 MainActivity.shareZip）。
 //   也可以用檔案管理員或 USB 從上面的資料夾取出。
 //

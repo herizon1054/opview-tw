@@ -29,7 +29,7 @@
 
 資料來源是 `UIState.tdxFloatItems`（= TDX 語音播報用的 `tdxVoiceItems`，路徑前方、近的在前；TDX 關閉或超過 10 秒沒更新為空）。
 
-## 顯示設定 → 懸浮窗
+## 顯示設定 → 離開 App 時 → 懸浮窗
 
 | 項目 | 預設 | 說明 |
 |---|---|---|
@@ -60,7 +60,7 @@
 | `lib/services/stop_go_alerts.dart` | `standstillSecondsAny`（不看停等計時開關） |
 | `lib/selfdrive/ui/ui_state.dart` | `tdxFloatItems` |
 | `lib/app.dart` | `_wantBackground` 納入懸浮窗、`_syncFloat`、回前景更新權限 |
-| `lib/selfdrive/ui/settings/viewer_settings_dialog.dart` | 「懸浮窗」分組與 ⓘ 說明；「背景執行」說明補一行 |
+| `lib/selfdrive/ui/settings/viewer_settings_dialog.dart` | 「懸浮窗」設定與說明（2026-12-10 設定改版後在「離開 App 時」子頁）；「背景執行」說明補一行 |
 | `test/float_window_test.dart` | 新增：分級、車距、TDX 標題、狀態 |
 
 ## 驗證

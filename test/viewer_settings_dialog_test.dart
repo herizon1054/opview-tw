@@ -1,4 +1,4 @@
-// 顯示設定（2026-11-14 重新整理）：分組、說明改成 ⓘ 按鈕、窄螢幕不溢出
+// 顯示設定（2026-11-14 重新整理；2026-12-10 改版：主頁＋8 個子頁、長按看說明、值靠右）
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,39 +20,70 @@ void main() {
     system.brightnessSupported.value = false;
   });
 
-  Future<ViewerSettings> open(WidgetTester tester, Size size) async {
+  Future<ViewerSettings> open(WidgetTester tester, Size size, {SettingsPage? page, ViewerSettings? use}) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(() { tester.view.resetPhysicalSize(); tester.view.resetDevicePixelRatio(); });
-    final settings = ViewerSettings();
-    await settings.load();
+    final settings = use ?? ViewerSettings();
+    if (use == null) await settings.load();
     system.brightnessSupported.value = true;
     await tester.pumpWidget(MaterialApp(theme: ThemeData.dark(),
-        home: Scaffold(body: ViewerSettingsDialog(settings: settings, opHost: () => '192.168.1.10'))));
+        home: Scaffold(body: ViewerSettingsDialog(key: ValueKey(page), settings: settings, opHost: () => '192.168.1.10',
+            initialPage: page))));
     await tester.pump();
     return settings;
   }
 
   for (final (name, size) in [('portrait', const Size(390, 844)), ('landscape', const Size(844, 390))]) {
-    testWidgets('grouped, no overflow ($name)', (tester) async {
+    testWidgets('main page: quick toggles and 8 categories, no overflow ($name)', (tester) async {
       final settings = await open(tester, size);
       expect(tester.takeException(), isNull);
-      for (final s in ['畫面', '行車提醒', '停等與起步', '交通部 TDX', '通知', '啟動', '工具']) {
-        expect(find.text(s), findsOneWidget, reason: s);
+      for (final s in ['OSM 判定', '3D 畫面', '懸浮窗', '語音助理']) {
+        expect(find.text(s), findsWidgets, reason: s);
       }
-      // 長說明不再直接列在清單上
+      for (final p in SettingsPage.values) {
+        await tester.scrollUntilVisible(find.text(p.title), 80, scrollable: find.byType(Scrollable).first);
+        expect(find.text(p.title), findsWidgets, reason: p.title); // 「語音助理」同時是快速開關與分類
+      }
+      // 長說明不直接列在清單上
       expect(find.textContaining('模型信心度'), findsNothing);
       expect(find.textContaining('省電策略'), findsNothing);
+      // 沒有 ⓘ 按鈕
+      expect(find.byIcon(Icons.info_outline), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      settings.dispose();
+    });
+
+    testWidgets('every sub-page renders without overflow ($name)', (tester) async {
+      final settings = ViewerSettings();
+      await settings.load();
+      settings.setTestMode(true); // 顯示全部選項
+      for (final p in SettingsPage.values) {
+        await open(tester, size, page: p, use: settings);
+        expect(tester.takeException(), isNull, reason: p.title);
+        expect(find.text(p.title), findsOneWidget, reason: p.title); // 標題列
+      }
       await tester.pumpWidget(const SizedBox.shrink());
       settings.dispose();
     });
   }
 
-  testWidgets('info button shows the description; row tap toggles the switch', (tester) async {
+  testWidgets('tap a category opens the sub-page; back returns to the main page', (tester) async {
     final settings = await open(tester, const Size(390, 844));
-    final info = find.byTooltip('說明：近距離警示');
-    await tester.ensureVisible(info);
-    await tester.tap(info);
+    await tester.tap(find.text('行車提醒'));
+    await tester.pump();
+    expect(find.text('近距離警示'), findsOneWidget);
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pump();
+    expect(find.text('近距離警示'), findsNothing);
+    expect(find.text('常用（點一下切換）'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    settings.dispose();
+  });
+
+  testWidgets('long-press shows the description; row tap toggles the switch', (tester) async {
+    final settings = await open(tester, const Size(390, 844), page: SettingsPage.alerts);
+    await tester.longPress(find.text('近距離警示'));
     await tester.pumpAndSettle();
     // 說明一行一個 Text；12-01 加了低速條件，「模型信心度」出現在一般與低速兩行
     expect(find.textContaining('模型信心度 0.2 以上'), findsOneWidget);
@@ -62,13 +93,11 @@ void main() {
     expect(find.textContaining('模型信心度'), findsNothing);
 
     expect(settings.proximityAlert, isFalse);
-    await tester.ensureVisible(find.text('近距離警示'));
     await tester.tap(find.text('近距離警示'));
     await tester.pump();
     expect(settings.proximityAlert, isTrue);
 
     expect(settings.disengageAlert, isFalse); // 預設關閉
-    await tester.ensureVisible(find.text('巡航解除提示'));
     await tester.tap(find.text('巡航解除提示'));
     await tester.pump();
     expect(settings.disengageAlert, isTrue);
@@ -76,23 +105,65 @@ void main() {
     settings.dispose();
   });
 
+  testWidgets('page help (?) lists the items of the page', (tester) async {
+    final settings = await open(tester, const Size(390, 844), page: SettingsPage.alerts);
+    await tester.tap(find.byTooltip('本頁說明'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('長按任何一項'), findsOneWidget);
+    expect(find.text('近距離警示'), findsWidgets);
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    settings.dispose();
+  });
+
+  testWidgets('choice rows show the value on the right and pick from a list', (tester) async {
+    final settings = await open(tester, const Size(390, 844), page: SettingsPage.display);
+    expect(find.text('儀表介面'), findsOneWidget);
+    await tester.tap(find.text('介面樣式'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('原版介面'));
+    await tester.pumpAndSettle();
+    expect(settings.layout, ViewerLayout.classic);
+    await tester.pumpWidget(const SizedBox.shrink());
+    settings.dispose();
+  });
+
   testWidgets('auto hold options: hidden until comma reports support; test mode shows everything', (tester) async {
-    final settings = await open(tester, const Size(390, 844));
+    final settings = ViewerSettings();
+    await settings.load();
     settings.setTdx(false);
-    await tester.pump();
-    expect(find.text('自動煞車維持按鈕'), findsNothing);
+    await open(tester, const Size(390, 844), page: SettingsPage.alerts, use: settings);
     expect(find.text('自動煞車維持提示音'), findsNothing);
+    await open(tester, const Size(390, 844), page: SettingsPage.assist, use: settings);
+    expect(find.text('自動煞車維持按鈕'), findsNothing);
+    await open(tester, const Size(390, 844), page: SettingsPage.traffic, use: settings);
     expect(find.text('國道車速驟降提醒'), findsNothing); // TDX 關閉時平常不顯示
+
     settings.setAutoHoldSupported(true);
-    await tester.pump();
-    expect(find.text('自動煞車維持按鈕'), findsOneWidget);
+    await open(tester, const Size(390, 844), page: SettingsPage.alerts, use: settings);
     expect(find.text('自動煞車維持提示音'), findsOneWidget);
+    await open(tester, const Size(390, 844), page: SettingsPage.assist, use: settings);
+    expect(find.text('自動煞車維持按鈕'), findsOneWidget);
+
     settings.setAutoHoldSupported(false);
     settings.setTestMode(true);
-    await tester.pump();
+    await open(tester, const Size(390, 844), page: SettingsPage.assist, use: settings);
     expect(find.text('自動煞車維持按鈕'), findsOneWidget);
+    await open(tester, const Size(390, 844), page: SettingsPage.traffic, use: settings);
     expect(find.text('國道車速驟降提醒'), findsOneWidget);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    settings.dispose();
+  });
+
+  testWidgets('voice assistant page has no "試說一句"; speech rate moved to alerts', (tester) async {
+    final settings = await open(tester, const Size(390, 844), page: SettingsPage.assistant);
+    expect(find.text('試說一句'), findsNothing);
+    expect(find.text('說話速度'), findsNothing);
+    await open(tester, const Size(390, 844), page: SettingsPage.alerts, use: settings);
+    await tester.scrollUntilVisible(find.text('說話速度'), 80, scrollable: find.byType(Scrollable).first);
+    expect(find.text('說話速度'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     settings.dispose();
   });

@@ -201,7 +201,7 @@ workflow `build.yml`：每月 2 日 19:17 UTC 下載 Geofabrik taiwan-latest →
 
 ## 分享記錄（2026-12-10）
 
-顯示設定 → 工具 →「OSM 判定記錄」→「分享 OSM 記錄」：列出 `osm_logs/` 所有記錄（新的在前、顯示時間與大小、記錄中標示），勾選後打包成一個 zip（內含 `<開始時間>/exp.jsonl`）。
+顯示設定 → 帳號與工具 →「OSM 判定記錄」→「分享 OSM 記錄」：列出 `osm_logs/` 所有記錄（新的在前、顯示時間與大小、記錄中標示），勾選後打包成一個 zip（內含 `<開始時間>/exp.jsonl`）。
 
 - Android 10 以上：存到「下載/opview/opview-osm-<時間>.zip」再開分享選單（MediaStore，不需權限；`opview-osm-*` 只留 3 天內）。
 - Android 9 以下：存到 App 外部資料夾，畫面顯示路徑。
