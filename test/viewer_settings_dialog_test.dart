@@ -42,7 +42,8 @@ void main() {
         expect(find.text(s), findsWidgets, reason: s);
       }
       for (final p in SettingsPage.values) {
-        await tester.scrollUntilVisible(find.text(p.title), 80, scrollable: find.byType(Scrollable).first);
+        // 「語音助理」同時是快速開關與分類：捲動時用最後一個（分類那一列）
+        await tester.scrollUntilVisible(find.text(p.title).last, 80, scrollable: find.byType(Scrollable).first);
         expect(find.text(p.title), findsWidgets, reason: p.title); // 「語音助理」同時是快速開關與分類
       }
       // 長說明不直接列在清單上
