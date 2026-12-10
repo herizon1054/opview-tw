@@ -42,9 +42,11 @@ void main() {
         expect(find.text(s), findsWidgets, reason: s);
       }
       for (final p in SettingsPage.values) {
-        // 「語音助理」同時是快速開關與分類：捲動時用最後一個（分類那一列）
-        await tester.scrollUntilVisible(find.text(p.title).last, 80, scrollable: find.byType(Scrollable).first);
-        expect(find.text(p.title), findsWidgets, reason: p.title); // 「語音助理」同時是快速開關與分類
+        // 用分類列的 key 找（「語音助理」同時是快速開關文字；橫向時下面的分類還沒建立，不能用 .last）
+        final row = find.byKey(ValueKey('settings-cat-${p.name}'));
+        await tester.scrollUntilVisible(row, 80, scrollable: find.byType(Scrollable).first);
+        expect(row, findsOneWidget, reason: p.title);
+        expect(find.descendant(of: row, matching: find.text(p.title)), findsOneWidget, reason: p.title);
       }
       // 長說明不直接列在清單上
       expect(find.textContaining('模型信心度'), findsNothing);

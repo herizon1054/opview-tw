@@ -1177,10 +1177,11 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
         Builder(builder: (context) {
           final (text, isWarn) = _summary(p, showAutoHold);
           final assist = p == SettingsPage.assist;
-          return _Opt(
+          // key：測試與日後跳轉用（「語音助理」同時是快速開關文字，不能只靠文字找）
+          return KeyedSubtree(key: ValueKey('settings-cat-${p.name}'), child: _Opt(
             icon: Icon(p.icon, color: assist ? warn : Theme.of(context).colorScheme.primary),
             title: p.title, status: text, statusColor: isWarn ? _warnColor : null,
-            control: const Icon(Icons.chevron_right), onTap: () => _go(p));
+            control: const Icon(Icons.chevron_right), onTap: () => _go(p)));
         }),
     ]);
   }
