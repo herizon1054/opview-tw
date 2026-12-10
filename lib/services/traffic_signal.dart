@@ -173,7 +173,7 @@ class TrafficSignalTracker {
 //
 // 只用車型辨識模型的「traffic light」框（不判讀燈色，原生端不再解碼燈頭）：
 //   ・框中心在畫面上 65%、離消失點水平距離 ≤ 0.3（畫面寬）、高度 ≥ 1.2%、分數 ≥ 0.4
-//   ・1.5 秒內連續兩張都看到才算（單張誤判不算）
+//   ・連續兩張都看到才算（單張誤判不算）；兩張的時間窗口 [IntersectionCue.window]（實際間隔 × 2.5，至少 1.5 秒）
 //   ・最後一次看到後，本車再開 [junctionSignalKeep] m 就失效（停等紅燈時不前進，不會失效）
 //
 // 用途（lane_model_view.dart）：
@@ -185,18 +185,22 @@ const junctionSignalKeep = 50.0;
 
 class IntersectionCue {
   DateTime? _cand, _seen, _tick;
+  /// 「連續兩張」的時間窗口（2026-12-08：辨識服務依實際間隔 × 2.5 設定，至少 1.5 秒）
+  Duration window = const Duration(milliseconds: 1500);
   /// 最後一次看到後本車開過的距離（m）
   double _since = double.infinity;
 
   /// 是否為「前方路口的號誌」：[x0]–[y1] 正規化座標
-  static bool aheadBox(double score, double x0, double y0, double x1, double y1, {double centerX = .5}) =>
-      score >= .4 && (y0 + y1) / 2 <= .65 && ((x0 + x1) / 2 - centerX).abs() <= .3 && (y1 - y0) >= .012;
+  /// [minH]：框最小高度（整張畫面比例）；[maxBottom]：框下緣最低位置（背景號誌偵測：地平線，排除高架上看到的平面號誌）
+  static bool aheadBox(double score, double x0, double y0, double x1, double y1,
+          {double centerX = .5, double minH = .012, double maxBottom = 1.0}) =>
+      score >= .4 && (y0 + y1) / 2 <= .65 && ((x0 + x1) / 2 - centerX).abs() <= .3 && (y1 - y0) >= minH && y1 <= maxBottom;
 
   /// 一次辨識：[seen] = 這張有沒有看到前方號誌
   void observe(bool seen, DateTime now) {
     if (!seen) return;
     final c = _cand;
-    if (c != null && now.difference(c) <= const Duration(milliseconds: 1500)) {
+    if (c != null && now.difference(c) <= window) {
       _seen = now;
       _since = 0;
     }

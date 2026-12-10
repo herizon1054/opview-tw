@@ -83,15 +83,18 @@ class MediaStreamTrackNative extends MediaStreamTrack {
     return Helper.setSpeakerphoneOn(enable);
   }
 
+  /// opview 2026-12-08：[cropBottom]（0–1）只把畫面上方這個比例壓成 JPEG（背景號誌偵測只看上半部，
+  /// 壓縮、寫檔、傳送、解碼都少一半）；null = 整張（原版行為）
   @override
-  Future<ByteBuffer> captureFrame() async {
+  Future<ByteBuffer> captureFrame({double? cropBottom}) async {
     var filePath = await getTemporaryDirectory();
     await WebRTC.invokeMethod(
       'captureFrame',
       <String, dynamic>{
         'trackId': _trackId,
         'peerConnectionId': _peerConnectionId,
-        'path': '${filePath.path}/captureFrame.png'
+        'path': '${filePath.path}/captureFrame.png',
+        if (cropBottom != null) 'cropBottom': cropBottom,
       },
     );
     return File('${filePath.path}/captureFrame.png')

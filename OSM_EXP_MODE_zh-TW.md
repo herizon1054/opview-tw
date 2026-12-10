@@ -1,0 +1,191 @@
+# 動態E2E模式-OSM判定（opview，2026-12-08）
+
+手機（opview）用 GPS＋OSM 道路資料判斷「在哪一條路、前方多遠有路口或號誌」，依車速在路口前要求 comma 用 E2E，
+通過路口 10 m 後交回 comma 自己的判斷（sunnypilot `long_blend.py`、dragonpilot AEM）；comma 只照指令切換。目前 **只收集資料**（`OsmExpService.collectOnly`，設定頁沒有開關）：照常判斷與記錄（含沒標號誌的路口），但不送指令。
+設定頁：主開關「動態E2E模式-OSM判定」，子項「路口號誌 E2E 切換距離」（短 / 中 / 長）與「OSM 資料」（檢查更新、更新來源）。
+
+本版從原始 opview-main 重新套用，**沒有**手機 YOLO 紅綠燈燈色判讀（已移除）。相機只用原本「3D 道路畫面」的
+EfficientDet 號誌框（COCO traffic light），而且不需要開 3D 道路畫面。
+
+---
+
+## 1. 架構
+
+```
+GitHub opview-osm（Actions 每月）
+  └ Release：tw_signals.bin、tw_roads.bin.gz、tw_signals.json（更新資訊）
+        │ 手機自動下載（osm_update.dart：功能開著時打開 App / 回到前景檢查，至少隔 6 小時；沒有道路資料時每次都檢查）
+        ▼
+opview（手機）
+  GPS 1 Hz ─┐
+  TDX 路段 ─┼→ 道路比對（osm_roads.dart match）→ 沿路找號誌（ahead）→ 里程推算（0.1 s）
+  車速 vEgo ┘                                          │
+  相機號誌框（object_detection.dart，背景只偵測號誌）────┤
+                                                       ▼
+                                   ExpDecider → 指令 blended / acc / null
+                                                       │（只收集資料：只記錄）
+                                                       ▼ POST :5088/api/opview/exp_command（0.5 s、改變時立即）
+comma（serverd）→ /dev/shm/opview_exp_cmd.json → longitudinal_planner：有效時間 1.5 s 內照做
+```
+
+## 2. 資料檔
+
+### tw_signals.bin（原有）
+號誌點清單（直線投影備用法用）。格式見 `tools/osm_signals/build_tw_signals.py` 的 `write_bin`。
+
+### tw_roads.bin.gz（新）
+`tools/osm_signals/build_tw_roads.py` 產生，整個檔 gzip。little-endian：
+
+| 區段 | 大小 | 內容 |
+|---|---|---|
+| header | 44 B | `'TWRD'`、version u16=1、pad u16、ways、points、strings、string_bytes、grid、centers、links、產生時間、OSM 時間（u32） |
+| ways | 20 B × N | first_point u32、n_points u16、class u8、flags u8（bit0 單行順向、bit1 單行逆向、bit2 橋、bit3 隧道）、layer i8、maxspeed u8、pad u16、name u32、ref u32 |
+| points | 9 B × N | lat×1e7 i32、lon×1e7 i32、flag u8（bit0-1：1 路口號誌 / 2 行人穿越號誌 / 3 無號誌路口；bit2 號誌只管順向、bit3 只管逆向） |
+| strings | (n+1)×4 B + bytes | offset 表＋UTF-8 |
+| grid | 8 B × N | cell u32、segment u32（100 m 格子；cell = cy×8192+cx），依 cell 排序 |
+| centers | 12 B × N | 路口中心 lat/lon e7、合併節點數、flags（bit0 有號誌、bit1 有行人穿越號誌）、路臂數 |
+| links | 8 B × N | point → center（號誌 40 m 內、路口 25 m 內最近的中心），依 point 排序 |
+
+- 收錄道路：motorway、trunk、primary、secondary、tertiary、unclassified、residential、living_street 與各級 *_link。
+- 路口：兩條以上不同道路（路名 → 編號 → 等級）交會且路臂 ≥ 3。路口中心：路口節點 25 m 內合併（雙向分隔道路 2–4 個節點）。
+
+## 3. 道路比對（osm_roads.dart，Python 參考 tools/osm_signals/roads_ref.py）
+
+- 候選：35 m 內、航向差 50° 內的線段（雙向道兩個方向都試，單行道只試允許方向）。
+- 分數（越低越好）：`距離/10 + 航向差/25`
+  - 車速 > 80 km/h 卻不是 motorway/trunk/其 link：+1.5
+  - 和上一次同一條路同方向：−1.2；接在上一條路端點：−0.5
+  - TDX 對到國道：快速等級 −1.0、其他 +1.0；TDX 對到非國道：motorway +1.0；TDX 路名相同：−0.8
+- **上下重疊**（30 m 內、行進方向差 < 30°、高度層不同；高度層 = layer，沒標時橋 1 / 隧道 −1 / 平面 0）：
+  - 上一次比對可信且候選是同一條或端點相連 → 選那條（高架與底下的路只在匝道相連）。
+  - 否則標記 ambiguous，各層候選放在 `alts`。可信比對保留 6 秒（GPS 短暫中斷）。
+- TDX 也是平面比對，分不出上下層，只當路名 / 類別提示。
+
+## 4. 往前找號誌
+
+沿行進方向走，遇到號誌點（有方向的只認同方向）回傳 `d`（到號誌點）與 `centerD`（到路口中心 = d + 號誌點→中心在行進方向的投影）。
+道路端點接下一條：同名且轉角 < 60° 優先，否則轉角最小且 < 45°；最多接 4 次、300 m。
+沒有道路資料時改用直線投影（前方 250 m、左右 20 m）。
+
+## 5. 判斷（ExpDecider，第三版）
+
+| 項目 | 規則 |
+|---|---|
+| 目標 | 前方路口號誌、行人穿越號誌、平交道；沒標號誌的路口要相機確認看到號誌才算（2026-12-09；國道 motorway / motorway_link 上不算無號誌路口） |
+| 進入距離 | 車速直線插值 40 km/h ～ 90 km/h，設定「路口號誌 E2E 切換距離」三段：短 30～150 m、中 40～160 m（預設）、長 50～170 m；40 以下 / 90 以上夾住（2026-12-09） |
+| 進入 | 距離 ≤ 進入距離 |
+| 維持 | 進入後一直維持到通過路口 / 號誌 10 m（2026-12-09，原本 50 m；中途減速、進入距離變短不解除） |
+| 解除 | 通過 10 m、或前方目標消失 |
+| 車速 | ≥ 80 km/h 不要求；省道上的號誌 / 行人穿越號誌 / 平交道放寬到 90 km/h（TDX Highway，TDX 沒在跑時用 OSM trunk / primary） |
+| 防彈跳 | 進入 / 解除都要連續 0.5 s |
+| 上下重疊分不出哪一層、或有相鄰平行道路 | 照 OSM 距離（最近的候選路口 / 號誌）＋車速插值進入距離；≥ 70 km/h 要相機確認過前方路口（兩次看到號誌）才切；相機沒看到、< 70 km/h 一樣視為前方有路口；相機不單獨決定（2026-12-09） |
+
+刻意分歧：第一、二版的「方向盤 > 20° 取消」拿掉——維持到通過路口 50 m（路口轉彎時正需要 E2E）。
+
+通過路口：換目標時若新目標是同一個路口中心就延續；否則舊目標保留到通過 50 m（里程推算）。
+
+指令：
+- `blended`：路口 / 號誌前 → E2E
+- `null`：其他時候（遠離路口、通過 50 m 後、手機不確定）→ comma 照自己的判斷
+- 第二版的 `acc`（手機強制 ACC）不再送；comma 端仍接受這個值，sunnypilot 版不做事
+
+## 6. 相機（背景號誌偵測，object_detection.dart `signalOnly`＋ObjectDetector.kt `detectSignals`）
+
+**什麼時候開**（2026-12-08 第二版）：只在比對可能選錯的地方——
+- 上下重疊分不出哪一層（ambiguous），或
+- 相鄰平行道路：30 m 內、行進方向差 < 30°、同高度層、和比對結果不相連的其他道路（側車道、平行道路；osm_roads.dart `adjacent`）
+
+而且任一條候選道路前方 200 m 內有路口或號誌（路口號誌、行人穿越號誌、沒標號誌的路口；國道上沒標號誌的路口不算；2026-12-09 起含沒標號誌的路口）。離開後保留 30 秒。車速 >= 80 km/h 不偵測（暫停掃描、不延長；2026-12-09）。
+
+或者（2026-12-09）：一般道路前方 200 m 內有沒標號誌的路口，而且比有號誌的近（國道上不算）。相機兩次看到號誌 → 這個路口當成有號誌，照 OSM 距離切換。
+
+**怎麼偵測**（3D 道路畫面沒開時；開著時共用它的辨識，行為不變）：
+- 只擷取畫面上方：地平線（校正算出的消失點高度）往下 1°，限制在畫面 45%–66.7%（2026-12-09；原本 +3°）。
+  flutter_webrtc（third_party）`captureFrame(cropBottom:)` 在壓 JPEG 時就裁切，壓縮 / 寫檔 / 傳送 / 解碼都變少。
+- 全解析度解碼（3D 模式會降到 640 寬）。
+- 中央兩塊（2026-12-09）：貼著擷取下緣，以消失點為中心左右兩塊、重疊 12%；每塊在感光元件上是正方形，
+  高 = 720p 的模型輸入列數（Lite1 384、Lite0 320；720p 不縮放，更高解析度串流同視角縮小）。720p Lite1 約 ±12° 水平視角。
+- 只解 traffic light 類別；接縫：框被切塊內側邊緣截斷且有別塊完整涵蓋 → 丟掉；同類別 NMS。
+- 每張做完只等 150 ms（停車 < 0.5 m/s 時 3 秒）。
+- 模型先用 EfficientDet-Lite1（384×384 int8），最近 5 張中位數 > 900 ms、載入失敗或連續逾時 → Lite0（320×320）；
+  Lite0 也不行 → 停止背景偵測（不改任何設定、不通知；重新開啟功能才再試）。
+- 號誌框判定（IntersectionCue）：分數 ≥ 0.4、框中心在畫面上 65%、離消失點水平 ≤ 0.3、高 ≥ 0.7%（背景；3D 為 1.2%）、
+  框下緣在地平線 +0.5° 以上（背景偵測；排除高架上看到的平面號誌）；
+  連續兩張看到才算，兩張的時間窗口 = 實際間隔 × 2.5（至少 1.5 秒）。重疊 / 相鄰道路：看到兩次 → 確認前方路口、
+  暫停掃描（模型不釋放），過路口 50 m 或 90 秒後恢復。
+
+**為什麼這樣改**（2026-12-08 實車記錄 3 次、約 2 小時）：
+- 號誌框 72% 分數 < 0.4；框高中位數 39 px（720p）——3D 模式把 720 列縮到 384，號誌太小。
+- 兩張間隔 1.45–1.67 秒（每張 480–680 ms ＋ 固定等 900 ms），超過固定的 1.5 秒窗口 → 兩次記錄的路口判定都是 0。
+- 504 個號誌框的下緣最低在畫面 43.7%：上方 55% 以上就涵蓋。
+
+模型格式：TFLite（LiteRT 1.4.0），輸入 uint8 [1,N,N,3]（scale 0.0078125、zero point 127），
+輸出原始框 [1,A,4] 與分數 [1,A,90]（已 sigmoid），anchors 另存，Kotlin 端解碼＋NMS。
+
+## 7. 記錄（osm_exp_log.dart）
+
+`Android/data/org.dragonpilot.opview/files/osm_logs/<時間>/exp.jsonl`，保留 30 次；功能開著就一律記錄（設定頁不提供開關與匯出，用檔案管理員或 USB 取出）。
+
+| type | 內容 |
+|---|---|
+| session | 道路 / 號誌筆數、OSM 日期、設定 |
+| exp | 每 0.5 s：gps、heading、v（vEgo 或 GPS）、steer、odo、match（way、name、cls、dir、d、score、margin、n、level、stacked、ambiguous）、tdx、target（id、d、center、kind、road、src、hold）、known / unknown、stacked、adjacent、cam_target、cam_want、cam_seen、cam_bg、cam_model、cam_ms、enter_m、cmd、why、active、speed_ok、steer_cancel、http（只收集資料時 `collect`） |
+| exp_cmd | 指令改變（mode、prev、d、v、why） |
+| cam | 每張辨識：boxes [分數, x0, y0, x1, y1, 前方]、ahead、active、capture_at、capture_ms / native_ms / decode_ms / infer_ms / post_ms / cycle_ms、model、backend、w / h / crop_h / tile_w / tiles / crop、jpeg_kb、window_ms、bg、d（擷取當下到決策目標）、target、kind、src、center、cam_d / cam_target / cam_src（觸發相機的號誌）、back_m（擷取到結果車子開的距離）、v、odo、stacked、adjacent、road、lat、lon |
+
+## 8. comma 端（共用 docs/comma_reference/shared/system/opview/common.py）
+
+- `handle_exp_command(payload)`：驗證 `mode ∈ {null, "blended", "acc"}`、`ttl_ms`（預設 1500，限 200–5000），
+  記下 `time.monotonic()`，原子寫入 `/dev/shm/opview_exp_cmd.json`。
+- `ExpCommandReader.mode()`：最多每 0.1 s 讀檔，有效時間內回傳指令，否則 None。
+
+### sunnypilot 系（openpilot-update 等；新版縱向架構：候選加速度取最小）
+- opviewd（:5088）：`POST /api/opview/exp_command` → `handle_exp_command`
+- `sunnypilot/selfdrive/controls/lib/longitudinal_planner.py` 的 `get_long_blend()`：
+  ```python
+  if self.opview_exp.mode() == 'blended':
+    return None          # 不混合 → 呼叫端放 e2e 候選（模型 E2E 加速度）
+  if self.longblend.is_enabled():
+    return self.longblend.get_blend(...)
+  ```
+  通過路口 50 m 後（None / 過期）照 `long_blend.py` 的車速混合（36 km/h 以下 E2E、50 km/h 以上 cruise / MPC）。
+  LongBlend 關閉時本來就是 E2E 候選，手機指令沒有影響。
+
+### dragonpilot 系（dplcc 等）
+- dashy serverd：`app.router.add_post("/api/opview/exp_command", set_exp_command_api)`
+- longitudinal_planner（AEM 之後）：`if opview_mode is not None: mode = opview_mode`
+
+## 9. GitHub opview-osm
+
+workflow `build.yml`：每月 2 日 19:17 UTC 下載 Geofabrik taiwan-latest → `build_tw_signals.py`（內含 `build_tw_roads.py`）→ 發佈 Release。
+防呆：號誌 < 1000、道路 < 10 萬條、號誌點 < 1000、路口中心 < 1 萬 → 不發佈；只保留最近 12 個 Release。
+
+## 10. 測試
+
+- Python：`cd tools/osm_signals && python gen_test_osm.py && python build_tw_signals.py --pbf t.osm --out out && python test_roads.py out/tw_roads.bin.gz`（32 項）
+- Dart：`flutter test test/osm_roads_test.dart`（嵌入同一份合成地圖，預期值與 Python 相同）
+
+## 11. 修正紀錄
+
+- 2026-12-08：Android 定位沒指定間隔時預設 5 秒一次 → 指定 1 秒（實車記錄：「定位太舊」占 43%、指令一直跳）。
+- 2026-12-09：裝了 1 秒定位版本後，實車記錄定位仍約 5 秒一次。原因：geolocator_android 的定位串流只建立一次，第一個呼叫的人決定間隔；TDX 先啟動且用預設設定（Android 5 秒）。改為 TDX 與 OSM 判定共用 `phoneLocationSettings()`（1 秒、bestForNavigation）。另外定位舊了先保留目前目標、用 comma 車速推算距離，8 秒沒有新定位才放掉；文字 log 每 30 秒一行 GPS 統計（收到筆數、精度捨棄、到達間隔、定位延遲），osm_logs 也記 gps_stats。
+- 2026-12-09：背景號誌偵測延遲寫進文字 log：每 30 秒一行（停止時把不滿 30 秒的也寫出），中位數 / 最長：擷取→結果、推論、原生整張、擷取畫面、兩張結果間隔；osm_logs 也記 cam_stats。只算背景偵測（3D 道路畫面開著時不算）。
+- 2026-12-09：背景號誌偵測改成「中央地平線以上兩塊」：擷取到地平線下 1°（原本 3°），以消失點為中心左右兩塊（重疊 12%），每塊高 = 720p 的模型輸入列數（Lite1 384、Lite0 320，720p 不縮放；720p Lite1 約 ±12° 水平視角）。一張的原生時間中位數 > 900 ms（原本 3 塊 1300 ms）→ Lite1 退 Lite0。「前方號誌」框下緣要在地平線 +0.5° 以上、最小高度 0.007（720p 約 5 列）。
+- 2026-12-09：上下重疊 / 相鄰平行道路的切換規則：一律照 OSM 距離（依車速插值的進入距離）；車速 >= 70 km/h 時要相機確認過前方路口（兩次看到號誌）才切；相機沒看到、車速 < 70 km/h 一樣視為前方有路口；相機不再單獨決定（OSM 沒有路口就不切）；>= 80 km/h 不介入。相機確認後暫停掃描（模型不釋放），過路口 50 m 或 90 秒後解除、恢復掃描；文字 log 與 osm_logs（cam_conf）都有記錄。相鄰平行道路原本照一般規則，現在 >= 70 km/h 也要相機確認。
+- 2026-12-09：車速 >= 80 km/h 不偵測也不切換：背景掃描暫停（模型不釋放），也不延長相機需求（持續 30 秒後停止背景偵測）；降回 80 km/h 以下、前方 200 m 內有候選號誌時恢復。
+- 2026-12-09：車速上限依目標與道路：號誌 / 行人穿越號誌 / 平交道，而且在省道上 → 90 km/h（進入距離 90 km/h 200 m）；其他（沒標號誌的路口、非省道）維持 80 km/h。省道判斷：TDX 有在跑（開了 TDX、定位新鮮）就看 TDX 目前路段是不是 Highway（國道 Freeway 沒號誌、不放寬；TDX 說不在省道就 80）；TDX 沒在跑才用 OSM 道路等級 trunk / primary（含 _link）。log 的 exp 記錄多 limit、limit_by（tdx / osm）。
+- 2026-12-09：鐵路平交道（railway=level_crossing）納入目標（種類 4，rail）：道路資料點旗標 bit4（build_tw_roads.py；舊版 App 讀新檔會忽略），不需要「含路口」也算；優先順序：號誌（方向符合）> 平交道 > 沒標號誌的路口；沒有路口中心；不開相機（相機只看路口與號誌）；切換規則同號誌（含省道 90 km/h）。下個月 opview-osm 重新產生道路資料後才有平交道。
+- 2026-12-09：E2E 只對有號誌的目標（路口號誌、行人穿越號誌、平交道）。沒標號誌的路口不直接切 E2E，改成開號誌偵測：一般道路前方 200 m 內有沒標號誌的路口（而且比有號誌的近；國道上的不算）→ 背景號誌偵測；相機兩次看到號誌 → 這個路口當成有號誌，照 OSM 距離與車速插值切換（車速上限 80 km/h），過路口 50 m 或 90 秒後解除。重疊 / 相鄰道路的相機條件不變。沒有道路資料時的直線投影法也不再算沒標號誌的路口。
+- 2026-12-09：通過路口 / 號誌 10 m 就交回 comma（原本 50 m；相機確認的路口同樣 10 m 解除）。進入距離最遠 90 km/h 175 m、往下插值（40 km/h 50 m、50 km/h 80 m、70 km/h 150 m 不變；80 km/h 約 163 m；取消 90 km/h 200 m）。設定頁說明文字同步改成目前規則。
+- 2026-12-09：40 km/h 的進入距離改為 30 m（40 以下 30 m），插值重算：45 km/h 55 m、50 km/h 80 m、60 km/h 115 m、70 km/h 150 m、80 km/h 163 m、90 km/h 175 m。
+- 2026-12-09：90 km/h 的進入距離改為 150 m → 70～90 km/h 都是 150 m（最遠 150 m）。
+- 2026-12-09：進入距離改成只有兩點直線插值：40 km/h 30 m ～ 90 km/h 150 m（取消 50 km/h 80 m、70 km/h 150 m 這兩點）。
+- 2026-12-09（17:24 實車記錄後）：(1) 相機的車速上限改看「相機目標」：沒標號誌的路口 80 km/h（原本看 E2E 目標，在台76 上 E2E 目標是省道號誌、上限 90，相機在 80–87 km/h 還在掃、還確認了交流道匯入點）；超過就暫停掃描、不確認。(2) 相機確認時目標最遠 130 m（原本 200 m；實車在 200 m 外就確認，看到的是別的號誌）。(3) 辨識硬體自動選擇：GPU 要比 CPU 快 20% 以上才用（原本 10%；SM6115 GPU 235 / CPU 262 ms 選了 GPU，背景偵測時畫面每 2 秒 4–9 格超過 80 ms）。
+- 2026-12-09：新增設定「路口號誌 E2E 切換距離」（動態E2E模式-OSM判定 底下，pref viewer_osm_enter_dist）：短（40 km/h 30 m ～ 90 km/h 150 m）、中（40 m ～ 160 m，預設）、長（50 m ～ 170 m）。例：60 km/h 短 78 m／中 88 m／長 98 m。osm_logs 的 tick 多記 enter_profile。
+- 2026-12-10：設定頁說明全部改短、重新排版；按鈕「立即檢查更新」改為「檢查更新」。
+
+## 12. 已知限制
+
+- 上下重疊在剛啟動 / GPS 中斷時只能靠「任一層號誌＋車速 < 80」或相機；高架塞車時底下有號誌會進實驗模式。
+- OSM 號誌標記不完整的路口會漏；「也包含沒有號誌標記的路口」可補，但會更常進實驗模式。
+- 手機 GPS 在高樓間可能飄 20–30 m，平行側車道可能比錯；請用收集的記錄評估。

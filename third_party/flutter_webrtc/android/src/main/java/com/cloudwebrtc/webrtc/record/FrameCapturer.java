@@ -27,11 +27,18 @@ public class FrameCapturer implements VideoSink {
     private File file;
     private final MethodChannel.Result callback;
     private boolean gotFrame = false;
+    /** opview 2026-12-08：只壓畫面上方這個比例（0–1；1 = 整張）。畫面有旋轉時一律整張 */
+    private final double cropBottom;
 
     public FrameCapturer(VideoTrack track, File file, MethodChannel.Result callback) {
+        this(track, file, callback, 1.0);
+    }
+
+    public FrameCapturer(VideoTrack track, File file, MethodChannel.Result callback, double cropBottom) {
         videoTrack = track;
         this.file = file;
         this.callback = callback;
+        this.cropBottom = cropBottom > 0.05 && cropBottom < 1.0 ? cropBottom : 1.0;
         track.addSink(this);
     }
 
@@ -94,8 +101,11 @@ public class FrameCapturer implements VideoSink {
             return;
         }
         try (FileOutputStream outputStream = new FileOutputStream(file)) {
+            // 只壓上方 cropBottom（高度取偶數，YUV 色度是 2×2 一組）
+            int jpegH = videoFrame.getRotation() == 0 && cropBottom < 1.0
+                ? Math.min(height, Math.max(2, ((int) Math.round(height * cropBottom)) & ~1)) : height;
             yuvImage.compressToJpeg(
-                new Rect(0, 0, width, height),
+                new Rect(0, 0, width, jpegH),
                 100,
                 outputStream
             );

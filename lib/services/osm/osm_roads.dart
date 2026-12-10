@@ -1,0 +1,568 @@
+// OSM 道路資料：比對「現在在哪一條路、往哪個方向」，沿這條路往前找號誌（2026-12-08，動態E2E模式-OSM判定用）
+//
+// 資料檔 tw_roads.bin.gz 由 PC 工具 tools/osm_signals/build_tw_roads.py 產生（GitHub Actions 每月自動發佈；格式見該檔開頭）：
+//   道路線形（汽車道路）＋道路點上的號誌 / 行人穿越號誌 / 路口旗標＋路口中心＋100 m 格子空間索引。
+// 讀取：手機 App 外部檔案目錄的 tw_roads.bin.gz（自動更新下載到這裡）→ 內建 assets/osm/tw_roads.bin.gz（通常沒有，檔案大）。
+// 解壓與檢查在背景 isolate；查詢直接讀解壓後的 bytes（不另外建表，記憶體 = 解壓大小）。
+//
+// 演算法與 tools/osm_signals/roads_ref.py 相同（常數相同；合成地圖測試 test_roads.py）：
+//   比對：35 m 內、航向差 50° 內的線段（雙向道兩個方向都試），分數 = 距離/10 + 航向差/25
+//         ＋車速 > 80 km/h 卻不是國道 / 快速道路等級 +1.5；同一條路同方向 −1.2、接在上一條路端點 −0.5；
+//         TDX 對到國道：國道 / 快速道路等級 −1.0、其他 +1.0；TDX 對到非國道：motorway +1.0；TDX 路名相同 −0.8
+//   上下重疊（高架 / 國道在上、一般道路在下）：30 m 內、行進方向差 < 30°、高度層（layer / 橋 / 隧道）不同的候選，
+//         只靠位置分不出來 → 只信連續性：上一次比對可信且候選是同一條或端點相連（高架和底下的路只在匝道相連）就選它；
+//         否則標記 ambiguous，並把每一層的候選放在 alts（服務改用「任一層前方有號誌＋車速 < 80 km/h，或相機看到號誌」判斷）。
+//         TDX 也是平面比對，一樣分不出上下，不拿來解這個問題。
+//   相鄰平行道路（2026-12-08）：30 m 內、行進方向差 < 30°、同高度層、和比對結果不相連的其他道路（側車道、平行的另一條路），
+//         放在 adjacent——比對可能選錯的情況，服務在這種地方（和上下重疊）才開相機偵測號誌
+//   往前：沿行進方向走，遇到號誌點（有方向的只認同方向）就回傳「到號誌」和「到路口中心」距離；
+//         道路端點接下一條：同名且轉角 < 60° 優先，否則轉角最小且 < 45°；最多接 4 次、300 m。
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:path_provider/path_provider.dart';
+
+const tlRoadsAsset = 'assets/osm/tw_roads.bin.gz';
+const tlRoadsFile = 'tw_roads.bin.gz';
+
+const _headerSize = 44, _waySize = 20, _ptSize = 9, _gridSize = 8, _centerSize = 12, _linkSize = 8;
+const _noStr = 0xFFFFFFFF;
+const _cellM = 100.0;
+const _lat0 = 21.5, _lon0 = 119.0;
+const _ky = 110540.0;
+final _kxGrid = 111320.0 * math.cos(23.5 * math.pi / 180);
+
+/// 號誌點種類（點旗標 bit0-1）
+const roadKindSignal = 1, roadKindCrossing = 2, roadKindJunction = 3;
+/// 2026-12-09：鐵路平交道（railway=level_crossing；點旗標 bit4，種類 bit0-1 可同時是號誌 / 路口）
+const roadKindRail = 4;
+const _fRail = 16;
+const _wOneway = 1, _wOnewayRev = 2, _wBridge = 4, _wTunnel = 8;
+const _fastClasses = {0, 1, 8, 9};
+
+double _angDiff(double a, double b) => ((a - b + 180) % 360 - 180).abs();
+double _kx(double lat) => 111320.0 * math.cos(lat * math.pi / 180);
+String _normName(String? s) => (s ?? '').replaceAll(' ', '').replaceAll('臺', '台');
+
+/// 比對結果：在 [way] 的第 [seg] 段（點 seg → seg+1）、段內比例 [t]、[dir] 1 = 順著畫的方向 / −1 = 逆著
+class RoadMatch {
+  const RoadMatch(this.way, this.seg, this.t, this.dir, this.d, this.score, this.margin, this.n,
+      {this.ambiguous = false, this.stacked = 0, this.alts = const [], this.adjacent = const []});
+  final int way, seg, dir, n;
+  /// 上下重疊、又沒有可信的上一次比對 → 分不出在哪一層
+  final bool ambiguous;
+  /// 上下重疊的候選數
+  final int stacked;
+  /// ambiguous 時其他層的候選（不含自己）
+  final List<RoadMatch> alts;
+  /// 相鄰平行道路（同高度層、不相連）
+  final List<RoadMatch> adjacent;
+  final double t, d, score;
+  /// 和第二名（不同道路）分數差；null = 只有一條候選
+  final double? margin;
+}
+
+/// 前方號誌
+class RoadAhead {
+  const RoadAhead(this.d, this.centerD, this.kind, this.road, this.point);
+  /// 沿道路到號誌點的距離（m，從比對位置）
+  final double d;
+  /// 到路口中心的距離（號誌點沒有對應的路口中心 = null）
+  final double? centerD;
+  /// [roadKindSignal] / [roadKindCrossing] / [roadKindJunction]
+  final int kind;
+  /// 號誌所在道路名稱（可能是接過去的下一條路）
+  final String road;
+  /// 號誌點索引（同一個號誌的識別）
+  final int point;
+}
+
+/// tw_roads.bin.gz 檔頭資訊（設定頁 / 自動更新）
+class RoadsInfo {
+  const RoadsInfo(this.builtAt, this.osmAt, this.ways, this.points, this.centers, this.source);
+  final DateTime builtAt, osmAt;
+  final int ways, points, centers;
+  final String source;
+}
+
+class OsmRoads {
+  OsmRoads._(this._b, this._bd, this.nWays, this.nPts, this.nStr, this.nGrid, this.nCenters, this.nLinks,
+      this._oWays, this._oPts, this._oStrOff, this._oStr, this._oGrid, this._oCtr, this._oLink, this.info);
+
+  final Uint8List _b;
+  final ByteData _bd;
+  final int nWays, nPts, nStr, nGrid, nCenters, nLinks;
+  final int _oWays, _oPts, _oStrOff, _oStr, _oGrid, _oCtr, _oLink;
+  final RoadsInfo info;
+  final _strCache = <int, String>{};
+
+  static const matchRadiusM = 35.0;
+  static const matchHeadingDeg = 50.0;
+  static const maxAheadM = 300.0;
+  static const stackRadiusM = 30.0;
+  static const stackHeadingDeg = 30.0;
+
+  /// 載入（外部檔案優先，再試內建）；沒有 / 格式錯誤 → null
+  static Future<OsmRoads?> load() async {
+    try {
+      final dir = await getExternalStorageDirectory();
+      if (dir != null) {
+        final f = File('${dir.path}/$tlRoadsFile');
+        if (await f.exists()) {
+          final path = f.path;
+          final r = await Isolate.run(() => parse(File(path).readAsBytesSync(), source: '外部檔案'));
+          if (r != null) return r;
+          debugPrint('[opview] OSM 道路：外部 $tlRoadsFile 格式錯誤');
+        }
+      }
+    } catch (e) {
+      debugPrint('[opview] OSM 道路：讀外部檔案失敗：$e');
+    }
+    try {
+      final d = await rootBundle.load(tlRoadsAsset);
+      final gz = d.buffer.asUint8List(d.offsetInBytes, d.lengthInBytes);
+      return await Isolate.run(() => parse(gz, source: '內建'));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// gzip 壓縮的檔案 → 解壓、檢查各段長度
+  static OsmRoads? parse(Uint8List gz, {String source = ''}) {
+    final Uint8List b;
+    try {
+      b = Uint8List.fromList(gzip.decode(gz));
+    } catch (_) {
+      return null;
+    }
+    return parseRaw(b, source: source);
+  }
+
+  static OsmRoads? parseRaw(Uint8List b, {String source = ''}) {
+    if (b.length < _headerSize || b[0] != 0x54 || b[1] != 0x57 || b[2] != 0x52 || b[3] != 0x44) return null; // 'TWRD'
+    final bd = ByteData.sublistView(b);
+    int u32(int o) => bd.getUint32(o, Endian.little);
+    if (bd.getUint16(4, Endian.little) != 1) return null;
+    final nw = u32(8), npt = u32(12), ns = u32(16), nsb = u32(20), ng = u32(24), nc = u32(28), nl = u32(32);
+    final oWays = _headerSize, oPts = oWays + nw * _waySize, oStrOff = oPts + npt * _ptSize;
+    final oStr = oStrOff + (ns + 1) * 4, oGrid = oStr + nsb, oCtr = oGrid + ng * _gridSize, oLink = oCtr + nc * _centerSize;
+    if (oLink + nl * _linkSize != b.length) return null;
+    DateTime t(int o) => DateTime.fromMillisecondsSinceEpoch(u32(o) * 1000);
+    return OsmRoads._(b, bd, nw, npt, ns, ng, nc, nl, oWays, oPts, oStrOff, oStr, oGrid, oCtr, oLink,
+        RoadsInfo(t(36), t(40), nw, npt, nc, source));
+  }
+
+  // ------------------------------------------------------------------ 原始欄位
+  int wayFirst(int w) => _bd.getUint32(_oWays + w * _waySize, Endian.little);
+  int wayN(int w) => _bd.getUint16(_oWays + w * _waySize + 4, Endian.little);
+  int wayClass(int w) => _b[_oWays + w * _waySize + 6];
+  int wayFlags(int w) => _b[_oWays + w * _waySize + 7];
+  int wayMaxspeed(int w) => _b[_oWays + w * _waySize + 9];
+  int wayLayer(int w) => _bd.getInt8(_oWays + w * _waySize + 8);
+  /// 高度層：layer 有標用 layer，否則 橋 1 / 隧道 −1 / 平面 0
+  int level(int w) {
+    final l = wayLayer(w);
+    if (l != 0) return l;
+    final f = wayFlags(w);
+    return f & _wBridge != 0 ? 1 : f & _wTunnel != 0 ? -1 : 0;
+  }
+  int _wayStr(int w, int k) => _bd.getUint32(_oWays + w * _waySize + 12 + k * 4, Endian.little);
+  int _latE7(int i) => _bd.getInt32(_oPts + i * _ptSize, Endian.little);
+  int _lonE7(int i) => _bd.getInt32(_oPts + i * _ptSize + 4, Endian.little);
+  double ptLat(int i) => _latE7(i) / 1e7;
+  double ptLon(int i) => _lonE7(i) / 1e7;
+  int ptFlag(int i) => _b[_oPts + i * _ptSize + 8];
+
+  String _str(int i) {
+    if (i == _noStr || i >= nStr) return '';
+    return _strCache[i] ??= utf8.decode(_b.sublist(_oStr + _bd.getUint32(_oStrOff + i * 4, Endian.little),
+        _oStr + _bd.getUint32(_oStrOff + (i + 1) * 4, Endian.little)), allowMalformed: true);
+  }
+
+  /// 路名（沒有就用道路編號）
+  String wayName(int w) {
+    final n = _str(_wayStr(w, 0));
+    return n.isNotEmpty ? n : _str(_wayStr(w, 1));
+  }
+
+  String wayRef(int w) => _str(_wayStr(w, 1));
+  String _ident(int w) {
+    final n = wayName(w);
+    return n.isNotEmpty ? n : '_${wayClass(w)}';
+  }
+
+  /// 點所在的道路（ways 依 first_point 遞增 → 二分搜尋）
+  int wayOf(int p) {
+    var lo = 0, hi = nWays - 1;
+    while (lo < hi) {
+      final mid = (lo + hi + 1) >> 1;
+      if (wayFirst(mid) <= p) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return lo;
+  }
+
+  (double, double) _xy(int i, double kx) => ((ptLon(i) - _lon0) * kx, (ptLat(i) - _lat0) * _ky);
+
+  double segHeading(int s) {
+    final kx = _kx(ptLat(s));
+    final (x1, y1) = _xy(s, kx);
+    final (x2, y2) = _xy(s + 1, kx);
+    return (math.atan2(x2 - x1, y2 - y1) * 180 / math.pi) % 360;
+  }
+
+  double segLen(int s) {
+    final kx = _kx(ptLat(s));
+    final (x1, y1) = _xy(s, kx);
+    final (x2, y2) = _xy(s + 1, kx);
+    return math.sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
+  }
+
+  int _gridLower(int cell) {
+    var lo = 0, hi = nGrid;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (_bd.getUint32(_oGrid + mid * _gridSize, Endian.little) < cell) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
+  /// 附近 3×3 格（約 300 m 見方）的線段
+  Set<int> segsNear(double lat, double lon) {
+    final cx = ((lon - _lon0) * _kxGrid / _cellM).floor(), cy = ((lat - _lat0) * _ky / _cellM).floor();
+    final out = <int>{};
+    for (var dy = -1; dy <= 1; dy++) {
+      for (var dx = -1; dx <= 1; dx++) {
+        final c = (cy + dy) * 8192 + cx + dx;
+        if (c < 0) continue;
+        for (var i = _gridLower(c); i < nGrid && _bd.getUint32(_oGrid + i * _gridSize, Endian.little) == c; i++) {
+          out.add(_bd.getUint32(_oGrid + i * _gridSize + 4, Endian.little));
+        }
+      }
+    }
+    return out;
+  }
+
+  bool _samePt(int a, int b) => _latE7(a) == _latE7(b) && _lonE7(a) == _lonE7(b);
+
+  bool connected(int wa, int wb) {
+    final a0 = wayFirst(wa), a1 = a0 + wayN(wa) - 1, b0 = wayFirst(wb), b1 = b0 + wayN(wb) - 1;
+    return _samePt(a0, b0) || _samePt(a0, b1) || _samePt(a1, b0) || _samePt(a1, b1);
+  }
+
+  // ------------------------------------------------------------------ 比對
+  /// [heading]：行駛方位（度）；[speed]：m/s；[prev]：上一次比對；[tdxAuth]：'Freeway' / 'Highway' / 'City' / null；
+  /// [tdxRoad]：TDX 路段路名
+  /// [prevTrusted]：上一次比對可信（不是 ambiguous）
+  RoadMatch? match(double lat, double lon, double heading, double speed,
+      {RoadMatch? prev, bool prevTrusted = false, String? tdxAuth, String? tdxRoad}) {
+    final kx = _kx(lat);
+    final x = (lon - _lon0) * kx, y = (lat - _lat0) * _ky;
+    final tdxName = tdxRoad == null || tdxRoad.isEmpty ? null : _normName(tdxRoad);
+    final cands = <(double, int, int, double, int, double, double)>[];
+    for (final s in segsNear(lat, lon)) {
+      final wi = wayOf(s);
+      final (x1, y1) = _xy(s, kx);
+      final (x2, y2) = _xy(s + 1, kx);
+      final vx = x2 - x1, vy = y2 - y1;
+      final l2 = vx * vx + vy * vy;
+      final t = l2 == 0 ? 0.0 : (((x - x1) * vx + (y - y1) * vy) / l2).clamp(0.0, 1.0).toDouble();
+      final px = x1 + vx * t - x, py = y1 + vy * t - y;
+      final d = math.sqrt(px * px + py * py);
+      if (d > matchRadiusM) continue;
+      final hs = (math.atan2(vx, vy) * 180 / math.pi) % 360;
+      final f = wayFlags(wi);
+      double? diff;
+      var dr = 0;
+      if (f & _wOnewayRev == 0) {
+        diff = _angDiff(heading, hs);
+        dr = 1;
+      }
+      if (f & _wOneway == 0) {
+        final b = _angDiff(heading, hs + 180);
+        if (diff == null || b < diff) {
+          diff = b;
+          dr = -1;
+        }
+      }
+      if (diff == null || diff > matchHeadingDeg) continue;
+      final cls = wayClass(wi);
+      var sc = d / 10 + diff / 25;
+      if (speed > 22.2 && !_fastClasses.contains(cls)) sc += 1.5;
+      if (prev != null) {
+        if (prev.way == wi && prev.dir == dr) {
+          sc -= 1.2;
+        } else if (prev.way < nWays && connected(prev.way, wi)) {
+          sc -= .5;
+        }
+      }
+      if (tdxAuth == 'Freeway') {
+        sc += _fastClasses.contains(cls) ? -1.0 : 1.0;
+      } else if (tdxAuth != null && (cls == 0 || cls == 8)) {
+        sc += 1.0;
+      }
+      if (tdxName != null && (tdxName == _normName(wayName(wi)) || tdxName == _normName(wayRef(wi)))) sc -= .8;
+      cands.add((sc, wi, s, t, dr, d, dr > 0 ? hs : (hs + 180) % 360));
+    }
+    if (cands.isEmpty) return null;
+    cands.sort((a, b) => a.$1.compareTo(b.$1));
+    var best = cands.first;
+    // 上下重疊
+    // 每條路只取分數最好的線段
+    final stackSeen = <int>{best.$2};
+    final stacked = [
+      for (final c in cands)
+        if (c.$6 <= stackRadiusM && _angDiff(c.$7, best.$7) < stackHeadingDeg && level(c.$2) != level(best.$2) &&
+            stackSeen.add(c.$2)) c,
+    ];
+    var ambiguous = false;
+    if (stacked.isNotEmpty && best.$6 <= stackRadiusM) {
+      final cont = [
+        for (final c in [best, ...stacked])
+          if (prev != null && prevTrusted && prev.way < nWays && (c.$2 == prev.way || connected(prev.way, c.$2))) c,
+      ];
+      if (cont.isNotEmpty) {
+        cont.sort((a, b) => a.$1.compareTo(b.$1));
+        best = cont.first;
+      } else {
+        ambiguous = true;
+      }
+    }
+    double? margin;
+    for (final c in cands) {
+      if (c.$2 != best.$2) {
+        margin = c.$1 - best.$1;
+        break;
+      }
+    }
+    final n = {for (final c in cands) c.$2}.length;
+    // 相鄰平行道路
+    final adjSeen = <int>{best.$2, for (final c in stacked) c.$2};
+    final bw = best.$2, bl = level(bw), bh = best.$7;
+    final adjacent = [
+      for (final c in cands)
+        if (c.$6 <= stackRadiusM && _angDiff(c.$7, bh) < stackHeadingDeg && level(c.$2) == bl &&
+            !adjSeen.contains(c.$2) && !connected(bw, c.$2) && adjSeen.add(c.$2))
+          RoadMatch(c.$2, c.$3, c.$4, c.$5, c.$6, c.$1, null, 1),
+    ];
+    return RoadMatch(best.$2, best.$3, best.$4, best.$5, best.$6, best.$1, margin, n,
+        ambiguous: ambiguous, stacked: stacked.length, adjacent: adjacent,
+        alts: ambiguous ? [for (final c in stacked) RoadMatch(c.$2, c.$3, c.$4, c.$5, c.$6, c.$1, null, 1)] : const []);
+  }
+
+  // ------------------------------------------------------------------ 往前找號誌
+  RoadAhead? ahead(RoadMatch m, {bool junctions = false, double maxM = maxAheadM}) {
+    var wi = m.way, dr = m.dir;
+    var first = wayFirst(wi), last = first + wayN(wi) - 1;
+    final s = m.seg;
+    var dist = dr > 0 ? (1 - m.t) * segLen(s) : m.t * segLen(s);
+    var i = dr > 0 ? s + 1 : s;
+    var prevH = dr > 0 ? segHeading(s) : (segHeading(s) + 180) % 360;
+    var hops = 0;
+    final visited = <int>{wi};
+    while (dist <= maxM) {
+      final k = _kindAt(i, dr, junctions);
+      if (k != 0) return RoadAhead(dist, _centerD(i, dist, prevH), k, wayName(wi), i);
+      final nxt = i + dr;
+      if (nxt >= first && nxt <= last) {
+        dist += segLen(math.min(i, nxt));
+        prevH = dr > 0 ? segHeading(i) : (segHeading(nxt) + 180) % 360;
+        i = nxt;
+        continue;
+      }
+      if (++hops > 4) return null;
+      final nb = _nextWay(wi, i, prevH, visited);
+      if (nb == null) return null;
+      wi = nb.$1;
+      visited.add(wi);
+      first = wayFirst(wi);
+      last = first + wayN(wi) - 1;
+      dr = nb.$2 ? 1 : -1;
+      i = nb.$2 ? first : last; // 端點本身已經檢查過
+      final n2 = i + dr;
+      dist += segLen(math.min(i, n2));
+      prevH = dr > 0 ? segHeading(i) : (segHeading(n2) + 180) % 360;
+      i = n2;
+    }
+    return null;
+  }
+
+  int _kindAt(int i, int dr, bool junctions) {
+    final f = ptFlag(i);
+    final k = f & 3;
+    // 號誌（方向符合）> 平交道 > 沒標號誌的路口
+    if ((k == roadKindSignal || k == roadKindCrossing) && !((f & 4 != 0 && dr < 0) || (f & 8 != 0 && dr > 0))) return k;
+    if (f & _fRail != 0) return roadKindRail;
+    if (k == roadKindJunction && junctions) return k;
+    return 0;
+  }
+
+  /// 點 [i] 的路口中心；沒有 = null
+  int? centerOf(int i) {
+    var lo = 0, hi = nLinks;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (_bd.getUint32(_oLink + mid * _linkSize, Endian.little) < i) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (lo < nLinks && _bd.getUint32(_oLink + lo * _linkSize, Endian.little) == i) {
+      return _bd.getUint32(_oLink + lo * _linkSize + 4, Endian.little);
+    }
+    return null;
+  }
+
+  double? _centerD(int i, double dist, double h) {
+    final c = centerOf(i);
+    if (c == null || c >= nCenters) return null;
+    final o = _oCtr + c * _centerSize;
+    final kx = _kx(ptLat(i));
+    final (x, y) = _xy(i, kx);
+    final cx = (_bd.getInt32(o + 4, Endian.little) / 1e7 - _lon0) * kx, cy = (_bd.getInt32(o, Endian.little) / 1e7 - _lat0) * _ky;
+    final hr = h * math.pi / 180;
+    return dist + (cx - x) * math.sin(hr) + (cy - y) * math.cos(hr);
+  }
+
+  /// 道路端點 [i] 接下一條路 → (道路, 是否從它的起點進入)
+  (int, bool)? _nextWay(int wi, int i, double prevH, Set<int> visited) {
+    final me = _ident(wi);
+    (int, double)? bestKey;
+    (int, bool)? best;
+    final seen = <int>{};
+    for (final s in segsNear(ptLat(i), ptLon(i))) {
+      final wj = wayOf(s);
+      if (visited.contains(wj) || !seen.add(wj)) continue;
+      final f0 = wayFirst(wj), f1 = f0 + wayN(wj) - 1;
+      for (final atStart in [true, false]) {
+        if (!_samePt(atStart ? f0 : f1, i)) continue;
+        final fl = wayFlags(wj);
+        if ((atStart && fl & _wOnewayRev != 0) || (!atStart && fl & _wOneway != 0)) continue;
+        final h = atStart ? segHeading(f0) : (segHeading(f1 - 1) + 180) % 360;
+        final turn = _angDiff(h, prevH);
+        final same = _ident(wj) == me && !me.startsWith('_');
+        final (int, double) key;
+        if (same && turn < 60) {
+          key = (0, turn);
+        } else if (turn < 45) {
+          key = (1, turn);
+        } else {
+          continue;
+        }
+        if (bestKey == null || key.$1 < bestKey.$1 || (key.$1 == bestKey.$1 && key.$2 < bestKey.$2)) {
+          bestKey = key;
+          best = (wj, atStart);
+        }
+      }
+    }
+    return best;
+  }
+}
+
+/// 動態 E2E 模式判斷（2026-12-08 第三版，2026-12-09 更新，依使用者「動態E2E模式-OSM判定」）
+///   目標：有號誌的路口 / 號誌（路口號誌、行人穿越號誌、平交道）；沒標號誌的路口要相機確認看到號誌才算（osm_exp_service.dart）
+///   進入：距離 <= 進入距離，依車速直線插值 40 km/h ～ 90 km/h（設定三段：短 30～150 m、中 40～160 m（預設）、長 50～170 m）
+///   維持：進入後一直維持到通過 [passM]（10 m；中途不因車速變慢、進入距離變短而解除）
+///   解除：通過 [passM]、或前方目標消失（比對不到道路等）→ 交回 comma 自己的判斷（sunnypilot long_blend.py / AEM）
+///   車速上限 [limitKph]（一般 80；省道上的號誌 / 平交道 90）以上不進入、已進入則解除
+///   防彈跳：進入 / 解除都要連續 0.5 s
+///   上下重疊分不出哪一層、或有相鄰平行道路（[stacked]）：照 OSM 距離；車速 >= [stackedOsmKph]（70）時要 [camera]
+///     （相機確認過前方路口）才切；相機不單獨決定
+///   刻意分歧：第一、二版的「方向盤 > 20° 取消」拿掉——使用者要求維持到通過路口（路口轉彎時正需要 E2E）
+class ExpDecider {
+  // 2026-12-09：進入距離三段（設定「路口號誌 E2E 切換距離」，預設中）：40 km/h → 90 km/h 直線插值，兩端夾住
+  //   短 30 → 150 m、中 40 → 160 m、長 50 → 170 m
+  static const enterKph = [40.0, 90.0];
+  static const enterProfiles = <String, List<double>>{
+    'short': [30.0, 150.0],
+    'mid': [40.0, 160.0],
+    'long': [50.0, 170.0],
+  };
+  static const defaultProfile = 'mid';
+  static List<double> enterDistOf(String profile) => enterProfiles[profile] ?? enterProfiles[defaultProfile]!;
+  /// 目前用的進入距離（OsmExpService 依設定改）
+  String profile = defaultProfile;
+  /// 2026-12-09：通過路口 / 號誌 10 m 就交回 comma（原本 50 m）
+  static const passM = 10.0;
+  /// 一般上限：車速 >= 這個不介入
+  static const maxKph = 80.0;
+  /// 2026-12-09：號誌 / 行人穿越號誌 / 平交道，在省道（TDX Highway；TDX 沒在跑時用 OSM trunk / primary）上限放寬到這個；
+  /// 進入距離 150 m
+  static const maxKphHigh = 90.0;
+  /// 2026-12-09：上下重疊 / 相鄰道路一律照 OSM 距離切換，但車速 >= 這個時要相機確認過前方路口（兩次看到號誌）；
+  /// 相機沒看到、車速低於這個 → 一樣視為前方有路口。相機不再單獨決定切換（OSM 沒有路口就不切）
+  static const stackedOsmKph = 70.0;
+  static const confirmS = 0.5;
+
+  bool active = false;
+  bool _pending = false;
+  double _pendingT = 0;
+  bool speedOk = true;
+  bool _spPending = true;
+  double _spT = 0;
+  /// 這一次是相機看到號誌（log）
+  bool lastCamera = false;
+
+  /// 進入距離（m）：車速（m/s）線性插值 [enterKph] → [enterProfiles]，兩端夾住
+  static double enterM(double v, {String profile = defaultProfile}) {
+    final enterDist = enterDistOf(profile);
+    final kph = math.max(v, 0) * 3.6;
+    if (kph <= enterKph.first) return enterDist.first;
+    if (kph >= enterKph.last) return enterDist.last;
+    for (var i = 1; i < enterKph.length; i++) {
+      if (kph <= enterKph[i]) {
+        final t = (kph - enterKph[i - 1]) / (enterKph[i] - enterKph[i - 1]);
+        return enterDist[i - 1] + (enterDist[i] - enterDist[i - 1]) * t;
+      }
+    }
+    return enterDist.last;
+  }
+
+  void reset() {
+    active = _pending = false;
+    _pendingT = _spT = 0;
+    speedOk = _spPending = true;
+  }
+
+  /// [d]：到路口 / 號誌的距離（推算到現在；通過後為負；沒有 = null）；[v]：m/s
+  void update(double dt, double? d, double v, {bool stacked = false, bool camera = false, double limitKph = maxKph}) {
+    final enter = enterM(v, profile: profile);
+    // 已進入：維持到通過 passM；未進入：距離 <= 進入距離
+    final osm = d != null && d >= -passM && (active || d <= enter);
+    final cand = stacked ? osm && (camera || v * 3.6 < stackedOsmKph) : osm;
+    lastCamera = stacked && camera;
+    if (cand == _pending) {
+      _pendingT += dt;
+    } else {
+      _pending = cand;
+      _pendingT = 0;
+    }
+    if (_pending != active && _pendingT >= confirmS - 1e-6) active = _pending;
+    final c = v * 3.6 < limitKph;
+    if (c == _spPending) {
+      _spT += dt;
+    } else {
+      _spPending = c;
+      _spT = 0;
+    }
+    if (_spPending != speedOk && _spT >= confirmS - 1e-6) speedOk = _spPending;
+  }
+
+  /// 'blended' = 要求 E2E；null = 不介入（comma 照 long_blend.py / AEM / 實驗模式開關）
+  String? get command => active && speedOk ? 'blended' : null;
+
+  /// 給 log / 狀態
+  String get why => !active ? 'far' : !speedOk ? 'speed' : 'on';
+}

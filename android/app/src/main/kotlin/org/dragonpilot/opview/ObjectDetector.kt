@@ -114,6 +114,8 @@ class ObjectDetector private constructor(private val context: Context) {
         private const val TRAFFIC_LIGHT = 9
         /// 每張最多判讀幾個燈頭（分數高的先；同 cockpit）
         private const val MAX_SIGNALS = 6
+        /// 背景號誌偵測兩塊重疊比例（接縫上的號誌由完整涵蓋的那塊負責）
+        private const val SIGNAL_TILE_OVERLAP = 0.12f
         /// 行人分數權重（v2.0.11 依使用者需求：機車太容易被認成行人 → 行人分數打五折再和其他類別比、再過門檻）。
         /// 同一框機車 0.35、行人 0.5 → 行人算 0.25，改判機車；真正的行人原始分數要到門檻的 2 倍才顯示
         private const val PERSON_WEIGHT = 0.5f
@@ -144,8 +146,13 @@ class ObjectDetector private constructor(private val context: Context) {
                         val sensorAspect = (call.argument<Double>("sensorAspect") ?: 0.0).toFloat()
                         // 紅綠燈燈色判讀（v2.0.13，顯示設定「紅綠燈燈色」，預設開啟）
                         val signals = call.argument<Boolean>("signals") ?: true
+                        // 背景號誌偵測（2026-12-08，opview OSM 實驗模式）：只解 traffic light、全解析度、上方畫面切 N 塊；
+                        // cropFrac = JPEG 是整張畫面上方多少比例（擷取時已裁切；座標換回整張畫面）
+                        val signalOnly = call.argument<Boolean>("signalOnly") ?: false
+                        val cropFrac = (call.argument<Double>("cropFrac") ?: 1.0).toFloat().coerceIn(0.1f, 1f)
                         if (bytes == null) { result.error("args", "jpeg missing", null); return@setMethodCallHandler }
-                        detector.detectAsync(bytes, minScore, accel, model, high, centerX, sensorAspect, signals) { map, err ->
+                        detector.detectAsync(bytes, minScore, accel, model, high, centerX, sensorAspect, signals,
+                                signalOnly, cropFrac) { map, err ->
                             when {
                                 err == null -> result.success(map)
                                 // 模型無法載入 / 建立（記憶體不足、不支援的指令集等）→ Flutter 端切回道路畫面
@@ -223,7 +230,10 @@ class ObjectDetector private constructor(private val context: Context) {
             val pi = context.packageManager.getPackageInfo(context.packageName, 0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
         } catch (_: Throwable) { 0L }
-        "$ver|${Build.FINGERPRINT}|npu4" // npu3：v2.0.13 改了 NPU 候選（指定加速器）與 CPU×4 選法；npu4：GPU 要比 CPU 快 10%，舊的比速結果作廢
+        // npu3：v2.0.13 改了 NPU 候選（指定加速器）與 CPU×4 選法；npu4：GPU 要比 CPU 快 10%，舊的比速結果作廢；
+        // npu5（2026-12-10）：GPU 要比 CPU 快 20%。App 版本號沒變（2.0.17），不換這個標記就會一直用舊的「已記住」結果
+        //   （實車 12-10 SM6115 仍顯示 GPU 235／CPU 262「已記住」→ 仍用 GPU、背景偵測時畫面卡）
+        "$ver|${Build.FINGERPRINT}|npu5"
     }
     /// 比速 / 失敗紀錄的快取鍵：App 版本 + 系統版本 + 辨識模型（v2.0.13：不同模型速度不同，分開記）
     private val cacheKey: String get() = "$baseKey|${loadedModel ?: DEFAULT_MODEL}"
@@ -359,7 +369,9 @@ class ObjectDetector private constructor(private val context: Context) {
         val gpu = cands.firstOrNull { it.gpu != null }
         val chosen = when {
             npu != null && npu.ms <= fastest * 1.1 && npu.ms < bestCpu * 0.9 -> npu
-            gpu != null && gpu.ms <= fastest * 1.1 && gpu.ms < bestCpu * 0.9 -> gpu
+            // 2026-12-09：GPU 要比 CPU 快 20% 以上才用（SM6115 Lite1 GPU 235 / CPU 262 ms 只快 10%，
+            // 背景號誌偵測佔用 GPU 時畫面每 2 秒就有 4–9 格超過 80 ms（光柵化 90–100 ms）；用 CPU 慢一點但畫面順）
+            gpu != null && gpu.ms <= fastest * 1.1 && gpu.ms < bestCpu * 0.8 -> gpu
             // CPU：4 執行緒要比 2 執行緒快 10% 以上才用（v2.0.13：Redmi Note 17 實測 208 / 208 ms 一樣快，
             // 多開 2 執行緒只會搶 webrtc 影像解碼的 CPU）
             else -> {
@@ -370,7 +382,7 @@ class ObjectDetector private constructor(private val context: Context) {
         }
         if (npu != null && chosen !== npu) notes.add(if (npu.ms >= bestCpu * 0.9) "NPU 沒有比 CPU 快" else "NPU 比 GPU 慢")
         if (gpu != null && chosen !== gpu && chosen !== npu) {
-            notes.add(if (gpu.ms < bestCpu) "GPU 沒有比 CPU 快 10%（GPU 要畫 3D 畫面，用 CPU）" else "GPU 比 CPU 慢")
+            notes.add(if (gpu.ms < bestCpu) "GPU 沒有比 CPU 快 20%（GPU 要畫畫面，用 CPU）" else "GPU 比 CPU 慢")
         }
         for (c in cands) if (c !== chosen) c.close()
 
@@ -590,9 +602,13 @@ class ObjectDetector private constructor(private val context: Context) {
     }
 
     fun detectAsync(jpeg: ByteArray, minScore: Float, accel: String, model: String, high: Boolean, centerX: Float,
-                    sensorAspect: Float, signals: Boolean, done: (Map<String, Any>?, String?) -> Unit) {
+                    sensorAspect: Float, signals: Boolean, signalOnly: Boolean, cropFrac: Float,
+                    done: (Map<String, Any>?, String?) -> Unit) {
         worker.execute {
-            val out = try { detect(jpeg, minScore, accel, model, high, centerX, sensorAspect, signals) } catch (t: Throwable) {
+            val out = try {
+                if (signalOnly) detectSignals(jpeg, minScore, accel, model, sensorAspect, cropFrac, centerX)
+                else detect(jpeg, minScore, accel, model, high, centerX, sensorAspect, signals)
+            } catch (t: Throwable) {
                 Log.w(TAG, "detect failed", t); null
             }
             main.post {
@@ -729,6 +745,118 @@ class ObjectDetector private constructor(private val context: Context) {
                 m
             },
         )
+    }
+
+    // ── 背景號誌偵測（2026-12-08，opview 動態E2E模式-OSM判定）──────────────────────────────
+    // 與 [detect]（3D 道路畫面車型辨識）分開，3D 那邊行為不變：
+    //   ・JPEG 已在擷取時裁成畫面上方 [cropFrac]（2026-12-09：地平線下 1°；Flutter 端依校正算）→ 全解析度解碼
+    //   ・2026-12-09：只取中央兩塊（見 detectSignals）；原本整條寬切 3 塊（720p 每塊 492 縮到 384）
+    //   ・只解 traffic light（不掃其他 89 類）；沒有車頭蓋（裁切範圍在車頭蓋上方）；不判讀燈色
+    //   ・接縫：框貼著切塊內側邊緣（被截斷）而且有別塊完整涵蓋 → 丟掉；其餘同類別 NMS
+    //   ・座標換回整張畫面（0–1）；回傳各段時間（decodeMs / inferMs / postMs）
+    /// 背景號誌偵測（2026-12-09 改：中央地平線以上兩塊）
+    ///   擷取端已只截到地平線下 1°（[cropFrac]）。取最下面一條、以消失點 [centerX] 為中心左右相鄰兩塊（重疊 12%）；
+    ///   每塊在感光元件上是正方形，高度 = 720p 的 inSize 列（Lite1 384、Lite0 320；720p 不縮放，1208p 串流同視角縮小）。
+    ///   720p Lite1：兩塊約 ±12° 水平視角、地平線下 1° 到上約 11°。
+    private fun detectSignals(jpeg: ByteArray, minScore: Float, accel: String, model: String, sensorAspect: Float,
+                              cropFrac: Float, centerX: Float): Map<String, Any>? {
+        if (!ensureLoaded(accel, model)) return null
+        val t0 = SystemClock.elapsedRealtime()
+        val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size,
+            BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }) ?: return null
+        val fw = decoded.width; val ch = decoded.height
+        val fhFull = Math.round(ch / cropFrac).coerceAtLeast(ch)            // 整張畫面高（座標換算用）
+        val tDec = SystemClock.elapsedRealtime()
+        // 一塊的高度：720p 的 inSize 列換算到這個串流的解析度，不超過擷取高度
+        val th = Math.round(inSize * fhFull / 720f).coerceIn(1, ch)
+        val ty = ch - th                                                    // 貼著下緣（地平線下 1°）
+        val ratio = if (sensorAspect > 0.3f) fw.toFloat() / (fhFull * sensorAspect) else 1f
+        val tw = Math.round(th * ratio).coerceIn(1, fw)
+        val ov = Math.round(tw * SIGNAL_TILE_OVERLAP)
+        val span = (2 * tw - ov).coerceAtMost(fw)
+        val n = if (span <= tw) 1 else 2
+        val x0 = Math.round(centerX.coerceIn(0f, 1f) * fw - span / 2f).coerceIn(0, fw - span)
+        val xs = IntArray(n) { k -> if (k == 0) x0 else x0 + span - tw }
+        val cand = ArrayList<FloatArray>()
+        var inferMs = 0L
+        for (tx in xs) {
+            val m = Matrix().apply { setScale(inSize.toFloat() / tw, inSize.toFloat() / th) }
+            val tile = Bitmap.createBitmap(decoded, tx, ty, tw, th, m, true)
+            val sq = if (tile.width == inSize && tile.height == inSize) tile
+                     else Bitmap.createScaledBitmap(tile, inSize, inSize, true).also { if (it !== tile && tile !== decoded) tile.recycle() }
+            sq.getPixels(pixels, 0, inSize, 0, 0, inSize, inSize)
+            if (sq !== decoded) sq.recycle()
+            if (pendingCpu != null) finishAuto()
+            val ti = SystemClock.elapsedRealtime()
+            try { runModel() } catch (t: Throwable) {
+                if (!fallback(t)) throw t
+                runModel()
+            }
+            inferMs += SystemClock.elapsedRealtime() - ti
+            decodeSignalTile(minScore, tx, ty, tw, th, fw, fhFull, xs, cand)
+        }
+        decoded.recycle()
+        val tPost0 = SystemClock.elapsedRealtime()
+        cand.sortByDescending { it[1] }
+        if (cand.size > MAX_CANDIDATES) cand.subList(MAX_CANDIDATES, cand.size).clear()
+        val kept = ArrayList<FloatArray>()
+        for (c in cand) {
+            if (kept.any { iou(it, c) > IOU || ioMin(it, c) > 0.7f }) continue
+            kept.add(c)
+            if (kept.size >= MAX_SIGNALS) break
+        }
+        val t2 = SystemClock.elapsedRealtime()
+        return mapOf(
+            "width" to fw,
+            "height" to fhFull,
+            "cropHeight" to ch,
+            "tileW" to tw,
+            "tileH" to th,
+            "tileX0" to x0,
+            "inferMs" to inferMs.toInt(),
+            "decodeMs" to (tDec - t0).toInt(),
+            "postMs" to (t2 - tPost0).toInt(),
+            "totalMs" to (t2 - t0).toInt(),
+            "tiles" to n,
+            "backend" to backend,
+            "model" to (loadedModel ?: DEFAULT_MODEL),
+            "gpuNote" to (gpuNote ?: ""),
+            "bench" to (benchMs ?: ""),
+            "signalMs" to 0,
+            "objects" to kept.map {
+                hashMapOf<String, Any>("cls" to "traffic light", "score" to it[1].toDouble(),
+                    "x0" to it[2].toDouble(), "y0" to it[3].toDouble(), "x1" to it[4].toDouble(), "y1" to it[5].toDouble())
+            },
+        )
+    }
+
+    /// 背景號誌偵測：一塊的輸出只看 traffic light 類別，換成整張畫面座標（y 用整張高 [fhFull]）
+    private fun decodeSignalTile(minScore: Float, tx: Int, ty: Int, tw: Int, th: Int, fw: Int, fhFull: Int, xs: IntArray,
+                                 out: ArrayList<FloatArray>) {
+        val boxes = boxOut!!.asFloatBuffer()
+        val scores = scoreOut!!.asFloatBuffer()
+        val anc = anchors!!
+        val n = anc.size / 4
+        val edge = 0.01f
+        for (i in 0 until n) {
+            val s = scores.get(i * NUM_CLASSES + TRAFFIC_LIGHT)
+            if (s < minScore) continue
+            val tyv = boxes.get(i * 4); val txv = boxes.get(i * 4 + 1)
+            val rh = boxes.get(i * 4 + 2); val rw = boxes.get(i * 4 + 3)
+            val ay = anc[i * 4]; val ax = anc[i * 4 + 1]; val ah = anc[i * 4 + 2]; val aw = anc[i * 4 + 3]
+            val yc = tyv * ah + ay; val xc = txv * aw + ax
+            val h = exp(rh) * ah; val w = exp(rw) * aw
+            val bx0 = (xc - w / 2).coerceIn(0f, 1f); val bx1 = (xc + w / 2).coerceIn(0f, 1f)
+            val by0 = (yc - h / 2).coerceIn(0f, 1f); val by1 = (yc + h / 2).coerceIn(0f, 1f)
+            if (bx1 - bx0 < 0.004f || by1 - by0 < 0.004f) continue
+            val px0 = tx + bx0 * tw; val px1 = tx + bx1 * tw
+            // 接縫：貼著內側邊緣被截斷，而且別塊完整涵蓋 → 交給別塊
+            val innerLeft = tx > 0 && bx0 < edge
+            val innerRight = tx + tw < fw && bx1 > 1 - edge
+            if ((innerLeft || innerRight) &&
+                xs.any { o -> o != tx && px0 >= o + edge * tw && px1 <= o + tw - edge * tw }) continue
+            out.add(floatArrayOf(TRAFFIC_LIGHT.toFloat(), s, px0 / fw, (ty + by0 * th) / fhFull, px1 / fw, (ty + by1 * th) / fhFull))
+        }
     }
 
     /// pixels → 輸入張量 → 推論

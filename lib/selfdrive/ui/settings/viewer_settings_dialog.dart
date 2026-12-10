@@ -28,6 +28,8 @@ import 'package:opview/services/alert_sound.dart';
 import 'package:opview/services/app_update.dart';
 import '../onroad/stop_go_overlay.dart' show stopGoSettingIcon;
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
+import 'package:opview/services/osm/osm_update.dart';
+import 'package:opview/services/osm/osm_exp_service.dart';
 import 'package:opview/services/parking/parking_config.dart';
 import 'package:opview/services/line_notifications.dart';
 import 'package:opview/selfdrive/ui/settings/help_text.dart';
@@ -235,6 +237,47 @@ const _helpObjectDetection = '道路畫面改成三線道 3D 模型。周圍車�
     '・夜間、逆光、被遮住的車輛可能認不出來\n'
     '・會增加手機耗電與發熱，可在「辨識硬體」改用 NPU 或 GPU 分擔\n'
     '・裝置性能不足時自動關閉並切回道路畫面，狀態列顯示原因（條件見【自動關閉】）';
+const _helpOsmExp = '接近有號誌的路口時切到 E2E，過路口 10 m 交回 comma 自己判斷。\n\n'
+    '【判斷】\n'
+    '・GPS＋OSM 道路資料判斷所在道路，往前找 300 m\n'
+    '・目標：路口號誌、行人穿越號誌、平交道\n'
+    '・沒標號誌的路口：相機看到號誌兩次才算\n'
+    '・切換距離見「路口號誌 E2E 切換距離」\n'
+    '・80 km/h 以上不切（省道號誌 90 km/h）\n\n'
+    '【高架 / 平行道路】\n'
+    '・先沿用原本的道路判斷\n'
+    '・分不出來：70 km/h 以下照距離切，以上要相機確認\n\n'
+    '【相機】\n'
+    '・只在需要時於背景偵測號誌，不用開 3D 畫面\n'
+    '・只看畫面中央地平線以上；Lite1 太慢改用 Lite0\n\n'
+    '【comma 端】\n'
+    '・需要支援的分支；舊分支不會有任何改變\n'
+    '・1.5 秒沒收到指令 → 回到 comma 自己判斷\n\n'
+    '【畫面】\n'
+    '・左上顯示「號誌 85 m」：藍點 = comma 已收到，橘框 = 正在要求 E2E\n\n'
+    '【記錄】\n'
+    '・存在 Android/data/org.dragonpilot.opview/files/osm_logs/（保留 30 次）';
+
+const _helpOsmEnterDist = '離有號誌的路口多遠開始切到 E2E，依車速插值。\n\n'
+    '【40 km/h ～ 90 km/h】\n'
+    '・短：30 m ～ 150 m（60 km/h 78 m）\n'
+    '・中（預設）：40 m ～ 160 m（60 km/h 88 m）\n'
+    '・長：50 m ～ 170 m（60 km/h 98 m）\n\n'
+    '【注意】\n'
+    '・40 以下、90 以上用兩端的距離\n'
+    '・要連續 0.5 秒才切，實際會晚一點';
+
+const _helpOsmData = 'OSM 號誌與道路資料，打開 App 自動更新。\n\n'
+    '【自動更新】\n'
+    '・每月由 GitHub 產生（來源可按「更新來源」修改）\n'
+    '・功能開著才下載，至少隔 6 小時檢查一次\n'
+    '・號誌約 1–3 MB、道路約數十 MB\n'
+    '・驗證正確才替換，失敗保留舊資料\n'
+    '・下次啟動生效（行駛中不換）\n\n'
+    '【手動放檔】\n'
+    '・用 tools/osm_signals 產生，放到 Android/data/org.dragonpilot.opview/files/\n\n'
+    '資料 © OpenStreetMap contributors，ODbL 1.0。';
+
 const _helpHudCard = '顯示儀表卡片（MAX｜車速｜前車）。\n\n'
     '【注意】\n'
     '・直向關閉後，下方空間讓給路況卡、LINE 與停車\n'
@@ -271,8 +314,8 @@ const _helpProximity = '前方目標太靠近時提醒。\n'
     '低速（1–19 km/h）\n'
     '・模型信心度 0.5 以上\n'
     '・在行駛路徑左右 0.9 公尺內\n'
-    '・距車頭 1.5 公尺內\n'
-    '・持續 0.5 秒\n\n'
+    '・距車頭 2 公尺內\n'
+    '・連續 5 幀（約 0.25 秒）\n\n'
     '【提醒方式】\n'
     '・道路畫面顯示紅色箭頭\n'
     '・上方警示列顯示「碰撞注意」\n'
@@ -729,6 +772,40 @@ class ViewerSettingsDialog extends StatelessWidget {
   const ViewerSettingsDialog({super.key, required this.settings, this.opHost});
 
   /// TDX 語音播報的狀態列（一行）：關閉時說明內容；開啟時顯示語音片段合成狀態
+  /// OSM 資料狀態：build 裡不做任何非同步工作；狀態由功能啟動時或按「立即檢查更新」後填入
+  static String _osmStatus() {
+    final s = OsmUpdater.instance.status.value;
+    return s.isEmpty ? '按「檢查更新」查看目前資料' : s;
+  }
+
+  /// 更新來源（GitHub 帳號/repo）
+  static Future<void> _editOsmRepo(BuildContext context, ViewerSettings settings) async {
+    final ctl = TextEditingController(text: settings.osmRepo);
+    final v = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('OSM 資料更新來源'),
+      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('GitHub 公開 repo（帳號/repo）。空白 = 不自動更新。',
+          style: TextStyle(fontSize: 13)),
+        TextField(controller: ctl, autocorrect: false, enableSuggestions: false,
+          decoration: const InputDecoration(isDense: true, hintText: tlOsmRepoDefault),
+          onSubmitted: (t) => Navigator.pop(ctx, t)),
+      ]),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, tlOsmRepoDefault), child: const Text('還原預設')),
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+        TextButton(onPressed: () => Navigator.pop(ctx, ctl.text), child: const Text('儲存')),
+      ],
+    ));
+    ctl.dispose();
+    if (v == null) return;
+    final t = v.trim();
+    if (t.isNotEmpty && !tlOsmRepoValid(t)) {
+      OsmUpdater.instance.status.value = '更新來源格式不對：「$t」（要像 帳號/repo），沒有儲存';
+      return;
+    }
+    settings.setOsmRepo(t);
+  }
+
   static String _tdxVoiceStatus(bool on, TdxVoiceSynth? s) {
     if (!on || s == null) return '路況事件、國道回堵';
     if (s.running) return '語音合成中 ${s.ready + s.failed} / ${s.total}';
@@ -795,7 +872,8 @@ class ViewerSettingsDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([settings, system.pipSupported, system.brightnessSupported, _logResult, devOptionsUnlocked,
-      TdxTrafficService.instance.status, ParkingConfig.instance, AppUpdater.instance.state,
+      TdxTrafficService.instance.status, OsmUpdater.instance.status, OsmExpService.instance.state,
+      ParkingConfig.instance, AppUpdater.instance.state,
       AppUpdater.instance.autoCheckEnabled]),
     builder: (context, _) {
       final classic = settings.layout == ViewerLayout.classic;
@@ -889,6 +967,30 @@ class ViewerSettingsDialog extends StatelessWidget {
                     DropdownMenuItem(value: 'mid', child: Text('中（推論 1 次）')),
                     DropdownMenuItem(value: 'low', child: Text('低（推論 1 次）')),
                   ], onChanged: (v) { if (v != null) settings.setDetectorMode(v); })),
+            // 動態E2E模式-OSM判定（2026-12-08，預設關閉）
+            _switch(icon: const Icon(Icons.alt_route), title: '動態E2E模式-OSM判定', help: _helpOsmExp,
+              status: !settings.osmExp ? null
+                  : OsmExpService.instance.state.value.status.isNotEmpty
+                      ? OsmExpService.instance.state.value.status : '連上 comma 後運作',
+              value: settings.osmExp, onChanged: settings.setOsmExp),
+            if (settings.osmExp || test)
+              _Opt(icon: const Icon(Icons.straighten), indent: true, title: '路口號誌 E2E 切換距離', help: _helpOsmEnterDist,
+                // 直式手機（390 寬）要放得下：文字短、最寬 300，超過用省略號（2026-12-10 測試 overflow 235 px）
+                below: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 300), child: DropdownButton<String>(
+                  value: settings.osmEnterDist, underline: const SizedBox.shrink(), isExpanded: true,
+                  items: const [
+                    DropdownMenuItem(value: 'short', child: Text('短（30～150 m）', overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(value: 'mid', child: Text('中（40～160 m，預設）', overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(value: 'long', child: Text('長（50～170 m）', overflow: TextOverflow.ellipsis)),
+                  ], onChanged: (v) { if (v != null) settings.setOsmEnterDist(v); }))),
+            if (settings.osmExp || test)
+              _Opt(icon: const Icon(Icons.map_outlined), indent: true, title: 'OSM 資料', help: _helpOsmData,
+                status: _osmStatus(),
+                below: Wrap(spacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                  OutlinedButton.icon(icon: const Icon(Icons.sync, size: 18), label: const Text('檢查更新'),
+                    onPressed: OsmUpdater.instance.busy ? null : () => OsmUpdater.instance.check(settings.osmRepo)),
+                  TextButton(child: const Text('更新來源'), onPressed: () => _editOsmRepo(context, settings)),
+                ])),
             // 效能測試：只在測試模式顯示（2026-12-01 依使用者）
             if (test)
               _Opt(icon: const Icon(Icons.timer_outlined), indent: true, title: '效能測試', help: _helpDetectorPerf,

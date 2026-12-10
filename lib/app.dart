@@ -31,6 +31,7 @@ import 'package:opview/services/assistant/voice_assistant.dart';
 import 'package:opview/selfdrive/ui/tdx_voice_synth_banner.dart';
 import 'package:opview/selfdrive/ui/update_notice_banner.dart';
 import 'package:opview/services/app_update.dart';
+import 'package:opview/services/osm/osm_update.dart';
 import 'package:opview/selfdrive/ui/settings/op_settings_link.dart'
     show opSettingsGuardState;
 
@@ -287,7 +288,11 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     // 自動檢查更新（v2.0.16）：打開 App 10 秒後（先讓連線 comma 跑起來）；之後每次回到前景再檢查（至少隔 6 小時）
     _uiState.addListener(_syncNoticeSpeed);
     unawaited(AppUpdater.instance.loadPrefs()); // 設定畫面的「自動檢查更新」開關
-    _autoUpdateTimer = Timer(const Duration(seconds: 10), () => unawaited(AppUpdater.instance.autoCheck()));
+    _autoUpdateTimer = Timer(const Duration(seconds: 10), () {
+      unawaited(AppUpdater.instance.autoCheck());
+      // OSM 號誌 / 道路資料（2026-12-08）：功能開著時打開 App 自動下載更新
+      unawaited(OsmUpdater.instance.appOpenCheck(enabled: _settings.osmExp, repo: _settings.osmRepo));
+    });
   }
 
   @override
@@ -331,7 +336,10 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     }
     if (state == AppLifecycleState.resumed) {
       ParkingStartup.instance.foreground(true);
-      if (_autoUpdateTimer?.isActive != true) unawaited(AppUpdater.instance.autoCheck());
+      if (_autoUpdateTimer?.isActive != true) {
+        unawaited(AppUpdater.instance.autoCheck());
+        unawaited(OsmUpdater.instance.appOpenCheck(enabled: _settings.osmExp, repo: _settings.osmRepo));
+      }
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
