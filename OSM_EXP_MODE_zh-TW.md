@@ -151,9 +151,15 @@ comma（serverd）→ /dev/shm/opview_exp_cmd.json → longitudinal_planner：�
   通過路口 50 m 後（None / 過期）照 `long_blend.py` 的車速混合（36 km/h 以下 E2E、50 km/h 以上 cruise / MPC）。
   LongBlend 關閉時本來就是 E2E 候選，手機指令沒有影響。
 
-### dragonpilot 系（dplcc 等）
-- dashy serverd：`app.router.add_post("/api/opview/exp_command", set_exp_command_api)`
-- longitudinal_planner（AEM 之後）：`if opview_mode is not None: mode = opview_mode`
+### dragonpilot 系（dplcc 等；2026-12-12 已實作於 dplcc）
+- dashy serverd：`app.router.add_post("/api/opview/exp_command", set_opview_exp_command_api)` → 共用 `handle_exp_command`（寫 `/dev/shm/opview_exp_cmd.json`）
+- `selfdrive/controls/lib/longitudinal_planner.py`：只在 AEM 開啟時，`mode = self.aem.get_mode(mode)` 之後
+  ```python
+  opview_mode = self.opview_exp.mode()   # ExpCommandReader，最多每 0.1 s 讀檔，ttl 內有效
+  if opview_mode is not None:
+    mode = opview_mode                   # 'blended' / 'acc' 蓋過 AEM（含方向燈 acc、方向盤 > 20° 取消）
+  ```
+  null / 過期 → 完全照 AEM。AEM 關閉時不接（實驗模式開關照舊）。指令改變時 cloudlog `[opview_exp]`（含 AEM 原本的 mode、車速、reason、kind、sig_m、road、seq）。
 
 ## 9. GitHub opview-osm
 

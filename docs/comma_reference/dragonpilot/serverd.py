@@ -708,7 +708,25 @@ async def save_model_selection_api(request):
 # --- opview: 實驗模式開關（2026-12-10 移除）---
 # opview 拿掉實驗模式切換按鈕（新版 openpilot 已移除實驗模式開關，E2E 改由「動態E2E模式-OSM判定」自動切換），
 # /api/experimental_mode 端點一併移除。既有的 /api/settings/params/ExperimentalMode（Tesla HUD 用）不受影響。
-from openpilot.system.opview.common import auto_hold_status, handle_auto_hold  # noqa: E402
+from openpilot.system.opview.common import auto_hold_status, handle_auto_hold, handle_exp_command  # noqa: E402
+
+
+# --- opview: 動態E2E模式-OSM判定（2026-12-12，dplcc AEM）---
+# opview 手機用 GPS＋OSM 判斷前方路口 / 號誌，約每 0.5 秒（改變時立即）送：
+#   POST /api/opview/exp_command {"seq", "mode": "blended" | "acc" | null, "ttl_ms", "reason", "sig_m", ...}
+# 這裡只驗證並原子寫入 /dev/shm/opview_exp_cmd.json（共用 handle_exp_command，記 comma 收到的 time.monotonic）；
+# longitudinal_planner 在 AEM 決定 mode 之後用 ExpCommandReader 讀，有效時間（ttl，預設 1.5 s）內照做。
+@api_handler
+async def set_opview_exp_command_api(request):
+    """POST /api/opview/exp_command → 200 {"ok": true} | 400 {"error"}"""
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = None
+    status, body = await asyncio.to_thread(handle_exp_command, payload)
+    if status != 200:
+        logger.info(f"opview: exp_command refused ({status}): {body.get('error')}")
+    return web.json_response(body, status=status)
 
 
 # --- opview: Auto Hold 按鈕（暫停 / 恢復豐田自動煞車維持） ---
@@ -872,6 +890,7 @@ def setup_aiohttp_app(host: str, port: int, debug: bool):
     app.router.add_post("/api/models/select", save_model_selection_api)
     app.router.add_get("/api/auto_hold", get_auto_hold_api)    # opview Auto Hold 按鈕（暫停 / 恢復）
     app.router.add_post("/api/auto_hold", set_auto_hold_api)
+    app.router.add_post("/api/opview/exp_command", set_opview_exp_command_api)    # opview 動態E2E模式-OSM判定
     app.router.add_post("/api/action/{name}", run_action_api)
     app.router.add_get("/api/ws", websocket_handler)  # WebSocket for data streaming
 
