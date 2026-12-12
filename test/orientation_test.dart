@@ -114,28 +114,38 @@ void main() {
     state.dispose();
   });
 
-  testWidgets('home portrait: buttons in a 2x2 grid, model dropdowns stacked', (tester) async {
+  testWidgets('home portrait: hero, primary button, panel rows stacked; model dropdowns stacked', (tester) async {
     setSize(tester, const Size(390, 844));
     final settings = ViewerSettings();
     await tester.pumpWidget(MaterialApp(theme: ThemeData.dark(), home: HomePage(
       settings: settings, hostGetter: () => null, onEnterOpview: () {})));
     await tester.pump();
     expect(tester.takeException(), isNull);
-    final a = tester.getRect(find.text('進入 opview'));
-    final b = tester.getRect(find.text('顯示設定'));
-    final c = tester.getRect(find.text('裝置設定'));
-    final d = tester.getRect(find.text('離開程式'));
-    expect(a.center.dy, closeTo(b.center.dy, 1));   // 第一排
-    expect(c.center.dy, closeTo(d.center.dy, 1));   // 第二排
-    expect(c.center.dy, greaterThan(a.center.dy + 40));
-    expect(a.center.dx, closeTo(c.center.dx, 1));   // 同一欄
-    // 品牌 / 車型下拉上下排（用下拉選單本身判斷；提示文字在下拉選單內部的 IndexedStack，位置不一定可靠）
+    // 主按鈕在面板清單上方；清單列由上而下、左緣對齊
+    final enter = tester.getRect(find.text('進入 opview'));
+    final rows = ['車型', '尋找愛車', '顯示設定', '裝置設定']
+        .map((t) => tester.getRect(find.text(t))).toList();
+    expect(enter.bottom, lessThan(rows.first.top));
+    for (var i = 1; i < rows.length; i++) {
+      expect(rows[i].top, greaterThan(rows[i - 1].bottom - 1)); // 上下排，不重疊
+      expect(rows[i].left, closeTo(rows[0].left, 1));           // 同一欄
+    }
+    // 離開程式在面板下方（可能要捲動才看得到）
+    await tester.ensureVisible(find.text('離開程式'));
+    await tester.pump();
+    expect(tester.getRect(find.text('離開程式')).top, greaterThan(rows.last.bottom));
+    // 車型列點開後，品牌 / 車型下拉上下排（直向）
+    await tester.ensureVisible(find.text('車型'));
+    await tester.pump();
+    await tester.tap(find.text('車型'));
+    await tester.pump();
     final dropdowns = find.byWidgetPredicate((w) => w is DropdownButton);
     expect(dropdowns, findsNWidgets(2));
     final rects = dropdowns.evaluate().map((e) => tester.getRect(find.byWidget(e.widget))).toList()
       ..sort((x, y) => x.top.compareTo(y.top));
     expect(rects[1].top, greaterThanOrEqualTo(rects[0].bottom - 1));  // 上下排，不是左右並排
     expect(rects[0].width, closeTo(rects[1].width, 1));
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     settings.dispose();
   });
