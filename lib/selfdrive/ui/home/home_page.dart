@@ -255,7 +255,7 @@ class _HomePageState extends State<HomePage> {
           // 一張圖以配色染色：切換介面配色，主視覺整體跟著變色
           colorFilter: ColorFilter.mode(p.accent, BlendMode.color),
           child: Image.memory(homeHeroImageBytes(), fit: BoxFit.cover,
-              alignment: const Alignment(0, .32), gaplessPlayback: true),
+              alignment: Alignment.center, gaplessPlayback: true),
         )),
         // 上下漸層：標題列與狀態文字可讀、下緣融入背景
         Positioned.fill(child: DecoratedBox(decoration: BoxDecoration(
@@ -311,7 +311,7 @@ class _HomePageState extends State<HomePage> {
       height: 60,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(18),
-        gradient: LinearGradient(colors: [p.home, p.accent, Color.lerp(p.accent, Colors.white, .38)!]),
+        gradient: LinearGradient(colors: [Color.lerp(p.home, Colors.black, .28)!, p.accent, Color.lerp(p.accent, Colors.white, .42)!]),
         boxShadow: [BoxShadow(color: p.accent.withValues(alpha: .35), blurRadius: 24,
             offset: const Offset(0, 6))],
       ),
@@ -335,7 +335,10 @@ class _HomePageState extends State<HomePage> {
   Widget _menuRow({required IconData icon, required String title, required String status,
       required int colorIndex, required VoidCallback onTap, bool expanded = false}) {
     final p = UiPalette.current;
-    final color = p.multi(colorIndex) ?? p.accent;
+    const iconHues = [Color(0xFF5B8DEF), Color(0xFF3FA97C),
+        Color(0xFF7C6BD9), Color(0xFF9AA3AD)];
+    final color = p.multi(colorIndex) ??
+        Color.lerp(iconHues[colorIndex % iconHues.length], p.accent, .35)!;
     return InkWell(
       onTap: onTap,
       child: Padding(
