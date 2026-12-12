@@ -133,7 +133,8 @@ const opPalettes = <OpPalette>[
     card: Color(0xFF1C1222), raised: Color(0xFF2C1C33), panel: Color(0xFF22152A),
     panelFill: Color(0xDC1D1224), panelBorder: Color(0x44C9B2F0),
     path: Color(0xFFFF7AB8), gaugeTrack: Color(0xFF4A3550),
-    multiColors: [Color(0xFFFF7AB8), Color(0xFFFFB23F), Color(0xFFC9B2F0), Color(0xFFFFB3C8), Color(0xFFF5E6CC)],
+    // 2026-12-13 依主畫面設計稿：粉 / 珊瑚 / 薰衣草 / 青 / 鵝黃
+    multiColors: [Color(0xFFFA7AC3), Color(0xFFF37181), Color(0xFFB491FA), Color(0xFF90E8EC), Color(0xFFFAF28C)],
     pathColors: [Color(0xFFFF7AB8), Color(0xFFC9B2F0), Color(0xFFFFB23F)],
     // 主畫面：較淡的梅紫底，卡片 / 按鈕各染一種糖果色，標題每個字母不同顏色
     homeBg: Color(0xFF2A1D33)),

@@ -18,14 +18,14 @@ void main() {
       settings: settings, hostGetter: () => null, onEnterOpview: () => entered++)));
     await tester.pump();
     expect(find.text('等待連線'), findsOneWidget); // 主視覺狀態（尚未找到 comma）
-    expect(find.text('未連線'), findsOneWidget);  // 狀態標籤
+    expect(find.text('介面配色'), findsOneWidget);
     for (final t in ['車型', '尋找愛車', '進入 opview', '顯示設定', '裝置設定', '離開程式']) {
       expect(find.text(t), findsOneWidget, reason: t);
     }
-    // 離開程式：18 粗體（2026-12-12 放大）
+    // 離開程式：放大到 20、半粗（2026-12-13）
     final exitStyle = tester.widget<Text>(find.text('離開程式')).style;
-    expect(exitStyle?.fontSize, 18);
-    expect(exitStyle?.fontWeight, FontWeight.bold);
+    expect(exitStyle?.fontSize, 20);
+    expect(exitStyle?.fontWeight, FontWeight.w600);
     expect(find.textContaining('尋找 comma'), findsWidgets);
     expect(find.text('尚未記錄（P 檔自動記錄）'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -39,10 +39,10 @@ void main() {
     await tester.tap(find.text('車型')); // 收合
     await tester.pump();
     // 尋找愛車沒有記錄：連點只留一則提示，不排隊
-    await tester.ensureVisible(find.byIcon(Icons.where_to_vote_outlined));
+    await tester.ensureVisible(find.byIcon(Icons.location_on_outlined));
     await tester.pump();
     for (var i = 0; i < 5; i++) {
-      await tester.tap(find.byIcon(Icons.where_to_vote_outlined));
+      await tester.tap(find.byIcon(Icons.location_on_outlined));
       await tester.pump();
     }
     await tester.pump(const Duration(milliseconds: 500));
