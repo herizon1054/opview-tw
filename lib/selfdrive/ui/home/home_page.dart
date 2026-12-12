@@ -487,21 +487,21 @@ class _HomePageState extends State<HomePage> {
       clipBehavior: Clip.antiAlias,
       child: Column(children: [
         _menuRow(icon: Icons.directions_car_outlined, title: '車型', status: modelStatus,
-            colorIndex: 2, expanded: _modelExpanded,
+            colorIndex: 0, expanded: _modelExpanded,
             onTap: () => setState(() => _modelExpanded = !_modelExpanded)),
         if (_modelExpanded) _modelEditor(portrait: portrait),
         _divider(),
         // 尋找愛車：記錄狀態改變時（打 P 檔記錄完成）跟著更新小字
         ListenableBuilder(listenable: ParkedCar.instance, builder: (_, __) =>
             _menuRow(icon: Icons.where_to_vote_outlined, title: '尋找愛車',
-                status: _findCarSub(), colorIndex: 3, onTap: _findCar)),
+                status: _findCarSub(), colorIndex: 1, onTap: _findCar)),
         _divider(),
         _menuRow(icon: Icons.settings_outlined, title: '顯示設定',
             status: '$_layoutLabel・3D ${widget.settings.objectDetection ? '開' : '關'}',
-            colorIndex: 1, onTap: _openSettings),
+            colorIndex: 2, onTap: _openSettings),
         _divider(),
         _menuRow(icon: Icons.tune, title: '裝置設定', status: 'comma 設定網頁',
-            colorIndex: 0, onTap: () => openOpSettings(context, widget.hostGetter() ?? _host)),
+            colorIndex: 3, onTap: () => openOpSettings(context, widget.hostGetter() ?? _host)),
       ]),
     );
   }
@@ -582,7 +582,7 @@ class _HomePageState extends State<HomePage> {
             ),
           ]);
     return Scaffold(
-      backgroundColor: p.homeBg ?? Colors.black,
+      backgroundColor: Color.alphaBlend(p.accent.withValues(alpha: .05), Colors.black),
       body: SafeArea(child: LayoutBuilder(builder: (context, constraints) {
         // 直向且車型未展開：整頁塞進一屏不捲動，主視覺高度依剩餘空間伸縮
         // （系統字體放大時面板變高，主視覺自動變矮，「離開程式」不會被擠出畫面）
