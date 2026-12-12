@@ -26,6 +26,9 @@
 //      兩次看到（框下緣在地平線以上）→ 確認前方路口、暫停掃描，過路口 10 m 或 90 秒後恢復；離開後 30 秒停止
 // comma 分支沒有這個端點（404）：狀態顯示「分支不支援」，30 秒後再試。
 // 記錄：一律記錄到 osm_logs/<時間>/exp.jsonl（osm_exp_log.dart）：exp（每 0.5 秒）、exp_cmd（指令改變）、cam（每張相機辨識）
+// GPS 融合 EKF（2026-12-12 第一步：影子模式，vehicle_ekf.dart）：每 0.1 秒用 vEgo＋egoYawRate 推算、每筆 GPS 更新（含延遲補償）；
+//   只寫記錄比對（exp.ekf：EKF 位置 / 比對道路 / 到號誌距離；ekf_upd：每筆 GPS 的沿航向 / 橫向差；ekf_stats：每 30 秒），
+//   **不影響 E2E 判斷**。確認比較穩之後第二步才讓比對與距離改用 EKF
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -43,6 +46,7 @@ import 'package:opview/services/osm/osm_roads.dart';
 import 'package:opview/services/osm/osm_signals.dart';
 import 'package:opview/services/osm/osm_update.dart';
 import 'package:opview/services/osm/osm_exp_log.dart';
+import 'package:opview/services/osm/vehicle_ekf.dart';
 
 class OsmExpState {
   const OsmExpState({this.running = false, this.sigM, this.centerM, this.kind, this.road = '', this.mode,
@@ -152,6 +156,21 @@ class OsmExpService {
   _Target? _cur, _hold;
   double _odo = 0;
   DateTime? _lastTick;
+  // GPS 融合 EKF（影子模式）
+  final _ekf = VehicleEkf();
+  final _ekfClock = Stopwatch()..start();
+  double _mono() => _ekfClock.elapsedMicroseconds / 1e6;
+  /// EKF 位置比對到的道路（影子，不影響 [_match]）
+  RoadMatch? _ekfMatch;
+  // EKF 統計（每 gpsStatsEvery 一行）
+  int _ekfUpd = 0, _ekfRej = 0, _ekfReset = 0;
+  final _ekfAlong = <double>[];   // 車速 > 8 m/s：GPS − 推算（沿航向，m；負 = GPS 落後）
+  final _ekfLag = <double>[];     // 同上 ÷ 車速（秒）= 還沒補到的延遲
+  final _ekfCross = <double>[];   // 橫向差絕對值（m）
+  // 延遲估計（estimateGpsLag）：最近 90 秒 comma vEgo（每 0.1 秒）和 GPS 車速（收到時間），都用 _mono() 時間
+  final _lagEgo = <(double, double)>[];
+  final _lagGps = <(double, double)>[];
+  static const _lagWindowSec = 90.0;
   // GPS 統計（每 gpsStatsEvery 寫一行到文字 log）
   DateTime? _gpsStatsAt;
   DateTime? _gpsLastArrive;
@@ -244,6 +263,10 @@ class OsmExpService {
     ObjectDetectionService.instance.onSignals = _onCamFrame;
     _odo = 0;
     _lastTick = DateTime.now();
+    _ekf.reset();
+    _ekfMatch = null;
+    _lagEgo.clear();
+    _lagGps.clear();
     if (log || collectOnly) {
       _logOpen = true;
       unawaited(OsmExpLog.instance.start({
@@ -311,6 +334,7 @@ class OsmExpService {
     _gpsLastArrive = arrive;
     _gpsN++;
     _gpsAges.add(arrive.difference(p.timestamp).inMilliseconds / 1000);
+    _ekfGps(p, arrive);
     if (!p.accuracy.isFinite || p.accuracy > gpsMaxAcc) {
       _gpsBadAcc++;
       return;
@@ -403,6 +427,67 @@ class OsmExpService {
     _setTarget(t);
   }
 
+  /// EKF 更新（影子）：每筆 GPS 都給（精度差的由 R 決定採信程度，不在這裡丟掉）
+  void _ekfGps(Position p, DateTime arrive) {
+    final age = arrive.difference(p.timestamp).inMicroseconds / 1e6;
+    final hasBearing = p.speed.isFinite && p.speed > headingMinSpeed && p.heading.isFinite && p.heading >= 0;
+    final r = _ekf.onGps(p.latitude, p.longitude, p.accuracy, hasBearing ? p.heading : null, _mono(),
+        headingAccuracy: p.headingAccuracy, speedMs: p.speed.isFinite ? p.speed : null, ageSec: age);
+    if (p.speed.isFinite && p.speed >= 0) {
+      final t = _mono();
+      _lagGps.add((t, p.speed));
+      while (_lagGps.isNotEmpty && t - _lagGps.first.$1 > _lagWindowSec) {
+        _lagGps.removeAt(0);
+      }
+    }
+    if (r.init) return;
+    _ekfUpd++;
+    if (r.reset) _ekfReset++;
+    if (!r.accepted) _ekfRej++;
+    final v = _speed();
+    if (r.accepted && !r.reset && v > 8 && r.along.isFinite) {
+      _ekfAlong.add(r.along);
+      _ekfLag.add(-r.along / v);
+      _ekfCross.add(r.cross.abs());
+    }
+    if (_logOpen) {
+      OsmExpLog.instance.write('ekf_upd', {
+        'acc': _r(p.accuracy), 'age': _r(age), 'lag': _r(r.lagSec), 'v': _r(v), 'gps_spd': _r(p.speed),
+        'hd': hasBearing ? _r(p.heading) : null, 'hd_acc': _r(p.headingAccuracy),
+        'along': _r(r.along), 'cross': _r(r.cross), 'dist': _r(r.dist),
+        'ok': r.accepted, if (r.reset) 'reset': true, 'hd_used': r.headingUsed,
+      });
+    }
+  }
+
+  /// 每 30 秒一行 EKF 統計（和 GPS 統計同一時間）
+  void _ekfStats(int secs) {
+    String f(double v) => v.isFinite ? v.toStringAsFixed(1) : '-';
+    final along = _median(_ekfAlong), lag = _median(_ekfLag), cross = _median(_ekfCross);
+    final loc = _ekf.current(_mono());
+    // GPS 延遲（車速曲線比對）：只在這段時間有加減速時估得出來
+    final est = estimateGpsLag(_lagEgo, _lagGps);
+    final estTxt = est == null
+        ? '車速變化不夠，估不出 GPS 延遲'
+        : 'GPS 延遲估計 ${est.lagSec.toStringAsFixed(2)} 秒（相關 ${est.corr.toStringAsFixed(2)}、${est.n} 筆'
+            '${est.corr < 0.8 ? '，不可信' : ''}）';
+    debugPrint('[opview] 動態E2E-OSM EKF（$secs 秒）：更新 $_ekfUpd 筆、略過 $_ekfRej 筆、重設 $_ekfReset 次；'
+        '車速 > 8 m/s 時 GPS 比推算位置 ${along.isFinite && along < 0 ? '落後' : '超前'} ${f(along.abs())} m'
+        '（約 ${f(lag)} 秒，${_ekfAlong.length} 筆），橫向差中位數 ${f(cross)} m；'
+        '位置標準差 ${loc == null ? '-' : f(loc.posStdM)} m、航向標準差 ${loc == null ? '-' : f(loc.headingStdDeg)}°'
+        '${loc != null && !loc.headingValid ? '（航向未校正）' : ''}；$estTxt');
+    if (_logOpen) {
+      OsmExpLog.instance.write('ekf_stats', {'s': secs, 'n': _ekfUpd, 'rej': _ekfRej, 'reset': _ekfReset,
+        'along_med': _r(along), 'lag_med': _r(lag), 'cross_med': _r(cross), 'samples': _ekfAlong.length,
+        'pos_std': _r(loc?.posStdM), 'hd_std': _r(loc?.headingStdDeg), 'hd_ok': loc?.headingValid,
+        'lag_est': _r(est?.lagSec), 'lag_corr': _r(est?.corr), 'lag_n': est?.n, 'lag_ego_std': _r(est?.egoStd)});
+    }
+    _ekfUpd = _ekfRej = _ekfReset = 0;
+    _ekfAlong.clear();
+    _ekfLag.clear();
+    _ekfCross.clear();
+  }
+
   static bool _motorway(OsmRoads roads, RoadMatch m) {
     final c = roads.wayClass(m.way);
     return c == 0 || c == 8;
@@ -440,6 +525,7 @@ class OsmExpService {
       OsmExpLog.instance.write('gps_stats', {'s': secs, 'n': _gpsN, 'bad_acc': _gpsBadAcc,
         'gap_med': _r(_median(_gpsGaps)), 'gap_max': _r(maxGap), 'age_med': _r(_median(_gpsAges))});
     }
+    _ekfStats(secs);
     _gpsStatsAt = now;
     _gpsN = _gpsBadAcc = 0;
     _gpsGaps.clear();
@@ -453,6 +539,16 @@ class OsmExpService {
     _lastTick = now;
     final v = _speed();
     _odo += v * dt;
+    // EKF 推算（影子）：comma 角速度（模型 orientationRate，沒有時方向盤推算；右轉為正 = 順時針）
+    final ui = _ui;
+    final tm = _mono();
+    _ekf.predict(v, ui != null && ui.isConnected ? ui.egoYawRate : null, tm);
+    if (ui != null && ui.isConnected && ui.vEgo.isFinite) { // 只收 comma vEgo（GPS 車速自己比自己沒意義）
+      _lagEgo.add((tm, v));
+      while (_lagEgo.isNotEmpty && tm - _lagEgo.first.$1 > _lagWindowSec + 3) {
+        _lagEgo.removeAt(0);
+      }
+    }
     _odoHist.add((now.millisecondsSinceEpoch, _odo));
     while (_odoHist.length > 60) {
       _odoHist.removeAt(0);
@@ -613,6 +709,17 @@ class OsmExpService {
     final f = _fix, m = _match, roads = _roads, ui = _ui;
     final hint = TdxTrafficService.instance.matchHint;
     _logN++;
+    // EKF（影子）：用融合位置與航向另外比對一次道路、往前找號誌，和目前的結果並排記錄（不影響判斷）
+    final ekf = _ekf.current(_mono());
+    RoadMatch? em;
+    RoadAhead? ea;
+    if (ekf != null && ekf.headingValid && roads != null) {
+      final prev = _ekfMatch;
+      em = roads.match(ekf.lat, ekf.lon, ekf.bearingDeg, v, prev: prev, prevTrusted: prev != null && !prev.ambiguous,
+          tdxAuth: hint?.$1, tdxRoad: hint?.$2);
+      _ekfMatch = em;
+      if (em != null) ea = roads.ahead(em);
+    }
     OsmExpLog.instance.write('exp', {
       'n': _logN,
       if (f != null) 'gps': {
@@ -620,6 +727,14 @@ class OsmExpService {
         'age_ms': _fixAt == null ? null : DateTime.now().difference(_fixAt!).inMilliseconds,
       },
       'heading': _r(_heading), 'v': _r(v), 'v_src': ui != null && ui.isConnected ? 'vEgo' : 'gps',
+      if (ekf != null) 'ekf': {
+        'lat': ekf.lat, 'lon': ekf.lon, 'hd': _r(ekf.bearingDeg), 'hd_ok': ekf.headingValid,
+        'pos_std': _r(ekf.posStdM), 'hd_std': _r(ekf.headingStdDeg),
+        'yaw': _r(ui?.egoYawRate), 'yaw_src': ui?.egoYawRateSource,
+        if (em != null) 'way': em.way, if (em != null) 'same_way': em.way == m?.way,
+        if (em != null) 'ambiguous': em.ambiguous,
+        if (ea != null) 'sig_d': _r(ea.d), if (ea != null) 'sig_kind': kindName(ea.kind),
+      },
       'steer': _r(ui?.steeringAngleDeg), 'odo': _r(_odo),
       if (m != null && roads != null) 'match': {
         'way': m.way, 'name': roads.wayName(m.way), 'cls': roads.wayClass(m.way), 'dir': m.dir,

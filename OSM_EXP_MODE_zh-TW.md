@@ -151,15 +151,9 @@ comma（serverd）→ /dev/shm/opview_exp_cmd.json → longitudinal_planner：�
   通過路口 50 m 後（None / 過期）照 `long_blend.py` 的車速混合（36 km/h 以下 E2E、50 km/h 以上 cruise / MPC）。
   LongBlend 關閉時本來就是 E2E 候選，手機指令沒有影響。
 
-### dragonpilot 系（dplcc 等；2026-12-12 已實作於 dplcc）
-- dashy serverd：`app.router.add_post("/api/opview/exp_command", set_opview_exp_command_api)` → 共用 `handle_exp_command`（寫 `/dev/shm/opview_exp_cmd.json`）
-- `selfdrive/controls/lib/longitudinal_planner.py`：只在 AEM 開啟時，`mode = self.aem.get_mode(mode)` 之後
-  ```python
-  opview_mode = self.opview_exp.mode()   # ExpCommandReader，最多每 0.1 s 讀檔，ttl 內有效
-  if opview_mode is not None:
-    mode = opview_mode                   # 'blended' / 'acc' 蓋過 AEM（含方向燈 acc、方向盤 > 20° 取消）
-  ```
-  null / 過期 → 完全照 AEM。AEM 關閉時不接（實驗模式開關照舊）。指令改變時 cloudlog `[opview_exp]`（含 AEM 原本的 mode、車速、reason、kind、sig_m、road、seq）。
+### dragonpilot 系（dplcc 等）
+- dashy serverd：`app.router.add_post("/api/opview/exp_command", set_exp_command_api)`
+- longitudinal_planner（AEM 之後）：`if opview_mode is not None: mode = opview_mode`
 
 ## 9. GitHub opview-osm
 
@@ -213,3 +207,71 @@ workflow `build.yml`：每月 2 日 19:17 UTC 下載 Geofabrik taiwan-latest →
 - Android 9 以下：存到 App 外部資料夾，畫面顯示路徑。
 - 記錄中的那一次先 flush，分享到按下為止的內容。
 - 打包在原生背景執行緒（`MainActivity.shareZip`），不會卡畫面。
+
+---
+
+## GPS 融合（EKF）— 第一步：影子模式（2026-12-12）
+
+依《APK_GPS_與_openpilot_感測器融合開發規格》第一步實作：**只算、只記錄，不影響動態 E2E 的判斷**（距離、目標、切換實驗模式都還是用原本的手機 GPS 加上 vEgo 里程）。
+
+### 做了什麼
+- `lib/services/osm/vehicle_ekf.dart`：2D EKF，狀態 [東 x, 北 y, 航向 θ（北 = 0，順時針）]，用平面近似座標
+  - **推算**（每 0.1 秒）：comma `vEgo` 和 `UIState.egoYawRate`（模型 orientationRate，0.5 秒內沒有就用方向盤推算；右轉為正）
+  - **GPS 更新**（每筆）：位置 R = max(精度, 3 m)²；車速 > 3 m/s 才用 GPS 航向
+  - **延遲補償**：保留 2.5 秒推算歷史，GPS 依「收到時間 − 定位時間」（上限 2 秒）＋ `extraLagSec` 回到當時更新後再往前重播
+  - **停車鎖定（ZUPT）**：車速 < 0.3 m/s 不推算；位置已收斂時也不讓 GPS 飄移拉走
+  - **異常值**：離推算 > 30 m 且精度 > 10 m 就略過；連續 3 筆略過就重設到 GPS
+  - **P 上限**：位置標準差最多 100 m、航向最多 180°（長時間沒 GPS 也不會爆）
+  - 離原點 10 km 自動換原點（平面近似誤差）
+- `estimateGpsLag()`：比對 comma vEgo 和 GPS 車速的時間曲線，找 GPS 落後幾秒（正規化互相關，車速比例差不影響；等速時估不出來）
+- `osm_exp_service.dart`：接上 EKF，記錄影子結果
+- `test/vehicle_ekf_test.dart`：單元測試
+
+### 和規格不同的地方（刻意）
+| 規格 | 實作 | 原因 |
+|---|---|---|
+| Kotlin 原生 | Dart | OSM E2E 全在 Dart，同一個 isolate 直接用，免 MethodChannel |
+| 20 Hz 推算 | 10 Hz | 跟著 OSM E2E 原本的 0.1 秒 tick，vEgo 本身也只有約 20 Hz |
+| 加鎖 | 不加 | Dart 單一 isolate，不會同時進入 |
+| liveLocationKalman 角速度 | `egoYawRate` | opview 沒有訂閱 liveLocationKalman，用已有的模型/方向盤角速度 |
+| （無） | 延遲補償＋延遲估計 | 依延遲報告加上 |
+
+### 延遲報告（你提供的 log：20261210-210610）怎麼用
+- 72 筆 30 秒統計：每 30 秒收到 26～31 筆、精度太差 0 筆、間隔中位數 1.0 秒（最長 1.9 秒）
+- **定位延遲中位數 0.0～0.1 秒**：這是「收到時間 − Android 定位時間戳」，只算到 Android 回報之後的部分；GNSS 晶片本身的濾波延遲（一般 0.3～1 秒）看不到，所以**報告對真正延遲不夠詳細**
+- 因此：每筆照報告的 age 補償（預設 `extraLagSec = 0`），另外用 `estimateGpsLag()` 從實際開車資料反推真正延遲；估出來穩定後再把差值填進 `extraLagSec`
+- （小模型背景辨識約 650 ms 是另一條路徑，和 GPS 延遲無關）
+
+### 怎麼看結果
+debug log 每 30 秒（和 GPS 統計同時）多一行：
+```
+[opview] 動態E2E-OSM EKF（30 秒）：更新 29 筆、略過 0 筆、重設 0 次；車速 > 8 m/s 時 GPS 比推算位置落後 2.1 m（約 0.1 秒，20 筆），
+橫向差中位數 1.3 m；位置標準差 2.4 m、航向標準差 1.8°；GPS 延遲估計 0.65 秒（相關 0.97、29 筆）
+```
+- **GPS 延遲估計**：最重要的數字。要有加減速（車速標準差 ≥ 1 m/s）才估得出來；相關 < 0.8 不可信。市區走走停停最準
+- 「落後 X m」：已補償後剩下的沿航向偏差（含 vEgo 比例誤差、GPS 偏移，不完全等於延遲）
+- 位置標準差長期 > 10 m、或常常「重設」→ 參數需要調
+
+OSM 記錄（osm_logs/…/exp.jsonl）新增：
+- `ekf_upd`（每筆 GPS）：acc、age、lag（實際補償秒數）、v、gps_spd、along、cross、dist、ok、reset、hd_used
+- `ekf_stats`（每 30 秒）：上面那行的數字，加 `lag_est`、`lag_corr`、`lag_n`、`lag_ego_std`
+- 原本每筆紀錄多 `ekf` 欄位：EKF 位置/航向/標準差、角速度來源、用 EKF 位置比對到的道路（`way`、`same_way` 是否和 GPS 比對到的同一條、`sig_d` 前方號誌/路口距離）
+
+### 驗證重點
+1. **角速度方向**：右轉時 `ekf.hd` 應該變大。若轉彎後航向越來越歪（`hd_std` 小但 `cross` 大），就是 egoYawRate 正負號相反
+2. **延遲**：多跑幾趟看 `lag_est` 是否穩定（例如都在 0.5～0.8 秒）
+3. **same_way**：大部分時間應為 true；false 時看是在高架/平面並行或路口
+4. 隧道/地下道：`ekf_upd` 斷掉期間 `ekf` 位置應連續、`pos_std` 慢慢變大，出隧道後第一筆 GPS `dist` 應該不大
+
+### 可調參數（`EkfParams`）
+| 參數 | 預設 | 調整時機 |
+|---|---|---|
+| `extraLagSec` | 0 | 填 `lag_est` − 報告的 age（例如 0.6） |
+| `speedScaleStd` | 0.03 | vEgo 與 GPS 車速比例差大（儀表誤差）時加大 |
+| `lateralNoise` | 0.3 | 轉彎後橫向偏差大時加大 |
+| `yawRateStd` / `yawRateRelStd` | 0.02 / 0.1 | 航向常被 GPS 拉動時加大 |
+| `gpsMinSigma` | 3 m | GPS 精度回報太樂觀時加大 |
+| `outlierDistM` / `outlierAccM` | 30 / 10 | 常被誤判為異常值時放寬 |
+
+### 第二步（尚未做）
+影子數據確認可靠後，才讓動態 E2E 改用 EKF 位置做道路比對與距離（GPS 斷訊時持續推算），並保留回退到原本 GPS 的開關。

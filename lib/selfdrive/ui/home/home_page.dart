@@ -278,6 +278,10 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  /// 一排按鈕：同一排一樣高（以最高的那顆為準，例如「尋找愛車」有記錄時間那一行）
+  Widget _row(List<Widget> children) =>
+      IntrinsicHeight(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: children));
+
   Widget _button(IconData icon, String label, VoidCallback onTap, {Color? color, Color? fill, String? sub}) {
     return Expanded(child: Padding(
       padding: const EdgeInsets.symmetric(horizontal: 5),
@@ -287,14 +291,18 @@ class _HomePageState extends State<HomePage> {
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
           onTap: onTap,
-          child: SizedBox(height: 86, child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Icon(icon, size: 30, color: color ?? _teal),
-            const SizedBox(height: 6),
-            FittedBox(child: Text(label, style: const TextStyle(fontSize: 15))),
-            if (sub != null)
-              Padding(padding: const EdgeInsets.only(top: 2, left: 6, right: 6),
-                child: FittedBox(child: Text(sub, style: const TextStyle(fontSize: 11, color: Colors.white60)))),
-          ])),
+          // 最少 86、內容多時長高（2026-12-12：系統字體放大時「尋找愛車」第三行記錄時間被切掉）；
+          // 同一排的按鈕由外層 IntrinsicHeight + stretch 對齊成一樣高
+          child: ConstrainedBox(constraints: const BoxConstraints(minHeight: 86), child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(icon, size: 30, color: color ?? _teal),
+              const SizedBox(height: 6),
+              FittedBox(child: Text(label, style: const TextStyle(fontSize: 15))),
+              if (sub != null)
+                Padding(padding: const EdgeInsets.only(top: 2, left: 6, right: 6),
+                  child: FittedBox(child: Text(sub, style: const TextStyle(fontSize: 11, color: Colors.white60)))),
+            ]))),
         ),
       ),
     ));
@@ -425,13 +433,13 @@ class _HomePageState extends State<HomePage> {
           // 直向：尋找愛車一整排 + 2×2；橫向：一排五個（尋找愛車在離開程式前面；
           // 橫向手機高度只有 ~390，多一排會把按鈕擠出畫面）
           if (portrait) ...[
-            Row(children: [findCar]),
+            _row([findCar]),
             const SizedBox(height: 10),
-            Row(children: [buttons[0], buttons[1]]),
+            _row([buttons[0], buttons[1]]),
             const SizedBox(height: 10),
-            Row(children: [buttons[2], buttons[3]]),
+            _row([buttons[2], buttons[3]]),
           ] else
-            Row(children: [buttons[0], buttons[1], buttons[2], findCar, buttons[3]]),
+            _row([buttons[0], buttons[1], buttons[2], findCar, buttons[3]]),
         ]),
       )),
     );
