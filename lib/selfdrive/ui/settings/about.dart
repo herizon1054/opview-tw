@@ -19,6 +19,8 @@ void _registerLicenses() {
     yield LicenseEntryWithLineBreaks(['openpilot'], mit);
     // v2.0.13：紅綠燈燈色判讀（SignalReader.kt）、追蹤器參考。該 repo 以 openpilot 的 MIT License（Copyright (c) 2018 comma.ai）散布
     yield LicenseEntryWithLineBreaks(['sunnypilot-carrot-cockpit-tw（紅綠燈判讀）'], mit);
+    // 2026-12-13：介面字型 Outfit（opview 標誌、英文、數字）
+    yield LicenseEntryWithLineBreaks(['Outfit（介面字型）'], await rootBundle.loadString('assets/licenses/Outfit_OFL.txt'));
     final apache = await rootBundle.loadString('assets/licenses/apache-2.0.txt');
     yield LicenseEntryWithLineBreaks(['EfficientDet-Lite0（Google MediaPipe）', 'LiteRT（Google）'], apache);
     // 2026-12-08：動態E2E模式-OSM判定的號誌 / 道路資料（GitHub opview-osm 每月更新）

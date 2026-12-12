@@ -37,6 +37,7 @@ import 'package:opview/services/parking/parking_config.dart';
 import 'package:opview/services/line_notifications.dart';
 import 'package:opview/selfdrive/ui/settings/help_text.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
+import 'package:opview/selfdrive/ui/op_look.dart';
 import 'package:opview/selfdrive/ui/home/captures_page.dart' show CapturesPage, CaptureKind, askCaptureNotifyPermission;
 import 'about.dart';
 import 'offline_perf_test_page.dart';
@@ -661,14 +662,11 @@ class _Section extends StatelessWidget {
   const _Section(this.title, {this.warn = false});
   @override
   Widget build(BuildContext context) {
-    final c = warn ? assistWarnColor() : Theme.of(context).colorScheme.primary;
+    final c = warn ? assistWarnColor() : OpLook.of(UiPalette.current).statusDot;
+    // 2026-12-13 跟主畫面一致：小標題放在面板上方，字距拉開，不再畫橫線
     return Padding(
-      padding: const EdgeInsets.only(top: 14, bottom: 2),
-      child: Row(children: [
-        Text(title, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: c, letterSpacing: .5)),
-        const SizedBox(width: 8),
-        const Expanded(child: Divider(height: 1)),
-      ]),
+      padding: const EdgeInsets.fromLTRB(6, 18, 0, 8),
+      child: Text(title, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c, letterSpacing: 2.5)),
     );
   }
 }
@@ -695,11 +693,8 @@ class _Opt extends StatelessWidget {
   final Widget? below;
   final VoidCallback? onTap;
   final bool indent;
-  /// 字級（主頁分類列放大用；2026-12-11 依使用者：大項 19、說明 14）
-  final double titleSize;
-  final double statusSize;
   const _Opt({this.icon, required this.title, this.status, this.statusColor, this.help, this.control,
-      this.below, this.onTap, this.indent = false, this.titleSize = 15, this.statusSize = 12});
+      this.below, this.onTap, this.indent = false});
 
   @override
   Widget build(BuildContext context) {
@@ -708,10 +703,10 @@ class _Opt extends StatelessWidget {
           data: const IconThemeData(size: 22), child: icon!)),
       Expanded(child: Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Column(
         mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(title, style: TextStyle(fontSize: titleSize)),
+          Text(title, style: const TextStyle(fontSize: 15)),
           if (status != null && status!.isNotEmpty)
             Text(status!, maxLines: 2, overflow: TextOverflow.ellipsis,
-                style: _muted.copyWith(fontSize: statusSize, color: statusColor)),
+                style: _muted.copyWith(color: statusColor)),
         ]))),
       if (control != null) control!,
     ]));
@@ -1162,24 +1157,61 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
 
   Widget _mainPage(BuildContext context, bool showAutoHold) {
     final warn = assistWarnColor();
+    final pages = SettingsPage.values;
     // 主頁只有 8 個分類（2026-12-11 依使用者拿掉「常用」快速開關與標籤）
-    return ListView(key: const PageStorageKey('settings-main'), padding: const EdgeInsets.fromLTRB(12, 4, 8, 16), children: [
-      const SizedBox(height: 8),
-      for (final p in SettingsPage.values)
-        Builder(builder: (context) {
-          final (text, isWarn) = _summary(p, showAutoHold);
-          final assist = p == SettingsPage.assist;
-          // key：測試與日後跳轉用
-          // 分類列（2026-12-11 依使用者放大）：名稱 19、狀態 14
-          return KeyedSubtree(key: ValueKey('settings-cat-${p.name}'), child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 2),
-            child: _Opt(
-              icon: Icon(p.icon, color: assist ? warn : Theme.of(context).colorScheme.primary),
-              title: p.title, status: text, statusColor: isWarn ? _warnColor : null,
-              titleSize: 19, statusSize: 14,
-              control: const Icon(Icons.chevron_right), onTap: () => _go(p))));
-        }),
+    // 2026-12-13 跟主畫面一致：分類放在毛玻璃面板裡，左邊圓角方塊圖示
+    return ListView(key: const PageStorageKey('settings-main'), padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
+      OpPanel(child: Column(children: [
+        for (var i = 0; i < pages.length; i++) ...[
+          if (i > 0) const OpDivider(),
+          Builder(builder: (context) {
+            final p = pages[i];
+            final (text, isWarn) = _summary(p, showAutoHold);
+            final assist = p == SettingsPage.assist;
+            // key：測試與日後跳轉用
+            return KeyedSubtree(key: ValueKey('settings-cat-${p.name}'), child: InkWell(
+              onTap: () => _go(p),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 13, 18, 13),
+                child: Row(children: [
+                  OpTile(icon: p.icon, index: i, accent: assist ? warn : null),
+                  const SizedBox(width: 14),
+                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(p.title, style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w500, letterSpacing: 1.5,
+                        color: assist ? warn : const Color(0xF2FFFFFF))),
+                    if (text.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(text, maxLines: 1, overflow: TextOverflow.ellipsis,
+                          style: OpType.mixed(size: 13, spacing: .8,
+                              color: isWarn ? _warnColor : const Color(0x85FFFFFF))),
+                    ],
+                  ])),
+                  const Icon(Icons.arrow_forward_ios_rounded, size: 15, color: Color(0x73FFFFFF)),
+                ]),
+              ),
+            ));
+          }),
+        ],
+      ])),
     ]);
+  }
+
+  /// 子頁：依小標題分組，每組放一個面板（小標題在面板上方）
+  List<Widget> _grouped(List<Widget> rows) {
+    final out = <Widget>[];
+    var group = <Widget>[];
+    void flush() {
+      if (group.isEmpty) return;
+      out.add(OpPanel(glow: false, child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: group))));
+      group = <Widget>[];
+    }
+    for (final r in rows) {
+      if (r is _Section) { flush(); out.add(r); } else { group.add(r); }
+    }
+    flush();
+    return out;
   }
 
   // ───────────── 子頁 ─────────────
@@ -1609,6 +1641,16 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
     ));
   }
 
+  /// 圓形毛玻璃按鈕（主畫面「介面配色」膠囊同款外框）
+  Widget _roundButton(IconData icon, String tooltip, VoidCallback onTap) {
+    final l = OpLook.of(UiPalette.current);
+    return Center(child: Tooltip(message: tooltip, child: Material(
+      color: l.pillFill, shape: CircleBorder(side: BorderSide(color: l.pillBorder, width: 1.2)),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(onTap: onTap, child: SizedBox(width: 42, height: 42,
+          child: Icon(icon, size: 20, color: l.pillIcon))))));
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([settings, FloatWindow.instance.permitted, _osmLogResult, system.pipSupported,
@@ -1631,16 +1673,23 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
           // 子頁按返回 = 回主頁；主頁按返回 = 關閉設定
           canPop: p == null,
           onPopInvokedWithResult: (didPop, _) { if (!didPop) _go(null); },
-          child: Dialog.fullscreen(child: Scaffold(
+          child: Dialog.fullscreen(backgroundColor: OpLook.of(UiPalette.current).bgTop,
+            // 2026-12-13 跟主畫面一致：同款漸層底、透明標題列、圓形毛玻璃返回鍵
+            child: OpBackground(child: Scaffold(
+            backgroundColor: Colors.transparent,
             appBar: AppBar(
-              titleSpacing: 0,
-              leading: p == null
-                  ? IconButton(tooltip: '關閉', icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context))
-                  : IconButton(tooltip: '返回', icon: const Icon(Icons.arrow_back), onPressed: () => _go(null)),
+              backgroundColor: Colors.transparent, surfaceTintColor: Colors.transparent,
+              scrolledUnderElevation: 0, elevation: 0,
+              titleSpacing: 4, toolbarHeight: 64,
+              leading: Padding(padding: const EdgeInsets.only(left: 10),
+                child: _roundButton(p == null ? Icons.close : Icons.arrow_back_ios_new_rounded,
+                    p == null ? '關閉' : '返回', p == null ? () => Navigator.pop(context) : () => _go(null))),
+              leadingWidth: 62,
               title: Row(children: [
                 if (assist) ...[Icon(Icons.directions_car_filled_outlined, color: assistWarnColor()), const SizedBox(width: 8)],
                 Flexible(child: Text(p?.title ?? '手機顯示設定', overflow: TextOverflow.ellipsis,
-                    style: assist ? TextStyle(color: assistWarnColor()) : null)),
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, letterSpacing: 3,
+                        color: assist ? assistWarnColor() : Colors.white))),
               ]),
               actions: [
                 if (p != null)
@@ -1652,8 +1701,8 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
               child: p == null
                   ? _mainPage(context, showAutoHold)
                   : ListView(key: PageStorageKey('settings-${p.name}'),
-                      padding: const EdgeInsets.fromLTRB(16, 0, 8, 24), children: rows))),
-          )),
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24), children: _grouped(rows)))),
+          ))),
         ),
       );
     },

@@ -48,3 +48,18 @@ flutter:
     - assets/perf_test/frames/
     # OSM 號誌 → 動態實驗模式（2026-12-08）：內建號誌 / 道路資料（可省略，App 會從 GitHub 下載；tools/osm_signals 產生）
     - assets/osm/
+    # 主畫面夜間道路主視覺（2026-12-13，home_hero_image.dart）
+    - assets/home/
+  # 2026-12-13 主畫面 / 顯示設定 / 行車畫面共用字型：opview 標誌、英文、數字用 Outfit（SIL OFL 1.1，assets/licenses/Outfit_OFL.txt）
+  # 中文沒有的字自動用手機系統字型
+  fonts:
+    - family: Outfit
+      fonts:
+        - asset: assets/fonts/Outfit-400.ttf
+          weight: 400
+        - asset: assets/fonts/Outfit-500.ttf
+          weight: 500
+        - asset: assets/fonts/Outfit-600.ttf
+          weight: 600
+        - asset: assets/fonts/Outfit-700.ttf
+          weight: 700

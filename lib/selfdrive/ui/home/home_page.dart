@@ -2,7 +2,7 @@
 //   版面照設計稿（粉紫 = 糖果色、金色 = 香檳金）：
 //   opview. 標誌 + 介面配色膠囊 → 夜間道路主視覺（home_hero_image.dart）→ 準備出發 + 連線狀態
 //   → 進入 opview 發光主按鈕 → 毛玻璃面板：車型（點開選品牌 / 車型）/ 尋找愛車 / 顯示設定 / 裝置設定 → 離開程式
-//   顏色由 _HomeLook 依目前介面配色決定；切換配色整頁自動跟著換
+//   顏色由 OpLook 依目前介面配色決定；切換配色整頁自動跟著換
 //   尋找愛車：車輛打 P 檔時自動記錄的手機 GPS 座標 → Google Maps 標點（services/parked_car.dart）
 //
 // 車型讀寫透過 comma 的 dashy serverd（lib/services/comma_models_api.dart），offroad 也能用；
@@ -24,6 +24,7 @@ import 'package:opview/selfdrive/ui/settings/op_settings_link.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/selfdrive/ui/settings/palette_picker.dart';
 import 'package:opview/selfdrive/ui/home/home_hero_image.dart';
+import 'package:opview/selfdrive/ui/op_look.dart';
 
 // App 存活期間保留最後一次讀到的車型清單（HomePage 每次回到主畫面都會重建）
 CommaModels? _lastModels;
@@ -200,9 +201,10 @@ class _HomePageState extends State<HomePage> {
       };
 
   /// 標誌 opview.：糖果色 = 粉 → 桃 → 薰衣草 → 薄荷 → 鵝黃漸層字；單色配色 = 白字。圓點用主色
-  Widget _logo(_HomeLook l) {
-    const style = TextStyle(fontSize: 28, fontWeight: FontWeight.w500, letterSpacing: -.3,
-        height: 1.1, color: Colors.white);
+  Widget _logo(OpLook l) {
+    // 2026-12-13 字型：Outfit（幾何無襯線），字距略開
+    const style = TextStyle(fontFamily: OpType.latin, fontSize: 30, fontWeight: FontWeight.w500,
+        letterSpacing: .4, height: 1.1, color: Colors.white);
     Widget word = const Text('opview', style: style);
     final g = l.logoGradient;
     if (g != null) {
@@ -215,7 +217,7 @@ class _HomePageState extends State<HomePage> {
     return Row(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
       word,
       Padding(
-        padding: const EdgeInsets.only(left: 2, bottom: 6),
+        padding: const EdgeInsets.only(left: 3, bottom: 7),
         child: Container(width: 7, height: 7,
             decoration: BoxDecoration(color: l.logoDot, shape: BoxShape.circle)),
       ),
@@ -223,7 +225,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// 介面配色膠囊：多彩配色 = 色點 + 文字；單色配色 = 調色盤圖示 + 文字。點了開啟配色選擇
-  Widget _paletteButton(_HomeLook l) {
+  Widget _paletteButton(OpLook l) {
     final p = UiPalette.current;
     final radius = BorderRadius.circular(999);
     return Container(
@@ -249,8 +251,8 @@ class _HomePageState extends State<HomePage> {
               else
                 Icon(Icons.palette_outlined, size: 17, color: l.pillIcon),
               const SizedBox(width: 9),
-              const Text('介面配色', style: TextStyle(fontSize: 13, color: Colors.white,
-                  fontWeight: FontWeight.w500, letterSpacing: .5)),
+              const Text('介面配色', style: TextStyle(fontSize: 13, color: Color(0xE6FFFFFF),
+                  fontWeight: FontWeight.w500, letterSpacing: 1.6)),
             ]),
           ),
         ),
@@ -259,22 +261,38 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// 連線狀態：(圓點顏色, 文字)
-  (Color, String) _statusLine(_HomeLook l) {
+  (Color, String) _statusLine(OpLook l) {
     if (_models == null) return (Colors.orangeAccent, _status ?? '尋找 comma 中…');
     return _fresh
         ? (l.statusDot, 'comma 已連線・$_currentText')
         : (Colors.white54, 'comma 上次讀取・$_currentText');
   }
 
+  /// 金色主視覺改染主色：取亮度再乘上主色（保持原圖明暗，透明度不變）
+  static List<double> _tintMatrix(Color c) {
+    // 主色亮度太低時放大一些，避免整張圖變得太暗
+    final lum = (.2126 * c.r + .7152 * c.g + .0722 * c.b).clamp(.35, 1.0);
+    final k = 1.15 / lum;
+    final r = c.r * k, g = c.g * k, b = c.b * k;
+    return [
+      .2126 * r, .7152 * r, .0722 * r, 0, 0,
+      .2126 * g, .7152 * g, .0722 * g, 0, 0,
+      .2126 * b, .7152 * b, .0722 * b, 0, 0,
+      0, 0, 0, 1, 0,
+    ];
+  }
+
   /// 主視覺：夜間道路圖 + 上方標題列 + 下方「準備出發」與連線狀態
-  Widget _hero(_HomeLook l) {
+  Widget _hero(OpLook l) {
     final connected = _models != null;
     final (dot, text) = _statusLine(l);
-    // 染色用 Image 自己的 color / colorBlendMode：只染圖片像素
-    // （ColorFiltered 的 BlendMode.color 會把圖片外的透明區域整片塗成主色）
-    final img = Image.memory(l.heroBytes, fit: BoxFit.cover,
-        alignment: Alignment.bottomCenter, gaplessPlayback: true,
-        color: l.heroTint, colorBlendMode: l.heroTint == null ? null : BlendMode.color);
+    // 染色用 ColorFilter.matrix（只改顏色、不動透明度）：
+    // BlendMode.color 會把圖片邊緣半透明的像素染成不透明的主色，
+    // 在手機上變成主按鈕兩側、標題列上方的細橫線
+    Widget img = Image.asset(l.heroAsset, fit: BoxFit.cover, filterQuality: FilterQuality.high,
+        alignment: Alignment.bottomCenter, gaplessPlayback: true);
+    final tint = l.heroTint;
+    if (tint != null) img = ColorFiltered(colorFilter: ColorFilter.matrix(_tintMatrix(tint)), child: img);
     return LayoutBuilder(builder: (context, c) {
       // 圖片保持原比例、寬度撐滿，底部貼齊主按鈕上緣；高度不夠時裁掉上方夜空
       const bottomGap = 6.0;
@@ -283,13 +301,16 @@ class _HomePageState extends State<HomePage> {
       const under = 34.0;
       return Stack(clipBehavior: Clip.none, children: [
         Positioned(left: 0, right: 0, bottom: bottomGap - under, height: imgH + under, child: Stack(fit: StackFit.expand, children: [
-          img,
-          // 上緣融入背景、下緣淡出（主按鈕光暈接在下面）
-          DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
-            begin: Alignment.topCenter, end: Alignment.bottomCenter,
-            colors: [l.bgTop, l.bgTop.withValues(alpha: 0), l.bgTop.withValues(alpha: 0), l.bgTop.withValues(alpha: .9)],
-            stops: const [0, .22, .82, 1],
-          ))),
+          // 上下緣用透明度淡出（不是蓋一層背景色）：圖片邊界不會跟後面的漸層背景接出一條線
+          ShaderMask(
+            blendMode: BlendMode.dstIn,
+            shaderCallback: (r) => const LinearGradient(
+              begin: Alignment.topCenter, end: Alignment.bottomCenter,
+              colors: [Color(0x00000000), Color(0xFF000000), Color(0xFF000000), Color(0x00000000)],
+              stops: [0, .22, .8, 1],
+            ).createShader(r),
+            child: img,
+          ),
         ])),
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 14, 18, 18),
@@ -297,8 +318,8 @@ class _HomePageState extends State<HomePage> {
             Row(children: [_logo(l), const Spacer(), _paletteButton(l)]),
             const Spacer(),
             Text(connected ? '準備出發' : '等待連線',
-                style: const TextStyle(fontSize: 34, fontWeight: FontWeight.w900,
-                    color: Colors.white, letterSpacing: 1.5, height: 1.15,
+                style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w700,
+                    color: Colors.white, letterSpacing: 5, height: 1.2,
                     shadows: [Shadow(color: Color(0x99000000), blurRadius: 12)])),
             const SizedBox(height: 10),
             Row(children: [
@@ -307,7 +328,7 @@ class _HomePageState extends State<HomePage> {
                       boxShadow: [BoxShadow(color: dot.withValues(alpha: .9), blurRadius: 9, spreadRadius: 1)])),
               const SizedBox(width: 12),
               Expanded(child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 15, color: Color(0xE6FFFFFF), letterSpacing: .3))),
+                  style: OpType.mixed(size: 14.5, color: const Color(0xD9FFFFFF), spacing: 1))),
             ]),
           ]),
         ),
@@ -316,7 +337,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// 進入 opview 主按鈕：配色漸層 + 亮邊 + 外光暈，黑色播放圖示與文字
-  Widget _primaryButton(_HomeLook l) {
+  Widget _primaryButton(OpLook l) {
     final radius = BorderRadius.circular(12);
     return Container(
       height: 52,
@@ -335,10 +356,10 @@ class _HomePageState extends State<HomePage> {
           borderRadius: radius,
           onTap: widget.onEnterOpview,
           child: const Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Icon(Icons.play_circle_fill, size: 30, color: Color(0xF0000000)),
+            Icon(Icons.play_circle_fill, size: 28, color: Color(0xE6000000)),
             SizedBox(width: 12),
-            Text('進入 opview', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800,
-                color: Color(0xF0000000), letterSpacing: .5)),
+            Text('進入 opview', style: TextStyle(fontFamily: OpType.latin, fontSize: 19,
+                fontWeight: FontWeight.w700, color: Color(0xE6000000), letterSpacing: 2.5)),
           ]),
         ),
       ),
@@ -346,7 +367,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// 面板清單列：圓角方塊圖示 + 標題 / 狀態小字 + ›
-  Widget _menuRow(_HomeLook l, {required int index, required IconData icon, required String title,
+  Widget _menuRow(OpLook l, {required int index, required IconData icon, required String title,
       required String status, required VoidCallback onTap, bool expanded = false}) {
     final fills = l.tileFills;
     final filled = fills != null;
@@ -371,11 +392,11 @@ class _HomePageState extends State<HomePage> {
           tile,
           const SizedBox(width: 12),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(title, style: const TextStyle(fontSize: 17, color: Color(0xF2FFFFFF),
-                fontWeight: FontWeight.w600, letterSpacing: .5)),
-            const SizedBox(height: 3),
+            Text(title, style: const TextStyle(fontSize: 16.5, color: Color(0xF2FFFFFF),
+                fontWeight: FontWeight.w500, letterSpacing: 2)),
+            const SizedBox(height: 4),
             Text(status, maxLines: 1, overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 14, color: Color(0x8CFFFFFF), letterSpacing: .3)),
+                style: OpType.mixed(size: 13, color: const Color(0x85FFFFFF), spacing: .8)),
           ])),
           AnimatedRotation(
             turns: expanded ? .25 : 0,
@@ -387,12 +408,12 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _divider(_HomeLook l) => Padding(
+  Widget _divider(OpLook l) => Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Container(height: 1, color: l.divider));
 
   /// 車型選擇（點「車型」列展開）：品牌 / 車型清單選擇 + 確認 + 設定 IP / 重新讀取
-  Widget _modelEditor(_HomeLook l, {required bool portrait}) {
+  Widget _modelEditor(OpLook l, {required bool portrait}) {
     final m = _models;
     final brands = m?.byBrand.keys.toList() ?? const <String>[];
     final models = (m != null && _brand != null) ? (m.byBrand[_brand] ?? const <String>[]) : const <String>[];
@@ -491,7 +512,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// 毛玻璃面板：車型 / 尋找愛車 / 顯示設定 / 裝置設定（亮邊在上、柔和陰影）
-  Widget _panel(_HomeLook l, {required bool portrait}) {
+  Widget _panel(OpLook l, {required bool portrait}) {
     final radius = BorderRadius.circular(16);
     return Container(
       // 外層畫邊框漸層（上緣較亮），內層畫面板底
@@ -544,8 +565,9 @@ class _HomePageState extends State<HomePage> {
         style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 12)),
         icon: const Icon(Icons.power_settings_new, size: 26, color: Color(0xFFE5534B)),
         label: const Text('離開程式',
+            // 2026-12-13 字型調整：維持使用者要求的 20 / 半粗，只把字距拉開
             style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600,
-                color: Color(0xB3FFFFFF), letterSpacing: 1)),
+                color: Color(0xB3FFFFFF), letterSpacing: 4)),
       ));
 
   /// 尋找愛車：有記錄 → 開 Google Maps；沒有 → 提示怎麼記錄
@@ -602,7 +624,7 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final portrait = size.height > size.width;
-    final l = _HomeLook.of(UiPalette.current);
+    final l = OpLook.of(UiPalette.current);
     // 主按鈕 / 面板 / 離開程式
     Widget lower({required bool portrait}) => Padding(
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
@@ -656,108 +678,6 @@ class _HomePageState extends State<HomePage> {
           })),
         ),
       ),
-    );
-  }
-}
-
-/// 主畫面配色（設計稿兩版：粉紫 = 糖果色、金色 = 香檳金）
-///   糖果色：直接用粉紫稿取的色碼（標誌漸層字、四色實心圖示方塊、粉紫道路圖）
-///   香檳金：直接用金色稿取的色碼
-///   其他配色：照香檳金稿的明暗關係，由該配色的主色 / 深色底推算（深色描邊圖示方塊、金色道路圖染主色）
-class _HomeLook {
-  final Color bgTop, bgMid, bgGlow;
-  final Color panelTop, panelBottom, panelBorderTop, panelBorder, divider;
-  /// 主按鈕漸層（左 → 右）
-  final List<Color> button;
-  final Color buttonBorder, buttonGlow;
-  /// 標誌漸層字；null = 白字
-  final List<Color>? logoGradient;
-  final Color logoDot, statusDot;
-  /// 多彩：每列一組實心漸層（白色圖示）；null = 深色描邊方塊
-  final List<List<Color>>? tileFills;
-  final Color tileTop, tileBottom, tileBorder, tileIcon;
-  final Uint8List heroBytes;
-  /// 道路圖染色（BlendMode.color）；null = 原圖
-  final Color? heroTint;
-  /// 介面配色膠囊：true = 色點，false = 調色盤圖示
-  final bool multi;
-  final Color pillFill, pillBorder, pillIcon, pillGlow;
-
-  const _HomeLook({
-    required this.bgTop, required this.bgMid, required this.bgGlow,
-    required this.panelTop, required this.panelBottom, required this.panelBorderTop,
-    required this.panelBorder, required this.divider,
-    required this.button, required this.buttonBorder, required this.buttonGlow,
-    required this.logoGradient, required this.logoDot, required this.statusDot,
-    required this.tileFills, required this.tileTop, required this.tileBottom,
-    required this.tileBorder, required this.tileIcon,
-    required this.heroBytes, required this.heroTint, required this.multi,
-    required this.pillFill, required this.pillBorder, required this.pillIcon, required this.pillGlow,
-  });
-
-  static _HomeLook of(OpPalette p) {
-    if (p.id == 'candy') {
-      return _HomeLook(
-        bgTop: const Color(0xFF11010B), bgMid: const Color(0xFF2E0B24), bgGlow: const Color(0xFF6A2C45),
-        panelTop: const Color(0xFF4C2351), panelBottom: const Color(0xFF3A1A3D),
-        panelBorderTop: const Color(0xFF94669B), panelBorder: const Color(0xFF5E3768),
-        divider: const Color(0x2EFFFFFF),
-        button: const [Color(0xFFB23C68), Color(0xFFE7779F), Color(0xFFFEA8CC)],
-        buttonBorder: const Color(0xFFFFB8D4), buttonGlow: const Color(0xFFFF5FA2),
-        logoGradient: const [Color(0xFFF5A2C5), Color(0xFFF8C5B0), Color(0xFFB88AEC),
-            Color(0xFFC0F9DC), Color(0xFFFDF9A8)],
-        logoDot: const Color(0xFFF963C3), statusDot: const Color(0xFFFD6EB5),
-        tileFills: const [
-          [Color(0xFFC995D2), Color(0xFF7E5FA0)], // 車型：紫
-          [Color(0xFFA8D0AA), Color(0xFF5E9E72)], // 尋找愛車：綠
-          [Color(0xFFA0CEEC), Color(0xFF5B93CC)], // 顯示設定：藍
-          [Color(0xFFF2DFB8), Color(0xFFD6AE6E)], // 裝置設定：金
-        ],
-        tileTop: const Color(0xFF5A2E60), tileBottom: const Color(0xFF3A1A3D),
-        tileBorder: const Color(0xFF94669B), tileIcon: Colors.white,
-        heroBytes: homeHeroPinkBytes(), heroTint: null, multi: true,
-        pillFill: const Color(0xB33A1338), pillBorder: const Color(0xB3B07BB0),
-        pillIcon: const Color(0xFFFFB3D1), pillGlow: const Color(0x40FF5FA2),
-      );
-    }
-    if (p.id == 'gold') {
-      // 香檳金：直接用金色稿取的色碼（暖棕面板、棕色描邊圖示方塊、金色道路圖）
-      return _HomeLook(
-        bgTop: const Color(0xFF080303), bgMid: const Color(0xFF22140C), bgGlow: const Color(0xFF4B361D),
-        panelTop: const Color(0xFF3D2C20), panelBottom: const Color(0xFF2B1D15),
-        panelBorderTop: const Color(0xFF8A6C52), panelBorder: const Color(0xFF4A3222),
-        divider: const Color(0x33E8C9A0),
-        button: const [Color(0xFFAA7740), Color(0xFFDCB67A), Color(0xFFF7E1B1)],
-        buttonBorder: const Color(0xFFF0D3A0), buttonGlow: const Color(0xFFE0A960),
-        logoGradient: null, logoDot: const Color(0xFFEDCC9C), statusDot: const Color(0xFFFBDAAA),
-        tileFills: null,
-        tileTop: const Color(0xFF6E4E30), tileBottom: const Color(0xFF3E2814),
-        tileBorder: const Color(0xFF8E6A45), tileIcon: const Color(0xFFF2E2C8),
-        heroBytes: homeHeroGoldBytes(), heroTint: null, multi: false,
-        pillFill: const Color(0xCC1A100A), pillBorder: const Color(0xFF7A5C40),
-        pillIcon: const Color(0xFFF2DDB8), pillGlow: const Color(0x40E0A960),
-      );
-    }
-    final a = p.accent, card = p.card;
-    Color mix(Color x, Color y, double t) => Color.lerp(x, y, t)!;
-    return _HomeLook(
-      bgTop: mix(Colors.black, card, .5), bgMid: mix(card, a, .06), bgGlow: mix(card, a, .22),
-      panelTop: mix(card, a, .16), panelBottom: mix(card, a, .09),
-      panelBorderTop: mix(card, a, .42), panelBorder: mix(card, a, .2),
-      divider: a.withValues(alpha: .16),
-      button: [mix(p.home, Colors.black, .25), mix(p.home, a, .5), mix(a, Colors.white, .45)],
-      buttonBorder: mix(a, Colors.white, .3), buttonGlow: a,
-      logoGradient: null, logoDot: a, statusDot: mix(a, Colors.white, .25),
-      tileFills: null,
-      tileTop: mix(card, a, .32), tileBottom: mix(card, a, .12),
-      tileBorder: mix(card, a, .5), tileIcon: mix(a, Colors.white, .6),
-      // 櫻花粉用粉紫圖（不染色）；其他配色用金色圖染主色
-      heroBytes: p.id == 'pink' ? homeHeroPinkBytes() : homeHeroGoldBytes(),
-      heroTint: p.id == 'pink' ? null : a,
-      multi: p.multiColors != null,
-      pillFill: mix(Colors.black, card, .8).withValues(alpha: .75),
-      pillBorder: mix(card, a, .45), pillIcon: mix(a, Colors.white, .5),
-      pillGlow: a.withValues(alpha: .18),
     );
   }
 }

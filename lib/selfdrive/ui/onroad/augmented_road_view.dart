@@ -40,6 +40,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:opview/common/transformations.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
+import 'package:opview/selfdrive/ui/op_look.dart';
 import 'package:opview/selfdrive/ui/onroad/model_renderer.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_renderer.dart';
 import 'package:opview/selfdrive/ui/onroad/alert_renderer.dart';
@@ -271,19 +272,53 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     final iconSize = _railIconMin + (_railIconMax - _railIconMin) * t;
     final fontSize = _railFontMin + (_railFontMax - _railFontMin) * t;
     return Padding(padding: const EdgeInsets.symmetric(vertical: _railBtnGapV, horizontal: 6),
-      child: SizedBox(height: height, child: Material(
-        color: UiPalette.current.raised, borderRadius: BorderRadius.circular(12 + 2 * t),
-        clipBehavior: Clip.antiAlias,
-        // 點任何側欄按鈕都視為使用者在操作，取消這次的自動全螢幕
-        child: InkWell(onTap: () { _cancelAutoFullscreen(); item.onTap(); },
-          child: Padding(padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Icon(item.icon, color: UiPalette.current.multi(index) ?? dashboardTeal, size: iconSize),
-              SizedBox(height: 2 + 2 * t),
-              _railLabel(item.label, TextStyle(fontSize: fontSize, height: 1.15,
-                  color: Colors.white70)),
-            ]))),
-      )));
+      child: SizedBox(height: height, child: _chromeButton(item, index, iconSize, fontSize, 12 + 2 * t)));
+  }
+
+  /// 側欄 / 操作列按鈕（2026-12-13 跟主畫面一致）：主畫面面板同款漸層底＋上緣較亮的細邊框，
+  /// 圖示用主畫面的方塊圖示色（糖果色 = 每顆不同顏色），文字字距拉開
+  Widget _chromeButton(_RailItem item, int index, double iconSize, double fontSize, double radius) {
+    final l = OpLook.of(UiPalette.current);
+    final fills = l.tileFills;
+    final iconColor = fills != null ? fills[index % fills.length].first : l.tileIcon;
+    final r = BorderRadius.circular(radius);
+    return DecoratedBox(
+      decoration: BoxDecoration(borderRadius: r,
+        gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter,
+            colors: [l.panelBorderTop, l.panelBorder])),
+      child: Padding(padding: const EdgeInsets.all(1), child: Material(
+        borderRadius: BorderRadius.circular(radius - 1), clipBehavior: Clip.antiAlias,
+        color: Colors.transparent,
+        child: Ink(
+          decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight,
+              colors: [l.panelTop, l.panelBottom])),
+          // 點任何側欄按鈕都視為使用者在操作，取消這次的自動全螢幕
+          child: InkWell(onTap: () { _cancelAutoFullscreen(); item.onTap(); },
+            child: Padding(padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                Icon(item.icon, color: iconColor, size: iconSize),
+                SizedBox(height: 4 * (iconSize / 28)),
+                _railLabel(item.label, TextStyle(fontSize: fontSize, height: 1.15, letterSpacing: 1.5,
+                    fontWeight: FontWeight.w500, color: const Color(0xD9FFFFFF))),
+              ]))),
+        ),
+      )),
+    );
+  }
+
+  /// LIVE / OFFLINE：主畫面的狀態圓點＋ Outfit 字
+  Widget _liveLabel(double size) {
+    final l = OpLook.of(UiPalette.current);
+    final on = widget.uiState.isConnected;
+    final c = on ? l.statusDot : Colors.white54;
+    return FittedBox(fit: BoxFit.scaleDown, child: Row(mainAxisSize: MainAxisSize.min, children: [
+      Container(width: size * .65, height: size * .65, decoration: BoxDecoration(color: on ? c : null,
+          shape: BoxShape.circle, border: on ? null : Border.all(color: c),
+          boxShadow: on ? [BoxShadow(color: c.withValues(alpha: .8), blurRadius: 6)] : null)),
+      SizedBox(width: size * .5),
+      Text(on ? 'LIVE' : 'OFFLINE', style: TextStyle(fontFamily: OpType.latin, color: c, fontSize: size,
+          fontWeight: FontWeight.w600, letterSpacing: 2.5)),
+    ]));
   }
 
   // 點「全螢幕」或自動全螢幕（顯示設定）：收起操作列並鎖定橫向（直向時會轉成橫向）；
@@ -534,7 +569,9 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     final items = _railItems();
     return MediaQuery(
     data: mq.copyWith(textScaler: mq.textScaler.clamp(minScaleFactor: 1.0, maxScaleFactor: 1.2)),
-    child: Container(width: _railContentWidth + inset.left, color: UiPalette.current.card,
+    child: Container(width: _railContentWidth + inset.left,
+    decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter,
+        colors: [OpLook.of(UiPalette.current).bgTop, OpLook.of(UiPalette.current).bgMid])),
     padding: EdgeInsets.only(left: inset.left, top: inset.top, bottom: inset.bottom),
     child: LayoutBuilder(builder: (context, box) {
       final avail = box.maxHeight - _railHeaderH - _railFooterH;
@@ -543,9 +580,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
       final t = (h - _railBtnMinH) / (_railBtnMaxH - _railBtnMinH);
       return SingleChildScrollView(child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        SizedBox(height: _railHeaderH, child: Center(child: _railLabel(
-          widget.uiState.isConnected ? '● LIVE' : '○ OFFLINE',
-          TextStyle(color: dashboardTeal, fontSize: 11, fontWeight: FontWeight.bold)))),
+        SizedBox(height: _railHeaderH, child: Center(child: _liveLabel(11))),
         for (var i = 0; i < items.length; i++) _railButton(items[i], h, t, i),
         const SizedBox(height: _railFooterH),
       ]));
@@ -851,8 +886,9 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
     final debugMode = !widget.pip && (widget.settings?.debugMode ?? false);
     return Scaffold(
-      backgroundColor: Colors.black,
-      body: SafeArea(bottom: false, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      backgroundColor: OpLook.of(UiPalette.current).bgTop,
+      // 2026-12-13 跟主畫面一致：道路畫面以外的區域用主畫面漸層底（道路畫面本身仍是黑底）
+      body: OpBackground(child: SafeArea(bottom: false, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         AspectRatio(aspectRatio: _videoAspect(), child: videoStack),
         // 專業除錯模式：加速度趨勢圖在道路畫面正下方（Candy0707 sunnypilot trend_ui 的三條線，20 Hz 自己重畫）
         if (debugMode && widget.settings!.proAccel)
@@ -897,7 +933,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
           ),
         )),
         if (showBar) _bottomBar(),
-      ])),
+      ]))),
     );
   }
 
@@ -919,27 +955,15 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     final items = _railItems();
     return MediaQuery(
       data: mq.copyWith(textScaler: mq.textScaler.clamp(minScaleFactor: 1.0, maxScaleFactor: 1.2)),
-      child: Container(
-        color: UiPalette.current.card,
-        padding: EdgeInsets.only(left: inset.left + 4, right: inset.right + 4, bottom: inset.bottom),
+      child: Padding(
+        // 2026-12-13：底色改用整頁的主畫面漸層（直向 Scaffold 已鋪），按鈕用主畫面面板樣式
+        padding: EdgeInsets.only(left: inset.left + 6, right: inset.right + 6, bottom: inset.bottom),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          SizedBox(height: 18, child: Center(child: _railLabel(
-            widget.uiState.isConnected ? '● LIVE' : '○ OFFLINE',
-            TextStyle(color: dashboardTeal, fontSize: 10, fontWeight: FontWeight.bold)))),
+          SizedBox(height: 18, child: Center(child: _liveLabel(10))),
           SizedBox(height: _barHeight, child: Row(children: [
             for (var i = 0; i < items.length; i++) Expanded(child: Padding(
-              padding: const EdgeInsets.fromLTRB(2, 0, 2, 6),
-              child: Material(
-                color: UiPalette.current.raised, borderRadius: BorderRadius.circular(12),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(onTap: () { _cancelAutoFullscreen(); items[i].onTap(); },
-                  child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                    Icon(items[i].icon, color: UiPalette.current.multi(i) ?? dashboardTeal, size: 28),
-                    const SizedBox(height: 4),
-                    Padding(padding: const EdgeInsets.symmetric(horizontal: 2),
-                      child: _railLabel(items[i].label, const TextStyle(fontSize: 14, height: 1.15, color: Colors.white70))),
-                  ])),
-              ),
+              padding: const EdgeInsets.fromLTRB(3, 0, 3, 6),
+              child: _chromeButton(items[i], i, 26, 13.5, 12),
             )),
           ])),
         ]),

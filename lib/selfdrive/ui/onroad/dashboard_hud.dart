@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../ui_state.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
+import 'package:opview/selfdrive/ui/op_look.dart';
 
 // 主色跟隨「介面配色」（預設 0xFF61E3D4）
 Color get dashboardTeal => UiPalette.current.accent;
@@ -45,6 +46,7 @@ String tdxCongestionLabel(String c) => switch (c) {
 // 共用面板底色 / 邊框跟隨「介面配色」（預設 0xDC0D171C / 0x335DE3D4）
 Color get opviewPanelFill => UiPalette.current.panelFill;
 Color get opviewPanelBorder => UiPalette.current.panelBorder;
+// 2026-12-13：儀表卡片 / 停車區域等資訊面板維持舊版底色（使用者要求，不改成主畫面面板樣式）
 BoxDecoration opviewPanel({double radius = 14, Color? border}) => BoxDecoration(
   color: opviewPanelFill, borderRadius: BorderRadius.circular(radius), border: Border.all(color: border ?? opviewPanelBorder));
 
@@ -72,8 +74,13 @@ class DashboardHud extends StatelessWidget {
     final cardLeft = (box.maxWidth - width) / 2;
     final (status, color) = dashboardStatus(state, stale);
     return IgnorePointer(child: Stack(children: [
-      const Positioned(top: 16, left: 18, child: Text('opview',
-        style: TextStyle(fontSize: 20, color: Colors.white70, fontWeight: FontWeight.w700))),
+      // 2026-12-13 跟主畫面標誌一致：Outfit 字＋主色圓點
+      Positioned(top: 16, left: 18, child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+        const Text('opview', style: TextStyle(fontFamily: OpType.latin, fontSize: 21, color: Color(0xCCFFFFFF),
+            fontWeight: FontWeight.w500, letterSpacing: .4, height: 1.1)),
+        Padding(padding: const EdgeInsets.only(left: 2, bottom: 5), child: Container(width: 5, height: 5,
+            decoration: BoxDecoration(color: OpLook.of(UiPalette.current).logoDot, shape: BoxShape.circle))),
+      ])),
       // 狀態徽章（2026-11-12 版面統一）：ENGAGED / EXPERIMENTAL 文字徽章拿掉，與直向一致——
       // 狀態看卡片顏色，實驗模式看道路畫面上的燒瓶圖示。只在資料中斷 / 延遲時顯示警告徽章。
       if (stale)
