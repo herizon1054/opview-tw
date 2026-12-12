@@ -1,6 +1,7 @@
-// opview 主畫面
-//   最上方：車型選擇（品牌 / 車型）→ 確認按鈕 → 顯示目前 comma 車型
-//   下方按鈕：尋找愛車（2026-12-02）/ 進入 opview / 顯示設定 / 裝置設定（瀏覽器開啟 comma IP:5088）/ 離開程式
+// opview 主畫面（2026-12-12 改版，newmain 分支）
+//   夜間道路主視覺（CustomPainter 以介面配色繪製，不用圖片）→ 進入 opview 主按鈕
+//   → 毛玻璃面板清單：車型（點開選品牌 / 車型）/ 尋找愛車 / 顯示設定 / 裝置設定 → 離開程式
+//   所有顏色讀 UiPalette.current，切換介面配色整頁自動跟著換
 //   尋找愛車：車輛打 P 檔時自動記錄的手機 GPS 座標 → Google Maps 標點（services/parked_car.dart）
 //
 // 車型讀寫透過 comma 的 dashy serverd（lib/services/comma_models_api.dart），offroad 也能用；
@@ -11,6 +12,8 @@
 // 背景更新失敗不清掉清單（只把狀態標成「上次讀取」）。錯誤只顯示一行簡短原因，完整內容寫 log。
 
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:opview/services/comma_models_api.dart';
@@ -21,10 +24,6 @@ import 'package:opview/selfdrive/ui/settings/viewer_settings_dialog.dart';
 import 'package:opview/selfdrive/ui/settings/op_settings_link.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/selfdrive/ui/settings/palette_picker.dart';
-
-// 主畫面主色 / 卡片底跟隨「介面配色」（預設 0xFF48D1CC / 0xFF0D151B）
-Color get _teal => UiPalette.current.home;
-Color get _card => UiPalette.current.card;
 
 // App 存活期間保留最後一次讀到的車型清單（HomePage 每次回到主畫面都會重建）
 CommaModels? _lastModels;
@@ -60,6 +59,7 @@ class _HomePageState extends State<HomePage> {
   bool _saving = false;
   bool _fresh = false; // 這次進主畫面後已成功讀過（false = 顯示的是上次讀取的清單）
   Timer? _poll;
+  bool _modelExpanded = false; // 車型列點開後顯示品牌 / 車型選擇
 
   @override
   void initState() {
@@ -190,54 +190,221 @@ class _HomePageState extends State<HomePage> {
     return pending != m.selected;
   }
 
-  Widget _modelSection({required bool portrait}) {
+
+  // ───────────── 改版 UI（2026-12-12）─────────────
+
+  String get _layoutLabel => switch (widget.settings.layout) {
+        ViewerLayout.dashboard => '儀表介面',
+        ViewerLayout.classic => '原版介面',
+        ViewerLayout.detailed => '儀表介面＋資訊框',
+      };
+
+  /// 標題 opview：多彩配色每個字母輪流用糖果色；單色配色 = 白字 + 主色圓點
+  Widget _title() {
+    const style = TextStyle(fontSize: 26, fontWeight: FontWeight.w600, letterSpacing: .5);
+    final p = UiPalette.current;
+    if (p.multiColors != null) {
+      const word = 'opview';
+      return Text.rich(TextSpan(style: style, children: [
+        for (var i = 0; i < word.length; i++)
+          TextSpan(text: word[i], style: TextStyle(color: p.multi(i))),
+      ]));
+    }
+    return Text.rich(TextSpan(style: style, children: [
+      const TextSpan(text: 'opview', style: TextStyle(color: Colors.white)),
+      TextSpan(text: '.', style: TextStyle(color: p.accent)),
+    ]));
+  }
+
+  /// 介面配色按鈕：玻璃膠囊 + 目前配色色點，點了開啟配色選擇
+  Widget _paletteButton() {
+    final p = UiPalette.current;
+    return Material(
+      color: Colors.white.withValues(alpha: .06),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999),
+          side: BorderSide(color: Colors.white.withValues(alpha: .14))),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => showPalettePicker(context, widget.settings),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(Icons.palette_outlined, size: 17, color: p.accent),
+            const SizedBox(width: 7),
+            const Text('介面配色', style: TextStyle(fontSize: 13, color: Colors.white)),
+            const SizedBox(width: 8),
+            for (var i = 0; i < p.swatch.length; i++)
+              Padding(padding: EdgeInsets.only(left: i == 0 ? 0 : 2),
+                child: Container(width: p.swatch.length > 1 ? 8 : 10,
+                    height: p.swatch.length > 1 ? 8 : 10,
+                    decoration: BoxDecoration(color: p.swatch[i], shape: BoxShape.circle))),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  /// 夜間道路主視覺 + 標題列 + 狀態
+  Widget _hero({required bool portrait}) {
+    final p = UiPalette.current;
+    final connected = _models != null;
+    final dotColor = connected ? ( _fresh ? p.accent : Colors.white54) : Colors.orangeAccent;
+    return SizedBox(
+      height: portrait ? 320 : 210,
+      child: Stack(children: [
+        Positioned.fill(child: CustomPaint(painter: _RoadPainter(p))),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 18),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [_title(), const Spacer(), _paletteButton()]),
+            const Spacer(),
+            Text(connected ? '準備出發' : '等待連線',
+                style: const TextStyle(fontSize: 34, fontWeight: FontWeight.w800,
+                    color: Colors.white, letterSpacing: 1)),
+            const SizedBox(height: 6),
+            Row(children: [
+              Container(width: 8, height: 8,
+                  decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle,
+                      boxShadow: [BoxShadow(color: dotColor.withValues(alpha: .8), blurRadius: 8)])),
+              const SizedBox(width: 8),
+              Expanded(child: Text(
+                connected ? 'comma 已連線・$_currentText' : (_status ?? '尋找 comma 中…'),
+                maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 14, color: Colors.white70))),
+              _stateChip(),
+            ]),
+          ]),
+        ),
+      ]),
+    );
+  }
+
+  /// 狀態標籤：已讀取 / 上次讀取 / 讀取中 / 未連線
+  Widget _stateChip() {
+    final (text, color) = _models != null
+        ? (_fresh ? ('已讀取', UiPalette.current.accent) : ('上次讀取', Colors.white54))
+        : (_loading ? ('讀取中', Colors.white54) : ('未連線', Colors.orangeAccent));
+    return Text(text, style: TextStyle(fontSize: 12, color: color, fontWeight: FontWeight.w600));
+  }
+
+  /// 進入 opview 主按鈕：配色漸層 + 微光暈
+  Widget _primaryButton() {
+    final p = UiPalette.current;
+    return Container(
+      height: 62,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        gradient: LinearGradient(colors: [p.home, p.accent]),
+        boxShadow: [BoxShadow(color: p.accent.withValues(alpha: .35), blurRadius: 24,
+            offset: const Offset(0, 6))],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: widget.onEnterOpview,
+          child: const Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            Icon(Icons.play_circle_filled, size: 28, color: Colors.black),
+            SizedBox(width: 10),
+            Text('進入 opview', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800,
+                color: Colors.black, letterSpacing: .5)),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  /// 面板清單列：圖示底 + 標題 / 狀態 + ›（顯示設定分類列的語言，圖示加低彩度底）
+  Widget _menuRow({required IconData icon, required String title, required String status,
+      required int colorIndex, required VoidCallback onTap, bool expanded = false}) {
+    final p = UiPalette.current;
+    final color = p.multi(colorIndex) ?? p.accent;
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+        child: Row(children: [
+          Container(
+            width: 46, height: 46,
+            decoration: BoxDecoration(
+              color: Color.alphaBlend(color.withValues(alpha: .16), p.raised),
+              borderRadius: BorderRadius.circular(13),
+              border: Border.all(color: color.withValues(alpha: .28)),
+            ),
+            child: Icon(icon, size: 23, color: color),
+          ),
+          const SizedBox(width: 15),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title, style: const TextStyle(fontSize: 17, color: Colors.white,
+                fontWeight: FontWeight.w600)),
+            const SizedBox(height: 2),
+            Text(status, maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13, color: Colors.white54)),
+          ])),
+          Icon(expanded ? Icons.expand_less : Icons.chevron_right,
+              size: 22, color: Colors.white38),
+        ]),
+      ),
+    );
+  }
+
+  Widget _divider() => Padding(
+      padding: const EdgeInsets.only(left: 79, right: 18),
+      child: Divider(height: 1, color: Colors.white.withValues(alpha: .07)));
+
+  /// 車型選擇（點「車型」列展開）：品牌 / 車型清單選擇 + 確認 + 設定 IP / 重新讀取
+  Widget _modelEditor({required bool portrait}) {
     final m = _models;
     final brands = m?.byBrand.keys.toList() ?? const <String>[];
     final models = (m != null && _brand != null) ? (m.byBrand[_brand] ?? const <String>[]) : const <String>[];
-    final brandDd = DropdownButton<String?>(
-      isExpanded: true,
-      value: _brand,
-      hint: const Text('品牌'),
+    Widget dropdown<T>({required T? value, required String hint,
+        required List<DropdownMenuItem<T>> items, required ValueChanged<T?>? onChanged}) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: .05),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: Colors.white.withValues(alpha: .1)),
+        ),
+        child: DropdownButtonHideUnderline(child: DropdownButton<T>(
+          isExpanded: true, value: value, hint: Text(hint),
+          dropdownColor: UiPalette.current.raised,
+          items: items, onChanged: onChanged,
+        )),
+      );
+    }
+    final brandDd = dropdown<String?>(
+      value: _brand, hint: '品牌',
       items: [
         const DropdownMenuItem<String?>(value: null, child: Text('自動偵測')),
-        for (final b in brands) DropdownMenuItem<String?>(value: b, child: Text(b, overflow: TextOverflow.ellipsis)),
+        for (final b in brands)
+          DropdownMenuItem<String?>(value: b, child: Text(b, overflow: TextOverflow.ellipsis)),
       ],
       onChanged: m == null ? null : (v) => setState(() { _brand = v; _model = null; }),
     );
-    final modelDd = DropdownButton<String>(
-      isExpanded: true,
+    final modelDd = dropdown<String>(
       value: models.contains(_model) ? _model : null,
-      hint: Text(_brand == null ? '自動偵測（不指定車型）' : '車型'),
-      items: [for (final x in models) DropdownMenuItem(value: x, child: Text(x, overflow: TextOverflow.ellipsis))],
+      hint: _brand == null ? '自動偵測（不指定車型）' : '車型',
+      items: [for (final x in models)
+        DropdownMenuItem(value: x, child: Text(x, overflow: TextOverflow.ellipsis))],
       onChanged: (m == null || _brand == null) ? null : (v) => setState(() => _model = v),
     );
-    return Container(
-      padding: const EdgeInsets.all(14),
-      // 多彩配色（糖果色）：車型卡片染薰衣草（multi 第 3 色）；單色配色 = 原本卡片底
-      decoration: BoxDecoration(color: UiPalette.current.homeTile(2), borderRadius: BorderRadius.circular(16)),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 2, 18, 16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          Icon(Icons.directions_car_outlined, color: _teal, size: 20),
-          const SizedBox(width: 8),
-          const Text('車型選擇', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          const SizedBox(width: 8),
-          _stateChip(),
-          const Spacer(),
-          TextButton(onPressed: _setIp, child: const Text('設定 IP')),
-          IconButton(tooltip: '重新讀取', icon: const Icon(Icons.refresh, size: 20),
-            onPressed: _loading ? null : () => _tryLoad(force: true)),
-        ]),
-        const SizedBox(height: 6),
-        // 直向：品牌 / 車型上下排；橫向：左右並排
-        if (portrait) ...[brandDd, modelDd]
+        if (portrait) ...[brandDd, const SizedBox(height: 10), modelDd]
         else Row(children: [
           Expanded(flex: 2, child: brandDd),
           const SizedBox(width: 12),
           Expanded(flex: 3, child: modelDd),
         ]),
-        const SizedBox(height: 8),
-        SizedBox(height: 44, child: FilledButton.icon(
-          style: FilledButton.styleFrom(backgroundColor: _teal, foregroundColor: Colors.black),
+        const SizedBox(height: 12),
+        SizedBox(height: 48, child: FilledButton.icon(
+          style: FilledButton.styleFrom(
+              backgroundColor: UiPalette.current.home, foregroundColor: Colors.black,
+              disabledBackgroundColor: Colors.white.withValues(alpha: .06),
+              disabledForegroundColor: Colors.white38,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
           // 選擇與 comma 目前車型相同時不需要再確認：按鈕停用並顯示「已是目前車型」
           onPressed: (m == null || _saving || !_pendingDiffers) ? null : _confirm,
           icon: _saving
@@ -246,104 +413,62 @@ class _HomePageState extends State<HomePage> {
           label: Text(m != null && !_pendingDiffers ? '已是目前車型' : '確認變更',
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
         )),
-        const SizedBox(height: 8),
-        Text.rich(TextSpan(children: [
-          const TextSpan(text: '目前車型：', style: TextStyle(color: Colors.white70)),
-          TextSpan(text: _currentText, style: TextStyle(color: _teal, fontWeight: FontWeight.bold)),
-          if (_pendingDiffers)
-            TextSpan(text: '　（待確認：${_brand == null ? '自動偵測' : (_model ?? '未選車型')}）',
-              style: const TextStyle(color: Colors.orangeAccent)),
-        ]), style: const TextStyle(fontSize: 14)),
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(child: Text.rich(TextSpan(children: [
+            const TextSpan(text: '目前車型：', style: TextStyle(color: Colors.white70)),
+            TextSpan(text: _currentText,
+                style: TextStyle(color: UiPalette.current.accent, fontWeight: FontWeight.bold)),
+            if (_pendingDiffers)
+              TextSpan(text: '　（待確認：${_brand == null ? '自動偵測' : (_model ?? '未選車型')}）',
+                  style: const TextStyle(color: Colors.orangeAccent)),
+          ]), style: const TextStyle(fontSize: 14))),
+          TextButton(onPressed: _setIp, child: const Text('設定 IP')),
+          IconButton(tooltip: '重新讀取', icon: const Icon(Icons.refresh, size: 20),
+              onPressed: _loading ? null : () => _tryLoad(force: true)),
+        ]),
         if (_models != null)
           Text('變更車型後：${_models!.applyText}',
-            style: const TextStyle(fontSize: 11, color: Colors.white38)),
+              style: const TextStyle(fontSize: 11, color: Colors.white38)),
         if (_status != null)
           Padding(padding: const EdgeInsets.only(top: 4),
-            child: Text(_status!, maxLines: 1, overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 12, color: Colors.white54))),
+              child: Text(_status!, maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, color: Colors.white54))),
       ]),
     );
   }
 
-  /// 標題旁的狀態：已讀取 / 上次讀取 / 讀取中 / 未連線
-  Widget _stateChip() {
-    final (text, color) = _models != null
-        ? (_fresh ? ('已讀取', _teal) : ('上次讀取', Colors.white54))
-        : (_loading ? ('讀取中', Colors.white54) : ('未連線', Colors.orangeAccent));
+  /// 毛玻璃面板：車型 / 尋找愛車 / 顯示設定 / 裝置設定
+  Widget _panel({required bool portrait}) {
+    final p = UiPalette.current;
+    final modelStatus = _models == null
+        ? (_status ?? '尋找 comma 中…')
+        : '${_brand ?? '自動偵測'}・$_currentText';
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: color.withAlpha(140))),
-      child: Text(text, style: TextStyle(fontSize: 11, color: color, fontWeight: FontWeight.w600)),
-    );
-  }
-
-  /// 一排按鈕：同一排一樣高（以最高的那顆為準，例如「尋找愛車」有記錄時間那一行）
-  Widget _row(List<Widget> children) =>
-      IntrinsicHeight(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: children));
-
-  Widget _button(IconData icon, String label, VoidCallback onTap, {Color? color, Color? fill, String? sub}) {
-    return Expanded(child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 5),
-      child: Material(
-        color: fill ?? _card,
-        borderRadius: BorderRadius.circular(16),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(16),
-          onTap: onTap,
-          // 最少 86、內容多時長高（2026-12-12：系統字體放大時「尋找愛車」第三行記錄時間被切掉）；
-          // 同一排的按鈕由外層 IntrinsicHeight + stretch 對齊成一樣高
-          child: ConstrainedBox(constraints: const BoxConstraints(minHeight: 86), child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Icon(icon, size: 30, color: color ?? _teal),
-              const SizedBox(height: 6),
-              FittedBox(child: Text(label, style: const TextStyle(fontSize: 15))),
-              if (sub != null)
-                Padding(padding: const EdgeInsets.only(top: 2, left: 6, right: 6),
-                  child: FittedBox(child: Text(sub, style: const TextStyle(fontSize: 11, color: Colors.white60)))),
-            ]))),
-        ),
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(Colors.white.withValues(alpha: .04), p.card),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: Colors.white.withValues(alpha: .09)),
       ),
-    ));
-  }
-
-  /// 標題 opview：多彩配色每個字母輪流用糖果色；單色配色 = 主畫面主色
-  Widget _title() {
-    const style = TextStyle(fontSize: 22, fontWeight: FontWeight.bold);
-    final p = UiPalette.current;
-    if (p.multiColors == null) return Text('opview', style: style.copyWith(color: _teal));
-    const word = 'opview';
-    return Text.rich(TextSpan(style: style, children: [
-      for (var i = 0; i < word.length; i++) TextSpan(text: word[i], style: TextStyle(color: p.multi(i))),
-    ]));
-  }
-
-  /// 介面配色按鈕：目前配色的主色圓點 + 名稱，點了開啟配色選擇
-  Widget _paletteButton() {
-    final p = UiPalette.current;
-    return Material(
-      color: _card,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20),
-          side: BorderSide(color: p.accent.withAlpha(110))),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: () => showPalettePicker(context, widget.settings),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(Icons.palette_outlined, size: 18, color: p.accent),
-            const SizedBox(width: 6),
-            const Text('介面配色', style: TextStyle(fontSize: 13)),
-            const SizedBox(width: 8),
-            // 目前配色的色點（糖果色等多彩配色顯示全部顏色）
-            for (var i = 0; i < p.swatch.length; i++)
-              Padding(padding: EdgeInsets.only(left: i == 0 ? 0 : 2),
-                child: Container(width: p.swatch.length > 1 ? 9 : 12, height: p.swatch.length > 1 ? 9 : 12,
-                    decoration: BoxDecoration(color: p.swatch[i], shape: BoxShape.circle))),
-          ]),
-        ),
-      ),
+      child: Column(children: [
+        _menuRow(icon: Icons.directions_car_outlined, title: '車型', status: modelStatus,
+            colorIndex: 2, expanded: _modelExpanded,
+            onTap: () => setState(() => _modelExpanded = !_modelExpanded)),
+        if (_modelExpanded) _modelEditor(portrait: portrait),
+        _divider(),
+        // 尋找愛車：記錄狀態改變時（打 P 檔記錄完成）跟著更新小字
+        ListenableBuilder(listenable: ParkedCar.instance, builder: (_, __) =>
+            _menuRow(icon: Icons.where_to_vote_outlined, title: '尋找愛車',
+                status: _findCarSub(), colorIndex: 3, onTap: _findCar)),
+        _divider(),
+        _menuRow(icon: Icons.settings_outlined, title: '顯示設定',
+            status: '$_layoutLabel・3D ${widget.settings.objectDetection ? '開' : '關'}',
+            colorIndex: 1, onTap: _openSettings),
+        _divider(),
+        _menuRow(icon: Icons.tune, title: '裝置設定', status: 'comma 設定網頁',
+            colorIndex: 0, onTap: () => openOpSettings(context, widget.hostGetter() ?? _host)),
+      ]),
     );
   }
 
@@ -389,59 +514,130 @@ class _HomePageState extends State<HomePage> {
     return t == null ? '尚未記錄（P 檔自動記錄）' : '$t 記錄';
   }
 
-  Future<void> _openSettings() {
+  Future<void> _openSettings() async {
     unawaited(FloatWindow.instance.refreshPermission()); // 懸浮窗權限狀態：開設定時重新查（2026-12-10）
-    return showDialog<void>(context: context,
+    await showDialog<void>(context: context,
         builder: (_) => ViewerSettingsDialog(settings: widget.settings, opHost: widget.hostGetter));
+    if (mounted) setState(() {}); // 顯示設定狀態小字（介面樣式 / 3D）跟著更新
   }
+
 
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final portrait = size.height > size.width;
-    // 尋找愛車：記錄狀態改變時（打 P 檔記錄完成）跟著更新小字
-    // （ListenableBuilder 不是 RenderObject，裡面的 Expanded 仍直接作用在外層 Row）
-    final findCar = ListenableBuilder(listenable: ParkedCar.instance, builder: (_, __) =>
-        _button(Icons.where_to_vote_outlined, '尋找愛車', _findCar,
-            color: UiPalette.current.multi(3), fill: UiPalette.current.homeTile(3), sub: _findCarSub()));
-    final buttons = [
-      // 多彩配色（糖果色）：三顆按鈕圖示輪流用不同糖果色；單色配色 multi() 為 null → 主色
-      // 糖果色：每顆按鈕底色也各染一種糖果色（homeTile）；單色配色 homeTile = 原本卡片底
-      _button(Icons.play_circle_outline, '進入 opview', widget.onEnterOpview,
-          color: UiPalette.current.multi(0), fill: UiPalette.current.homeTile(0)),
-      _button(Icons.settings_outlined, '顯示設定', _openSettings,
-          color: UiPalette.current.multi(1), fill: UiPalette.current.homeTile(1)),
-      _button(Icons.tune, '裝置設定', () => openOpSettings(context, widget.hostGetter() ?? _host),
-          color: UiPalette.current.multi(2), fill: UiPalette.current.homeTile(3)),
-      _button(Icons.power_settings_new, '離開程式', () => SystemNavigator.pop(), color: Colors.redAccent,
-          fill: UiPalette.current.homeTile(4)),
-    ];
+    final p = UiPalette.current;
     return Scaffold(
-      backgroundColor: UiPalette.current.homeBg ?? Colors.black,
+      backgroundColor: p.homeBg ?? Colors.black,
       body: SafeArea(child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          // 標題列：opview ｜ 介面配色按鈕（2026-11-16 從顯示設定移來）
-          Padding(padding: const EdgeInsets.only(left: 4, bottom: 8),
-            child: Row(children: [
-              _title(),
-              const Spacer(),
-              _paletteButton(),
-            ])),
-          _modelSection(portrait: portrait),
-          const SizedBox(height: 14),
-          // 直向：尋找愛車一整排 + 2×2；橫向：一排五個（尋找愛車在離開程式前面；
-          // 橫向手機高度只有 ~390，多一排會把按鈕擠出畫面）
-          if (portrait) ...[
-            _row([findCar]),
-            const SizedBox(height: 10),
-            _row([buttons[0], buttons[1]]),
-            const SizedBox(height: 10),
-            _row([buttons[2], buttons[3]]),
-          ] else
-            _row([buttons[0], buttons[1], buttons[2], findCar, buttons[3]]),
-        ]),
+        child: Center(child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 560),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            _hero(portrait: portrait),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                _primaryButton(),
+                const SizedBox(height: 18),
+                _panel(portrait: portrait),
+                const SizedBox(height: 22),
+                Center(child: TextButton.icon(
+                  onPressed: () => SystemNavigator.pop(),
+                  icon: const Icon(Icons.power_settings_new, size: 17, color: Colors.redAccent),
+                  label: const Text('離開程式',
+                      style: TextStyle(fontSize: 14, color: Colors.white60)),
+                )),
+              ]),
+            ),
+          ]),
+        )),
       )),
     );
   }
+}
+
+/// 夜間道路主視覺：透視車道線 + 行駛路徑光帶 + 地平線光暈。
+/// 顏色全部來自介面配色（accent / home / card），切換配色自動跟著換，不用圖片。
+class _RoadPainter extends CustomPainter {
+  final OpPalette palette;
+  const _RoadPainter(this.palette);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final accent = palette.accent;
+    final rect = Offset.zero & size;
+    // 背景：卡片底往黑漸層
+    canvas.drawRect(rect, Paint()..shader = ui.Gradient.linear(
+      rect.topCenter, rect.bottomCenter,
+      [Color.alphaBlend(accent.withValues(alpha: .10), palette.card), Colors.black],
+      const [0, .85],
+    ));
+    final horizon = size.height * .52;
+    final vanish = Offset(size.width * .62, horizon);
+    // 地平線光暈
+    canvas.drawCircle(vanish, size.width * .55, Paint()
+      ..shader = ui.Gradient.radial(vanish, size.width * .55,
+          [accent.withValues(alpha: .20), accent.withValues(alpha: 0)]));
+    // 星點（固定位置，不閃爍）
+    final star = Paint()..color = Colors.white.withValues(alpha: .5);
+    for (var i = 0; i < 40; i++) {
+      final x = (i * 137.5) % size.width;
+      final y = (i * 89.3) % (horizon * .9);
+      canvas.drawCircle(Offset(x, y), i % 5 == 0 ? 1.1 : .6, star);
+    }
+    // 透視格線（橫線往地平線加密）
+    final grid = Paint()
+      ..color = accent.withValues(alpha: .07)
+      ..strokeWidth = 1;
+    for (var i = 1; i <= 7; i++) {
+      final t = i / 7;
+      final y = horizon + (size.height - horizon) * t * t;
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
+    }
+    // 行駛路徑光帶（中央漸層帶，往消失點收窄）
+    final pathBand = Path()
+      ..moveTo(size.width * .30, size.height)
+      ..quadraticBezierTo(size.width * .48, size.height * .72, vanish.dx - 6, horizon)
+      ..lineTo(vanish.dx + 10, horizon)
+      ..quadraticBezierTo(size.width * .66, size.height * .74, size.width * .72, size.height)
+      ..close();
+    canvas.drawPath(pathBand, Paint()..shader = ui.Gradient.linear(
+      Offset(0, horizon), Offset(0, size.height),
+      [accent.withValues(alpha: .05), accent.withValues(alpha: .38)],
+    ));
+    // 車道線（兩條發光曲線 + 外側細線）
+    void lane(double bottomX, double alpha, double width) {
+      final path = Path()
+        ..moveTo(bottomX, size.height)
+        ..quadraticBezierTo(
+            size.width * .5 + (bottomX - size.width * .5) * .45, size.height * .74,
+            vanish.dx + (bottomX - size.width * .5) * .04, horizon);
+      canvas.drawPath(path, Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = width
+        ..strokeCap = StrokeCap.round
+        ..color = accent.withValues(alpha: alpha)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3));
+      canvas.drawPath(path, Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = math.max(1, width * .45)
+        ..strokeCap = StrokeCap.round
+        ..color = Colors.white.withValues(alpha: alpha * .75));
+    }
+    lane(size.width * .08, .55, 3);
+    lane(size.width * .96, .55, 3);
+    lane(size.width * .30, .30, 2);
+    lane(size.width * .74, .30, 2);
+    // 下緣淡出到背景，讓主視覺和下方內容接得順
+    canvas.drawRect(
+      Rect.fromLTRB(0, size.height * .72, size.width, size.height),
+      Paint()..shader = ui.Gradient.linear(
+        Offset(0, size.height * .72), Offset(0, size.height),
+        [Colors.black.withValues(alpha: 0), Colors.black.withValues(alpha: .88)],
+      ),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_RoadPainter old) => old.palette.id != palette.id;
 }
