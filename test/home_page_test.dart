@@ -22,6 +22,10 @@ void main() {
     for (final t in ['車型', '尋找愛車', '進入 opview', '顯示設定', '裝置設定', '離開程式']) {
       expect(find.text(t), findsOneWidget, reason: t);
     }
+    // 離開程式：18 粗體（2026-12-12 放大）
+    final exitStyle = tester.widget<Text>(find.text('離開程式')).style;
+    expect(exitStyle?.fontSize, 18);
+    expect(exitStyle?.fontWeight, FontWeight.bold);
     expect(find.textContaining('尋找 comma'), findsWidgets);
     expect(find.text('尚未記錄（P 檔自動記錄）'), findsOneWidget);
     expect(tester.takeException(), isNull);
