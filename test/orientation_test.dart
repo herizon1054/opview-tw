@@ -130,10 +130,10 @@ void main() {
       expect(rows[i].top, greaterThan(rows[i - 1].bottom - 1)); // 上下排，不重疊
       expect(rows[i].left, closeTo(rows[0].left, 1));           // 同一欄
     }
-    // 離開程式在面板下方（可能要捲動才看得到）
-    await tester.ensureVisible(find.text('離開程式'));
-    await tester.pump();
-    expect(tester.getRect(find.text('離開程式')).top, greaterThan(rows.last.bottom));
+    // 離開程式在面板下方，而且整頁一屏內看得到（不用捲動）
+    final exit = tester.getRect(find.text('離開程式'));
+    expect(exit.top, greaterThan(rows.last.bottom));
+    expect(exit.bottom, lessThanOrEqualTo(844));
     // 車型列點開後，品牌 / 車型下拉上下排（直向）
     await tester.ensureVisible(find.text('車型'));
     await tester.pump();

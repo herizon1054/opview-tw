@@ -245,12 +245,12 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// 夜間道路主視覺 + 標題列 + 狀態
-  Widget _hero({required bool portrait}) {
+  Widget _hero({required double height}) {
     final p = UiPalette.current;
     final connected = _models != null;
     final dotColor = connected ? ( _fresh ? p.accent : Colors.white54) : Colors.orangeAccent;
     return SizedBox(
-      height: portrait ? 402 : 232,
+      height: height,
       child: Stack(children: [
         Positioned.fill(child: CustomPaint(painter: _RoadPainter(p))),
         Padding(
@@ -259,7 +259,7 @@ class _HomePageState extends State<HomePage> {
             Row(children: [_title(), const Spacer(), _paletteButton()]),
             const Spacer(),
             Text(connected ? '準備出發' : '等待連線',
-                style: const TextStyle(fontSize: 38, fontWeight: FontWeight.w800,
+                style: const TextStyle(fontSize: 34, fontWeight: FontWeight.w800,
                     color: Colors.white, letterSpacing: 1)),
             const SizedBox(height: 6),
             Row(children: [
@@ -291,7 +291,7 @@ class _HomePageState extends State<HomePage> {
   Widget _primaryButton() {
     final p = UiPalette.current;
     return Container(
-      height: 66,
+      height: 60,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(18),
         gradient: LinearGradient(colors: [p.home, p.accent, Color.lerp(p.accent, Colors.white, .38)!]),
@@ -322,10 +322,10 @@ class _HomePageState extends State<HomePage> {
     return InkWell(
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Row(children: [
           Container(
-            width: 50, height: 50,
+            width: 46, height: 46,
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topLeft, end: Alignment.bottomRight,
@@ -342,7 +342,7 @@ class _HomePageState extends State<HomePage> {
           ),
           const SizedBox(width: 15),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(title, style: const TextStyle(fontSize: 17, color: Colors.white,
+            Text(title, style: const TextStyle(fontSize: 16, color: Colors.white,
                 fontWeight: FontWeight.w600)),
             const SizedBox(height: 2),
             Text(status, maxLines: 1, overflow: TextOverflow.ellipsis,
@@ -356,7 +356,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _divider() => Padding(
-      padding: const EdgeInsets.only(left: 79, right: 18),
+      padding: const EdgeInsets.only(left: 77, right: 16),
       child: Divider(height: 1, color: Colors.white.withValues(alpha: .07)));
 
   /// 車型選擇（點「車型」列展開）：品牌 / 車型清單選擇 + 確認 + 設定 IP / 重新讀取
@@ -541,20 +541,16 @@ class _HomePageState extends State<HomePage> {
     final size = MediaQuery.sizeOf(context);
     final portrait = size.height > size.width;
     final p = UiPalette.current;
-    return Scaffold(
-      backgroundColor: p.homeBg ?? Colors.black,
-      body: SafeArea(child: SingleChildScrollView(
-        child: Center(child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 560),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            _hero(portrait: portrait),
+    Widget content(double heroHeight) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            _hero(height: heroHeight),
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 _primaryButton(),
-                const SizedBox(height: 18),
+                const SizedBox(height: 14),
                 _panel(portrait: portrait),
-                const SizedBox(height: 22),
+                const SizedBox(height: 10),
                 Center(child: TextButton.icon(
                   onPressed: () => SystemNavigator.pop(),
                   icon: const Icon(Icons.power_settings_new, size: 21, color: Colors.redAccent),
@@ -564,9 +560,47 @@ class _HomePageState extends State<HomePage> {
                 )),
               ]),
             ),
-          ]),
-        )),
-      )),
+          ]);
+    return Scaffold(
+      backgroundColor: p.homeBg ?? Colors.black,
+      body: SafeArea(child: LayoutBuilder(builder: (context, constraints) {
+        // 直向且車型未展開：整頁塞進一屏不捲動，主視覺高度依剩餘空間伸縮
+        // （系統字體放大時面板變高，主視覺自動變矮，「離開程式」不會被擠出畫面）
+        if (portrait && !_modelExpanded) {
+          return Center(child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: SizedBox(
+              height: constraints.maxHeight,
+              child: Column(children: [
+                Expanded(child: _hero(height: double.infinity)),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    _primaryButton(),
+                    const SizedBox(height: 14),
+                    _panel(portrait: true),
+                    const SizedBox(height: 10),
+                    Center(child: TextButton.icon(
+                      onPressed: () => SystemNavigator.pop(),
+                      icon: const Icon(Icons.power_settings_new, size: 21, color: Colors.redAccent),
+                      label: const Text('離開程式',
+                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold,
+                              color: Colors.white70)),
+                    )),
+                  ]),
+                ),
+              ]),
+            ),
+          ));
+        }
+        // 橫向 / 車型展開：可捲動，主視覺固定較矮
+        return SingleChildScrollView(
+          child: Center(child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: content(portrait ? 300 : 190),
+          )),
+        );
+      })),
     );
   }
 }
