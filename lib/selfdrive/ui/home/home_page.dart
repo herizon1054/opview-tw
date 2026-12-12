@@ -543,9 +543,10 @@ class _HomePageState extends State<HomePage> {
                 const SizedBox(height: 22),
                 Center(child: TextButton.icon(
                   onPressed: () => SystemNavigator.pop(),
-                  icon: const Icon(Icons.power_settings_new, size: 17, color: Colors.redAccent),
+                  icon: const Icon(Icons.power_settings_new, size: 21, color: Colors.redAccent),
                   label: const Text('離開程式',
-                      style: TextStyle(fontSize: 14, color: Colors.white60)),
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold,
+                          color: Colors.white70)),
                 )),
               ]),
             ),
