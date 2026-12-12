@@ -1,5 +1,5 @@
 // opview 主畫面（2026-12-12 改版，newmain 分支）
-//   夜間道路主視覺（CustomPainter 以介面配色繪製，不用圖片）→ 進入 opview 主按鈕
+//   夜間道路主視覺（內嵌圖片素材以介面配色染色，home_hero_image.dart）→ 進入 opview 主按鈕
 //   → 毛玻璃面板清單：車型（點開選品牌 / 車型）/ 尋找愛車 / 顯示設定 / 裝置設定 → 離開程式
 //   所有顏色讀 UiPalette.current，切換介面配色整頁自動跟著換
 //   尋找愛車：車輛打 P 檔時自動記錄的手機 GPS 座標 → Google Maps 標點（services/parked_car.dart）
@@ -12,8 +12,6 @@
 // 背景更新失敗不清掉清單（只把狀態標成「上次讀取」）。錯誤只顯示一行簡短原因，完整內容寫 log。
 
 import 'dart:async';
-import 'dart:math' as math;
-import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:opview/services/comma_models_api.dart';
@@ -24,6 +22,7 @@ import 'package:opview/selfdrive/ui/settings/viewer_settings_dialog.dart';
 import 'package:opview/selfdrive/ui/settings/op_settings_link.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/selfdrive/ui/settings/palette_picker.dart';
+import 'package:opview/selfdrive/ui/home/home_hero_image.dart';
 
 // App 存活期間保留最後一次讀到的車型清單（HomePage 每次回到主畫面都會重建）
 CommaModels? _lastModels;
@@ -252,7 +251,25 @@ class _HomePageState extends State<HomePage> {
     return SizedBox(
       height: height,
       child: Stack(children: [
-        Positioned.fill(child: CustomPaint(painter: _RoadPainter(p))),
+        Positioned.fill(child: ColorFiltered(
+          // 一張圖以配色染色：切換介面配色，主視覺整體跟著變色
+          colorFilter: ColorFilter.mode(p.accent, BlendMode.color),
+          child: Image.memory(homeHeroImageBytes(), fit: BoxFit.cover,
+              alignment: const Alignment(0, .32), gaplessPlayback: true),
+        )),
+        // 上下漸層：標題列與狀態文字可讀、下緣融入背景
+        Positioned.fill(child: DecoratedBox(decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter, end: Alignment.bottomCenter,
+            colors: [
+              Colors.black.withValues(alpha: .45),
+              Colors.black.withValues(alpha: 0),
+              Colors.black.withValues(alpha: 0),
+              Colors.black.withValues(alpha: .88),
+            ],
+            stops: const [0, .3, .62, 1],
+          ),
+        ))),
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 18),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -603,210 +620,4 @@ class _HomePageState extends State<HomePage> {
       })),
     );
   }
-}
-
-/// 夜間道路主視覺（2026-12-12 重繪）：天空漸層、星點、遠山剪影、地平線城市燈火、
-/// 彎向右側消失點的道路面、發光車道線、中央行駛路徑光帶、透視格線與路面反光。
-/// 顏色全部來自介面配色（accent / home / card），切換配色自動跟著換，不用圖片。
-class _RoadPainter extends CustomPainter {
-  final OpPalette palette;
-  const _RoadPainter(this.palette);
-
-  // 固定種子的偽隨機（星點 / 燈火位置每次畫都一樣，不閃爍）
-  double _rand(int i, int salt) {
-    final v = math.sin(i * 127.1 + salt * 311.7) * 43758.5453;
-    return v - v.floorToDouble();
-  }
-
-  Offset _quad(Offset a, Offset c, Offset b, double t) {
-    final u = 1 - t;
-    return Offset(
-      u * u * a.dx + 2 * u * t * c.dx + t * t * b.dx,
-      u * u * a.dy + 2 * u * t * c.dy + t * t * b.dy,
-    );
-  }
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width, h = size.height;
-    final accent = palette.accent;
-    final rect = Offset.zero & size;
-    final horizon = h * .58;
-    final vanish = Offset(w * .68, horizon);
-
-    // ── 天空：近黑 → 配色卡片底 → 地平線附近泛起主色 ──
-    canvas.drawRect(rect, Paint()..shader = ui.Gradient.linear(
-      rect.topCenter, Offset(w / 2, horizon),
-      [Colors.black, Color.alphaBlend(accent.withValues(alpha: .08), palette.card),
-       Color.alphaBlend(accent.withValues(alpha: .22), palette.card)],
-      const [0, .62, 1],
-    ));
-    // 地平線大光暈
-    canvas.drawCircle(vanish, w * .72, Paint()
-      ..shader = ui.Gradient.radial(vanish, w * .72,
-          [accent.withValues(alpha: .30), accent.withValues(alpha: 0)]));
-    // 星點
-    for (var i = 0; i < 90; i++) {
-      final x = _rand(i, 1) * w;
-      final y = _rand(i, 2) * horizon * .92;
-      final a = .12 + _rand(i, 3) * .5 * (1 - y / horizon);
-      canvas.drawCircle(Offset(x, y), _rand(i, 4) > .92 ? 1.2 : .65,
-          Paint()..color = Colors.white.withValues(alpha: a));
-    }
-    // 遠山剪影（兩層，後層淡、前層深）
-    void mountains(double base, double amp, Color color, int salt) {
-      final path = Path()..moveTo(0, horizon + 2);
-      for (var i = 0; i <= 8; i++) {
-        final x = w * i / 8;
-        final y = horizon - base - amp * (0.35 + _rand(i, salt) * .65) *
-            (1 - (x / w - .68).abs() * .55);
-        if (i == 0) {
-          path.lineTo(x, y);
-        } else {
-          final px = w * (i - 1) / 8;
-          path.quadraticBezierTo((px + x) / 2, y - amp * .18, x, y);
-        }
-      }
-      path..lineTo(w, horizon + 2)..close();
-      canvas.drawPath(path, Paint()..color = color);
-    }
-    mountains(h * .015, h * .075,
-        Color.alphaBlend(accent.withValues(alpha: .14), Colors.black), 7);
-    mountains(0, h * .045,
-        Color.alphaBlend(accent.withValues(alpha: .07), Colors.black), 11);
-    // 城市燈火（地平線兩側，往消失點聚集）
-    for (var i = 0; i < 130; i++) {
-      final side = _rand(i, 21) > .42 ? 1 : -1;
-      final spread = math.pow(_rand(i, 22), 1.6).toDouble();
-      final x = vanish.dx + side * spread * w * .62;
-      if (x < 0 || x > w) continue;
-      final y = horizon - _rand(i, 23) * h * .022 + spread * h * .01;
-      final warm = _rand(i, 24) > .45;
-      final c = warm ? Color.lerp(accent, Colors.white, .45)! : accent;
-      final r = .6 + _rand(i, 25) * 1.3;
-      canvas.drawCircle(Offset(x, y), r * 2.6,
-          Paint()..color = c.withValues(alpha: .10)
-            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2));
-      canvas.drawCircle(Offset(x, y), r,
-          Paint()..color = c.withValues(alpha: .35 + _rand(i, 26) * .55));
-    }
-
-    // ── 地面與道路面 ──
-    canvas.drawRect(Rect.fromLTRB(0, horizon, w, h), Paint()
-      ..shader = ui.Gradient.linear(Offset(0, horizon), Offset(0, h),
-          [Color.alphaBlend(accent.withValues(alpha: .13), Colors.black), Colors.black]));
-    // 道路邊界曲線（左緣 / 右緣，彎向消失點）
-    final leftA = Offset(-w * .28, h), leftC = Offset(w * .16, h * .76),
-        leftB = Offset(vanish.dx - w * .045, horizon);
-    final rightA = Offset(w * 1.18, h), rightC = Offset(w * .94, h * .74),
-        rightB = Offset(vanish.dx + w * .055, horizon);
-    final road = Path()
-      ..moveTo(leftA.dx, leftA.dy)
-      ..quadraticBezierTo(leftC.dx, leftC.dy, leftB.dx, leftB.dy)
-      ..lineTo(rightB.dx, rightB.dy)
-      ..quadraticBezierTo(rightC.dx, rightC.dy, rightA.dx, rightA.dy)
-      ..close();
-    canvas.drawPath(road, Paint()..shader = ui.Gradient.linear(
-      Offset(0, horizon), Offset(0, h),
-      [Color.alphaBlend(accent.withValues(alpha: .20), Colors.black),
-       Color.alphaBlend(accent.withValues(alpha: .05), Colors.black)],
-    ));
-    canvas.save();
-    canvas.clipPath(road);
-    // 路面中央反光（沿行駛方向的柔光）
-    canvas.drawCircle(Offset(w * .52, h * 1.02), w * .62, Paint()
-      ..shader = ui.Gradient.radial(Offset(w * .52, h * 1.02), w * .62,
-          [accent.withValues(alpha: .20), accent.withValues(alpha: 0)]));
-    // 透視橫格線（往地平線加密）
-    final grid = Paint()..color = accent.withValues(alpha: .08)..strokeWidth = 1;
-    for (var i = 1; i <= 9; i++) {
-      final t = i / 9;
-      final y = horizon + (h - horizon) * t * t;
-      canvas.drawLine(Offset(0, y), Offset(w, y), grid);
-    }
-    // 中央行駛路徑光帶（寬 → 窄，往消失點收束）
-    final bandA = Offset(w * .26, h), bandC = Offset(w * .46, h * .76);
-    final band = Path()
-      ..moveTo(bandA.dx, bandA.dy)
-      ..quadraticBezierTo(bandC.dx, bandC.dy, vanish.dx - w * .012, horizon)
-      ..lineTo(vanish.dx + w * .02, horizon)
-      ..quadraticBezierTo(w * .68, h * .78, w * .66, h)
-      ..close();
-    canvas.drawPath(band, Paint()
-      ..shader = ui.Gradient.linear(Offset(0, horizon), Offset(0, h),
-          [accent.withValues(alpha: .06), accent.withValues(alpha: .42)])
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6));
-    canvas.drawPath(band, Paint()
-      ..shader = ui.Gradient.linear(Offset(0, horizon), Offset(0, h),
-          [Colors.white.withValues(alpha: .02), Colors.white.withValues(alpha: .13)]));
-    // 路面燈火反光（短豎光痕）
-    for (var i = 0; i < 46; i++) {
-      final t = math.pow(_rand(i, 31), 1.8).toDouble();
-      final y = horizon + (h - horizon) * t;
-      final lx = _quad(leftA, leftC, leftB, 1 - t * .92).dx;
-      final rx = _quad(rightA, rightC, rightB, 1 - t * .92).dx;
-      final x = lx + _rand(i, 32) * (rx - lx);
-      final len = 3 + t * h * .05;
-      canvas.drawLine(Offset(x, y), Offset(x, y + len), Paint()
-        ..color = accent.withValues(alpha: .05 + _rand(i, 33) * .13)
-        ..strokeWidth = 1 + t * 1.6
-        ..strokeCap = StrokeCap.round
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.5));
-    }
-    canvas.restore();
-
-    // ── 車道線：多層光暈 + 白色芯 ──
-    void lane(Offset a, Offset c, Offset b, double alpha, double width) {
-      final path = Path()
-        ..moveTo(a.dx, a.dy)
-        ..quadraticBezierTo(c.dx, c.dy, b.dx, b.dy);
-      for (final (scale, aMul, blur) in [(3.2, .16, 7.0), (1.8, .35, 3.5), (1.0, 1.0, 1.2)]) {
-        canvas.drawPath(path, Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = width * scale
-          ..strokeCap = StrokeCap.round
-          ..color = accent.withValues(alpha: alpha * aMul)
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, blur));
-      }
-      canvas.drawPath(path, Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = math.max(.8, width * .42)
-        ..strokeCap = StrokeCap.round
-        ..color = Colors.white.withValues(alpha: alpha * .8));
-    }
-    lane(Offset(w * .015, h), Offset(w * .30, h * .76),
-        Offset(vanish.dx - w * .038, horizon), .75, 3.4);   // 左邊線
-    lane(Offset(w * .985, h), Offset(w * .90, h * .75),
-        Offset(vanish.dx + w * .048, horizon), .75, 3.4);   // 右邊線
-    lane(bandA, bandC, Offset(vanish.dx - w * .012, horizon), .38, 2); // 路徑左緣
-    lane(Offset(w * .66, h), Offset(w * .68, h * .78),
-        Offset(vanish.dx + w * .02, horizon), .38, 2);      // 路徑右緣
-    // 中央虛線（透視縮短）
-    final dashA = Offset(w * .47, h), dashC = Offset(w * .57, h * .77),
-        dashB = Offset(vanish.dx + w * .004, horizon);
-    for (var i = 0; i < 7; i++) {
-      final t0 = i / 7, t1 = t0 + .045;
-      canvas.drawLine(_quad(dashA, dashC, dashB, t0), _quad(dashA, dashC, dashB, t1),
-          Paint()
-            ..color = Colors.white.withValues(alpha: .16 + t0 * .1)
-            ..strokeWidth = 3.2 * (1 - t0) + .7
-            ..strokeCap = StrokeCap.round);
-    }
-    // 消失點亮芯
-    canvas.drawCircle(vanish, w * .05, Paint()
-      ..shader = ui.Gradient.radial(vanish, w * .05,
-          [Colors.white.withValues(alpha: .35), accent.withValues(alpha: 0)]));
-
-    // ── 暗角 + 下緣淡出（與下方內容銜接）──
-    canvas.drawRect(rect, Paint()
-      ..shader = ui.Gradient.radial(Offset(w * .5, h * .46), w * .85,
-          [Colors.black.withValues(alpha: 0), Colors.black.withValues(alpha: .42)],
-          const [.55, 1]));
-    canvas.drawRect(Rect.fromLTRB(0, h * .74, w, h), Paint()
-      ..shader = ui.Gradient.linear(Offset(0, h * .74), Offset(0, h),
-          [Colors.black.withValues(alpha: 0), Colors.black.withValues(alpha: .92)]));
-  }
-
-  @override
-  bool shouldRepaint(_RoadPainter old) => old.palette.id != palette.id;
 }
