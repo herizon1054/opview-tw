@@ -959,7 +959,8 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
         // 2026-12-13：底色改用整頁的主畫面漸層（直向 Scaffold 已鋪），按鈕用主畫面面板樣式
         padding: EdgeInsets.only(left: inset.left + 6, right: inset.right + 6, bottom: inset.bottom),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          SizedBox(height: 18, child: Center(child: _liveLabel(10))),
+          // LIVE / OFFLINE 列（2026-12-13 18 → 14，緊接在上方車位查詢區塊下面）
+          SizedBox(height: 14, child: Center(child: _liveLabel(10))),
           SizedBox(height: _barHeight, child: Row(children: [
             for (var i = 0; i < items.length; i++) Expanded(child: Padding(
               padding: const EdgeInsets.fromLTRB(3, 0, 3, 6),

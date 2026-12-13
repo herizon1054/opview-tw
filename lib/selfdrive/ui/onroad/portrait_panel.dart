@@ -179,8 +179,9 @@ class PortraitPanel extends StatelessWidget {
           (voiceH > 0 ? voiceH + gap : 0) +
           (showCard ? cardBoxH : 0) +
           (routeH > 0 ? gap + routeH : 0);
-      // 下方剩餘高度：LINE 與停車共用（各自上方間距 8，底部留 8），分配規則見 splitRest
-      final rest = math.max(0.0, box.maxHeight - used - 16);
+      // 下方剩餘高度：LINE 與停車共用（各自上方間距 8，底部留 2），分配規則見 splitRest
+      // 2026-12-13 使用者要求：車位查詢區塊下緣貼近操作列的 LIVE / OFFLINE（底部 8 → 2）
+      final rest = math.max(0.0, box.maxHeight - used - 10);
       // 專業除錯模式：LINE、停車查詢都不顯示，剩餘空間給除錯區塊
       final (lineH, parkingH) = debugMode ? (0.0, 0.0) : splitRest(rest,
           lineEnabled: lineEnabled,
