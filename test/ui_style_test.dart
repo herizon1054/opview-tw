@@ -42,7 +42,14 @@ void main() {
     expect(find.text('樣式'), findsOneWidget);
     expect(find.text('配色'), findsOneWidget);
     expect(find.byType(StyleChip), findsNWidgets(2));
-    await tester.tap(find.text('簡約樣式'));
+    // 樣式卡只顯示兩個字；說明收在右上角說明按鈕
+    expect(find.text('質感'), findsOneWidget);
+    expect(find.text('簡約'), findsOneWidget);
+    expect(find.text('質感樣式'), findsNothing);
+    expect(find.byTooltip('版面設定說明'), findsOneWidget);
+    expect(find.text('【會跟著換】'), findsNothing);
+    expect(find.text('會跟著換'), findsNothing);
+    await tester.tap(find.text('簡約'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(settings.uiStyle, 'simple');
     await tester.tap(find.text('完成'));
@@ -54,6 +61,41 @@ void main() {
     for (final t in ['版面設定', '尋找愛車', '進入 opview', '顯示設定', '裝置設定', '離開程式']) {
       expect(find.text(t), findsOneWidget, reason: t);
     }
+    expect(tester.takeException(), isNull);
+    settings.dispose();
+  });
+
+  testWidgets('layout picker fits large system fonts and keeps help behind the help button', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+    addTearDown(() {
+      tester.view.resetPhysicalSize(); tester.view.resetDevicePixelRatio();
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+    });
+    final settings = ViewerSettings();
+    await tester.runAsync(() => settings.load());
+    await tester.pumpWidget(MaterialApp(theme: ThemeData.dark(), home: Scaffold(body: Builder(
+        builder: (context) => TextButton(onPressed: () => showLayoutPicker(context, settings),
+            child: const Text('open'))))));
+    await tester.tap(find.text('open'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+    for (final t in ['質感', '簡約']) {
+      final text = tester.widget<Text>(find.text(t));
+      expect(text.overflow, isNot(TextOverflow.ellipsis), reason: t);
+      // 兩個字完整顯示：文字框沒有被樣式卡壓縮
+      final r = tester.getRect(find.text(t));
+      final chip = tester.getRect(find.ancestor(of: find.text(t), matching: find.byType(StyleChip)));
+      expect(chip.contains(r.topLeft) && chip.contains(r.bottomRight), isTrue, reason: t);
+    }
+    await tester.tap(find.byTooltip('版面設定說明'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('會跟著換'), findsOneWidget);
+    expect(find.text('・'), findsWidgets);
+    await tester.tap(find.text('知道了'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('會跟著換'), findsNothing);
     expect(tester.takeException(), isNull);
     settings.dispose();
   });

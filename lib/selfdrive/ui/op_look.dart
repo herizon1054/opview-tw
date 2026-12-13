@@ -15,13 +15,16 @@ import 'package:opview/selfdrive/ui/home/home_hero_image.dart';
 ///   簡約樣式（simple）：newset 分支的版面（主畫面方塊按鈕、原本的設定頁與行車畫面按鈕）
 /// 配色兩種樣式共用。切換時 UiPalette.version +1：app.dart 重建整個畫面、儀表面板快取重畫。
 enum OpStyle {
-  quality('quality', '質感樣式', '夜間道路主視覺、毛玻璃面板'),
-  simple('simple', '簡約樣式', '方塊按鈕、純色底，畫面較精簡');
+  quality('quality', '質感樣式', '質感', '夜間道路主視覺、毛玻璃面板'),
+  simple('simple', '簡約樣式', '簡約', '方塊按鈕、純色底（舊版面）');
 
   final String id;
   final String label;
+  /// 版面設定樣式卡上顯示的名稱（只放兩個字，系統字體放大也不會被截成「質感…」）
+  final String short;
+  /// 說明（收在版面設定右上角的說明按鈕裡）
   final String desc;
-  const OpStyle(this.id, this.label, this.desc);
+  const OpStyle(this.id, this.label, this.short, this.desc);
 
   static OpStyle current = OpStyle.quality;
   /// 目前是不是簡約樣式（各畫面依此選版面）

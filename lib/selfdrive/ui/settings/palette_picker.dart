@@ -1,6 +1,7 @@
 // 版面設定（主畫面「版面設定」按鈕開啟；2026-12-13 由「介面配色」改名）
-//   樣式：質感樣式 / 簡約樣式（ViewerSettings.setUiStyle → viewer_ui_style，見 op_look.dart OpStyle）
+//   樣式：質感 / 簡約（ViewerSettings.setUiStyle → viewer_ui_style，見 op_look.dart OpStyle）
 //   配色：點色塊立即套用並記住（ViewerSettings.setPalette → viewer_palette），兩種樣式共用
+//   說明：標題列最右側「？」按鈕（showHelpDialog），視窗內不直接放說明文字
 //
 // 會換 / 不會換的範圍見 lib/selfdrive/ui/ui_palette.dart 與 UI_PALETTE_zh-TW.md。
 
@@ -10,10 +11,12 @@ import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/selfdrive/ui/settings/help_text.dart';
 import 'package:opview/selfdrive/ui/op_look.dart';
 
-const paletteHelp = '樣式和配色點一下立即套用並記住，兩種樣式共用同一個配色。\n'
-    '・質感樣式：夜間道路主視覺、毛玻璃面板\n'
-    '・簡約樣式：方塊按鈕、純色底（舊版面）\n\n'
-    '配色選擇 opview 介面的主色與深色底。\n\n'
+const paletteHelp = '樣式和配色點一下立即套用並記住，兩種樣式共用同一個配色。\n\n'
+    '【樣式】\n'
+    '・質感：夜間道路主視覺、毛玻璃面板\n'
+    '・簡約：方塊按鈕、純色底（舊版面）\n\n'
+    '【配色】\n'
+    '・選擇 opview 介面的主色與深色底\n\n'
     '【會跟著換】\n'
     '・車速 / MAX 數字、LIVE、側欄與操作列、按鈕\n'
     '・儀表卡片、路況卡、停車面板的底色與邊框\n'
@@ -37,10 +40,14 @@ Future<void> showLayoutPicker(BuildContext context, ViewerSettings settings) => 
   builder: (ctx) => ListenableBuilder(
     listenable: settings,
     builder: (ctx, _) => AlertDialog(
-      title: const Row(children: [
-        Icon(Icons.dashboard_customize_outlined),
-        SizedBox(width: 8),
-        Text('版面設定'),
+      // 標題列：圖示＋「版面設定」靠左，說明按鈕放最右側（說明文字收進去，不佔視窗版面）
+      titlePadding: const EdgeInsets.fromLTRB(24, 16, 12, 0),
+      title: Row(children: [
+        const Icon(Icons.dashboard_customize_outlined),
+        const SizedBox(width: 8),
+        const Expanded(child: Text('版面設定')),
+        IconButton(tooltip: '版面設定說明', icon: const Icon(Icons.help_outline),
+            onPressed: () => showHelpDialog(ctx, '版面設定', paletteHelp)),
       ]),
       content: SizedBox(width: 420, child: SingleChildScrollView(child: Column(
         mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -66,8 +73,6 @@ Future<void> showLayoutPicker(BuildContext context, ViewerSettings settings) => 
                   onTap: () => settings.setPalette(p.id))),
             ]);
           }),
-          const SizedBox(height: 14),
-          helpBody(ctx, paletteHelp),
         ]))),
       actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('完成'))],
     ),
@@ -80,7 +85,8 @@ Widget _pickerLabel(BuildContext context, String text) => Padding(
       color: Theme.of(context).colorScheme.primary)),
 );
 
-/// 樣式選項：名稱 + 一行說明，選中加主色框與勾號（尺寸固定，選取時排版不跳動）
+/// 樣式選項：圖示 + 兩字名稱（質感 / 簡約），選中加主色框與勾號（尺寸固定，選取時排版不跳動）。
+/// 樣式說明收在標題列右側的說明按鈕裡，卡片上不放說明文字。
 class StyleChip extends StatelessWidget {
   final OpStyle style;
   final bool selected;
@@ -91,27 +97,24 @@ class StyleChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = UiPalette.current;
     return Semantics(
-      selected: selected, button: true, label: '樣式：${style.label}',
+      selected: selected, button: true, label: '樣式：${style.short}',
       child: Material(
         color: p.card,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10),
           side: BorderSide(color: selected ? p.accent : p.accent.withAlpha(70), width: 2)),
         clipBehavior: Clip.antiAlias,
         child: InkWell(onTap: onTap, child: Padding(
-          padding: const EdgeInsets.fromLTRB(10, 9, 8, 9),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Icon(style == OpStyle.quality ? Icons.auto_awesome_outlined : Icons.grid_view_rounded,
-                  size: 17, color: selected ? p.accent : Colors.white60),
-              const SizedBox(width: 6),
-              Expanded(child: Text(style.label, maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600,
-                      color: selected ? p.accent : Colors.white70))),
-              Visibility(visible: selected, maintainSize: true, maintainAnimation: true, maintainState: true,
-                child: Icon(Icons.check_rounded, size: 16, color: p.accent)),
-            ]),
-            const SizedBox(height: 4),
-            Text(style.desc, maxLines: 2, style: const TextStyle(fontSize: 11.5, color: Colors.white54, height: 1.3)),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          child: Row(children: [
+            Icon(style == OpStyle.quality ? Icons.auto_awesome_outlined : Icons.grid_view_rounded,
+                size: 18, color: selected ? p.accent : Colors.white60),
+            const SizedBox(width: 8),
+            // 只有兩個字，不設省略號；字體放大時仍完整顯示
+            Expanded(child: Text(style.short, softWrap: false,
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600,
+                    color: selected ? p.accent : Colors.white70))),
+            Visibility(visible: selected, maintainSize: true, maintainAnimation: true, maintainState: true,
+              child: Icon(Icons.check_rounded, size: 16, color: p.accent)),
           ]))),
       ),
     );
