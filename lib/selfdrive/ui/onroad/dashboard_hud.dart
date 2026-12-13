@@ -74,8 +74,12 @@ class DashboardHud extends StatelessWidget {
     final cardLeft = (box.maxWidth - width) / 2;
     final (status, color) = dashboardStatus(state, stale);
     return IgnorePointer(child: Stack(children: [
-      // 2026-12-13 跟主畫面標誌一致：Outfit 字＋主色圓點
-      Positioned(top: 16, left: 18, child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+      // 簡約樣式：原本的粗體字（newset 原樣）
+      if (OpStyle.isSimple)
+        const Positioned(top: 16, left: 18, child: Text('opview',
+          style: TextStyle(fontSize: 20, color: Colors.white70, fontWeight: FontWeight.w700)))
+      // 質感樣式（2026-12-13 跟主畫面標誌一致）：Outfit 字＋主色圓點
+      else Positioned(top: 16, left: 18, child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
         const Text('opview', style: TextStyle(fontFamily: OpType.latin, fontSize: 21, color: Color(0xCCFFFFFF),
             fontWeight: FontWeight.w500, letterSpacing: .4, height: 1.1)),
         Padding(padding: const EdgeInsets.only(left: 2, bottom: 5), child: Container(width: 5, height: 5,

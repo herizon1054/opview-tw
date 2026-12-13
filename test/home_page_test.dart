@@ -18,7 +18,7 @@ void main() {
       settings: settings, hostGetter: () => null, onEnterOpview: () => entered++)));
     await tester.pump();
     expect(find.text('等待連線'), findsOneWidget); // 主視覺狀態（尚未找到 comma）
-    expect(find.text('介面配色'), findsOneWidget);
+    expect(find.text('版面設定'), findsOneWidget);
     for (final t in ['車型', '尋找愛車', '進入 opview', '顯示設定', '裝置設定', '離開程式']) {
       expect(find.text(t), findsOneWidget, reason: t);
     }

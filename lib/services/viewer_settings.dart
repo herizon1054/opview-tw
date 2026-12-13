@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'viewer_system.dart' as system;
 import 'alert_sound.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
+import 'package:opview/selfdrive/ui/op_look.dart';
 
 enum ViewerLayout { dashboard, classic, detailed }
 
@@ -84,6 +85,7 @@ class ViewerSettings extends ChangeNotifier {
   bool tdxVoice = false; // TDX 語音播報（v2.0.11）：路況事件、回堵；開啟時車速驟降也改用語音
   bool disengageAlert = false; // 巡航解除提示（預設關閉，2026-11-14）：行駛中 openpilot 從啟用變成未啟用 → 滴滴兩聲 + 警示列「巡航解除」2 秒
   String palette = 'teal'; // 介面配色（lib/selfdrive/ui/ui_palette.dart 的 id；預設青綠 = 改版前配色）
+  String uiStyle = 'quality'; // 介面樣式（主畫面「版面設定」）：quality 質感樣式 / simple 簡約樣式（op_look.dart OpStyle）
   bool autoHoldButton = false; // 直向道路畫面下方顯示 Auto Hold 暫停 / 恢復按鈕（預設關閉）
   AutoHoldSoundMode autoHoldSound = AutoHoldSoundMode.mute; // 進入「煞車保持中」時的提示音（預設靜音）
   bool autoHoldSupported = false; // comma 曾回報此車支援 Auto Hold（記住；不支援的車款不顯示 Auto Hold 設定）
@@ -165,6 +167,8 @@ class ViewerSettings extends ChangeNotifier {
     proRadarFilter = const ['all', 'moving', 'static'].contains(rf) ? rf! : 'all';
     palette = opPaletteById(prefs.getString('viewer_palette')).id;
     UiPalette.apply(palette);
+    uiStyle = OpStyle.byId(prefs.getString('viewer_ui_style')).id;
+    OpStyle.apply(uiStyle);
     tdxDropBeep = prefs.getBool('viewer_tdx_drop_beep') ?? true;
     tdxVoice = prefs.getBool('viewer_tdx_voice') ?? false;
     disengageAlert = prefs.getBool('viewer_disengage_alert') ?? false;
@@ -236,6 +240,10 @@ class ViewerSettings extends ChangeNotifier {
   void setPalette(String id) {
     palette = opPaletteById(id).id; UiPalette.apply(palette);
     _prefs?.setString('viewer_palette', palette); notifyListeners();
+  }
+  void setUiStyle(String id) {
+    uiStyle = OpStyle.byId(id).id; OpStyle.apply(uiStyle);
+    _prefs?.setString('viewer_ui_style', uiStyle); notifyListeners();
   }
   void setAutoHoldButton(bool value) {
     autoHoldButton = value; _prefs?.setBool('viewer_auto_hold_button', value); notifyListeners();

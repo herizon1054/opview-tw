@@ -272,8 +272,31 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     final iconSize = _railIconMin + (_railIconMax - _railIconMin) * t;
     final fontSize = _railFontMin + (_railFontMax - _railFontMin) * t;
     return Padding(padding: const EdgeInsets.symmetric(vertical: _railBtnGapV, horizontal: 6),
-      child: SizedBox(height: height, child: _chromeButton(item, index, iconSize, fontSize, 12 + 2 * t)));
+      child: SizedBox(height: height, child: OpStyle.isSimple
+          ? _simpleButton(item, index, iconSize, fontSize, 12 + 2 * t, 2 + 2 * t)
+          : _chromeButton(item, index, iconSize, fontSize, 12 + 2 * t)));
   }
+
+  /// 簡約樣式的側欄 / 操作列按鈕（newset 原樣）：純色底、圖示主色（糖果色 = 每顆不同顏色）
+  Widget _simpleButton(_RailItem item, int index, double iconSize, double fontSize, double radius, double gap) =>
+      Material(
+        // 2026-12-13 跟簡約主畫面一致：主畫面按鈕同款底色（糖果色 = 各染一色）、圓角 16
+        color: UiPalette.current.homeTile(index), borderRadius: BorderRadius.circular(16),
+        clipBehavior: Clip.antiAlias,
+        // 點任何側欄按鈕都視為使用者在操作，取消這次的自動全螢幕
+        child: InkWell(onTap: () { _cancelAutoFullscreen(); item.onTap(); },
+          child: Padding(padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(item.icon, color: UiPalette.current.multi(index) ?? dashboardTeal, size: iconSize),
+              SizedBox(height: gap),
+              _railLabel(item.label, TextStyle(fontSize: fontSize, height: 1.15, color: Colors.white70)),
+            ]))),
+      );
+
+  /// 簡約樣式的 LIVE / OFFLINE（newset 原樣）
+  Widget _simpleLiveLabel(double size) => _railLabel(
+      widget.uiState.isConnected ? '● LIVE' : '○ OFFLINE',
+      TextStyle(color: dashboardTeal, fontSize: size, fontWeight: FontWeight.bold));
 
   /// 側欄 / 操作列按鈕（2026-12-13 跟主畫面一致）：主畫面面板同款漸層底＋上緣較亮的細邊框，
   /// 圖示用主畫面的方塊圖示色（糖果色 = 每顆不同顏色），文字字距拉開
@@ -570,7 +593,9 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     return MediaQuery(
     data: mq.copyWith(textScaler: mq.textScaler.clamp(minScaleFactor: 1.0, maxScaleFactor: 1.2)),
     child: Container(width: _railContentWidth + inset.left,
-    decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter,
+    // 簡約樣式：純色卡片底；質感樣式：主畫面漸層
+    color: OpStyle.isSimple ? (UiPalette.current.homeBg ?? Colors.black) : null,
+    decoration: OpStyle.isSimple ? null : BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter,
         colors: [OpLook.of(UiPalette.current).bgTop, OpLook.of(UiPalette.current).bgMid])),
     padding: EdgeInsets.only(left: inset.left, top: inset.top, bottom: inset.bottom),
     child: LayoutBuilder(builder: (context, box) {
@@ -580,7 +605,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
       final t = (h - _railBtnMinH) / (_railBtnMaxH - _railBtnMinH);
       return SingleChildScrollView(child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        SizedBox(height: _railHeaderH, child: Center(child: _liveLabel(11))),
+        SizedBox(height: _railHeaderH, child: Center(child: OpStyle.isSimple ? _simpleLiveLabel(11) : _liveLabel(11))),
         for (var i = 0; i < items.length; i++) _railButton(items[i], h, t, i),
         const SizedBox(height: _railFooterH),
       ]));
@@ -886,9 +911,10 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
     final debugMode = !widget.pip && (widget.settings?.debugMode ?? false);
     return Scaffold(
-      backgroundColor: OpLook.of(UiPalette.current).bgTop,
-      // 2026-12-13 跟主畫面一致：道路畫面以外的區域用主畫面漸層底（道路畫面本身仍是黑底）
-      body: OpBackground(child: SafeArea(bottom: false, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      // 質感樣式（2026-12-13 跟主畫面一致）：道路畫面以外的區域用主畫面漸層底（道路畫面本身仍是黑底）
+      // 簡約樣式：黑底（newset 原樣）
+      backgroundColor: OpStyle.isSimple ? (UiPalette.current.homeBg ?? Colors.black) : OpLook.of(UiPalette.current).bgTop,
+      body: _pageBackground(SafeArea(bottom: false, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         AspectRatio(aspectRatio: _videoAspect(), child: videoStack),
         // 專業除錯模式：加速度趨勢圖在道路畫面正下方（Candy0707 sunnypilot trend_ui 的三條線，20 Hz 自己重畫）
         if (debugMode && widget.settings!.proAccel)
@@ -949,10 +975,32 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   // 操作列高度固定 64（不可改變）；v21 移除 km/h 按鈕後，按鈕變寬，圖示 20 → 28、字級 11 → 14
   // （64 扣下方間距 6 = 58；圖示 28 + 間距 4 + 字 14 × 1.2 倍字型 × 1.15 ≈ 51，放得下）
   static const double _barHeight = 64;
+  /// 直向整頁底：質感樣式 = 主畫面漸層；簡約樣式 = 不加（Scaffold 黑底）
+  Widget _pageBackground(Widget child) => OpStyle.isSimple ? child : OpBackground(child: child);
+
   Widget _bottomBar() {
     final mq = MediaQuery.of(context);
     final inset = mq.padding;
     final items = _railItems();
+    // 簡約樣式（newset 原樣）：純色卡片底的操作列；LIVE 列同樣縮成 14，車位查詢區塊貼近
+    if (OpStyle.isSimple) {
+      return MediaQuery(
+        data: mq.copyWith(textScaler: mq.textScaler.clamp(minScaleFactor: 1.0, maxScaleFactor: 1.2)),
+        child: Padding(
+          // 2026-12-13：底色用整頁的主畫面底色（Scaffold 已鋪）
+          padding: EdgeInsets.only(left: inset.left + 4, right: inset.right + 4, bottom: inset.bottom),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            SizedBox(height: 14, child: Center(child: _simpleLiveLabel(10))),
+            SizedBox(height: _barHeight, child: Row(children: [
+              for (var i = 0; i < items.length; i++) Expanded(child: Padding(
+                padding: const EdgeInsets.fromLTRB(2, 0, 2, 6),
+                child: _simpleButton(items[i], i, 28, 14, 16, 4),
+              )),
+            ])),
+          ]),
+        ),
+      );
+    }
     return MediaQuery(
       data: mq.copyWith(textScaler: mq.textScaler.clamp(minScaleFactor: 1.0, maxScaleFactor: 1.2)),
       child: Padding(

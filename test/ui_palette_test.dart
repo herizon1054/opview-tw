@@ -98,7 +98,7 @@ void main() {
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    expect(find.text('介面配色'), findsOneWidget);
+    expect(find.text('版面設定'), findsOneWidget);
     for (final p in opPalettes) {
       expect(find.text(p.name), findsOneWidget, reason: p.name);
     }
@@ -110,7 +110,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(settings.palette, 'purple');
     expect(UiPalette.current.id, 'purple');
-    expect(find.byWidgetPredicate((w) => w is Visibility && w.visible && w.child is Icon), findsOneWidget);
+    expect(find.descendant(of: find.byType(PaletteChip),
+        matching: find.byWidgetPredicate((w) => w is Visibility && w.visible && w.child is Icon)), findsOneWidget);
     expect(rects(), before);
     expect(tester.getRect(find.ancestor(of: find.text('星空紫'), matching: find.byType(PaletteChip))), chipBefore);
     await tester.tap(find.text('完成'));

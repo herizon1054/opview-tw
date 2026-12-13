@@ -1,14 +1,19 @@
-// 介面配色選擇（主畫面「介面配色」按鈕開啟；2026-11-16 從顯示設定移到主畫面）
+// 版面設定（主畫面「版面設定」按鈕開啟；2026-12-13 由「介面配色」改名）
+//   樣式：質感樣式 / 簡約樣式（ViewerSettings.setUiStyle → viewer_ui_style，見 op_look.dart OpStyle）
+//   配色：點色塊立即套用並記住（ViewerSettings.setPalette → viewer_palette），兩種樣式共用
 //
-// 點色塊立即套用並記住（ViewerSettings.setPalette → viewer_palette）。
 // 會換 / 不會換的範圍見 lib/selfdrive/ui/ui_palette.dart 與 UI_PALETTE_zh-TW.md。
 
 import 'package:flutter/material.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/selfdrive/ui/settings/help_text.dart';
+import 'package:opview/selfdrive/ui/op_look.dart';
 
-const paletteHelp = '選擇 opview 介面的主色與深色底，點一下立即套用並記住。\n\n'
+const paletteHelp = '樣式和配色點一下立即套用並記住，兩種樣式共用同一個配色。\n'
+    '・質感樣式：夜間道路主視覺、毛玻璃面板\n'
+    '・簡約樣式：方塊按鈕、純色底（舊版面）\n\n'
+    '配色選擇 opview 介面的主色與深色底。\n\n'
     '【會跟著換】\n'
     '・車速 / MAX 數字、LIVE、側欄與操作列、按鈕\n'
     '・儀表卡片、路況卡、停車面板的底色與邊框\n'
@@ -24,18 +29,32 @@ const paletteHelp = '選擇 opview 介面的主色與深色底，點一下立即
     '・「青綠（預設）」與改版前的配色相同\n'
     '・橫向 HUD（吉米 / BMW / 賓士）的錶面用各自的配色，只有前車 L1 標記跟著主色';
 
-Future<void> showPalettePicker(BuildContext context, ViewerSettings settings) => showDialog<void>(
+/// 舊名稱（測試與舊呼叫點用）：同 showLayoutPicker
+Future<void> showPalettePicker(BuildContext context, ViewerSettings settings) => showLayoutPicker(context, settings);
+
+Future<void> showLayoutPicker(BuildContext context, ViewerSettings settings) => showDialog<void>(
   context: context,
   builder: (ctx) => ListenableBuilder(
     listenable: settings,
     builder: (ctx, _) => AlertDialog(
       title: const Row(children: [
-        Icon(Icons.palette_outlined),
+        Icon(Icons.dashboard_customize_outlined),
         SizedBox(width: 8),
-        Text('介面配色'),
+        Text('版面設定'),
       ]),
       content: SizedBox(width: 420, child: SingleChildScrollView(child: Column(
         mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          _pickerLabel(ctx, '樣式'),
+          // 兩種樣式並排同寬；點了立即切換整個 App（主畫面、顯示設定、行車畫面按鈕）
+          Row(children: [
+            for (final st in OpStyle.values) ...[
+              if (st != OpStyle.values.first) const SizedBox(width: 8),
+              Expanded(child: StyleChip(style: st, selected: settings.uiStyle == st.id,
+                  onTap: () => settings.setUiStyle(st.id))),
+            ],
+          ]),
+          const SizedBox(height: 16),
+          _pickerLabel(ctx, '配色'),
           // 每格同寬：直向手機（寬度 < 360）一欄、較寬時兩欄；名稱靠左、色點靠右，選取時只換顏色，排版不會跳動
           LayoutBuilder(builder: (ctx, box) {
             const gap = 8.0;
@@ -54,6 +73,50 @@ Future<void> showPalettePicker(BuildContext context, ViewerSettings settings) =>
     ),
   ),
 );
+
+Widget _pickerLabel(BuildContext context, String text) => Padding(
+  padding: const EdgeInsets.only(bottom: 8),
+  child: Text(text, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, letterSpacing: 1.5,
+      color: Theme.of(context).colorScheme.primary)),
+);
+
+/// 樣式選項：名稱 + 一行說明，選中加主色框與勾號（尺寸固定，選取時排版不跳動）
+class StyleChip extends StatelessWidget {
+  final OpStyle style;
+  final bool selected;
+  final VoidCallback onTap;
+  const StyleChip({super.key, required this.style, required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = UiPalette.current;
+    return Semantics(
+      selected: selected, button: true, label: '樣式：${style.label}',
+      child: Material(
+        color: p.card,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: selected ? p.accent : p.accent.withAlpha(70), width: 2)),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(onTap: onTap, child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 9, 8, 9),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Icon(style == OpStyle.quality ? Icons.auto_awesome_outlined : Icons.grid_view_rounded,
+                  size: 17, color: selected ? p.accent : Colors.white60),
+              const SizedBox(width: 6),
+              Expanded(child: Text(style.label, maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600,
+                      color: selected ? p.accent : Colors.white70))),
+              Visibility(visible: selected, maintainSize: true, maintainAnimation: true, maintainState: true,
+                child: Icon(Icons.check_rounded, size: 16, color: p.accent)),
+            ]),
+            const SizedBox(height: 4),
+            Text(style.desc, maxLines: 2, style: const TextStyle(fontSize: 11.5, color: Colors.white54, height: 1.3)),
+          ]))),
+      ),
+    );
+  }
+}
 
 /// 配色色塊：用該配色的卡片底 + 主色圓點預覽，選中加主色框與勾號。
 /// 選取 / 未選取尺寸完全相同（框線固定 2、字重固定、勾號位置永遠保留），避免排版跳動。

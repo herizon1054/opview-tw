@@ -10,6 +10,34 @@ import 'package:flutter/material.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/selfdrive/ui/home/home_hero_image.dart';
 
+/// 介面樣式（2026-12-13，主畫面「版面設定」切換，存在 viewer_ui_style）
+///   質感樣式（quality，預設）：設計稿版面（夜間道路主視覺、毛玻璃面板、Outfit 字型）
+///   簡約樣式（simple）：newset 分支的版面（主畫面方塊按鈕、原本的設定頁與行車畫面按鈕）
+/// 配色兩種樣式共用。切換時 UiPalette.version +1：app.dart 重建整個畫面、儀表面板快取重畫。
+enum OpStyle {
+  quality('quality', '質感樣式', '夜間道路主視覺、毛玻璃面板'),
+  simple('simple', '簡約樣式', '方塊按鈕、純色底，畫面較精簡');
+
+  final String id;
+  final String label;
+  final String desc;
+  const OpStyle(this.id, this.label, this.desc);
+
+  static OpStyle current = OpStyle.quality;
+  /// 目前是不是簡約樣式（各畫面依此選版面）
+  static bool get isSimple => current == OpStyle.simple;
+
+  static OpStyle byId(String? id) =>
+      OpStyle.values.firstWhere((s) => s.id == id, orElse: () => OpStyle.quality);
+
+  static void apply(String? id) {
+    final s = byId(id);
+    if (s == current) return;
+    current = s;
+    UiPalette.version++;
+  }
+}
+
 /// 字型：opview 標誌、英文、數字用 Outfit（幾何無襯線，隨 App 附帶）；中文沒有的字自動用系統中文字型
 class OpType {
   static const latin = 'Outfit';

@@ -4,7 +4,13 @@
 
 ## 使用方式
 
-主畫面右上角「介面配色」按鈕（2026-11-16 從顯示設定移到主畫面），點選色塊立即套用並記住（`SharedPreferences` 鍵 `viewer_palette`）。
+主畫面右上角「版面設定」按鈕（2026-11-16 從顯示設定移到主畫面，原名「介面配色」，2026-12-13 改名），點選色塊立即套用並記住（`SharedPreferences` 鍵 `viewer_palette`）。
+
+「版面設定」裡另外可以選樣式（`viewer_ui_style`，見 `lib/selfdrive/ui/op_look.dart` 的 `OpStyle`）：
+- 質感樣式（預設）：設計稿版面，夜間道路主視覺、毛玻璃面板、Outfit 字型（主畫面 `home_page.dart` 的 `QualityHomePage`）
+- 簡約樣式：newset 分支的版面，方塊按鈕、純色底（主畫面 `home_page_simple.dart`）
+- 樣式會一起換：主畫面、顯示設定、opview 行車畫面的側欄 / 操作列與左上 opview 標誌；儀表卡片、停車區域等資訊面板兩種樣式相同
+- 配色兩種樣式共用
 主畫面與 opview 畫面都會即時換色，不需要重新連線。
 
 | id | 名稱 | 主色 | 深色底 |
@@ -62,7 +68,7 @@
 - `lib/services/viewer_settings.dart`：`palette`、`setPalette()`、載入時套用
 - `lib/app.dart`：`_theme()`、換色重建
 - `lib/selfdrive/ui/settings/palette_picker.dart`（新）：`showPalettePicker()`、`PaletteChip`、說明文字
-- `lib/selfdrive/ui/home/home_page.dart`：標題列右側「介面配色」按鈕
+- `lib/selfdrive/ui/home/home_page.dart`、`home_page_simple.dart`：標題列右側「版面設定」按鈕（`palette_picker.dart` 的 `showLayoutPicker`）
 - `lib/selfdrive/ui/settings/viewer_settings_dialog.dart`：移除「介面配色」（已移到主畫面）
 - `lib/selfdrive/ui/onroad/throttled_hud.dart`
 - `lib/selfdrive/ui/onroad/dashboard_hud.dart`
@@ -125,3 +131,4 @@
 - 彩虹模式只在 openpilot 啟用（`UIStatus.engaged`）時畫；駕駛介入（overriding / preEnabled）或未啟用立即回到原版顏色。彩虹透明度維持近 50% → 遠 5%、邊線 67% → 10%。
 - 與 dp 原版的差異（刻意）：dp 的彩虹模式不管啟用與否都畫彩虹；opview 依你的需求只在啟用時畫。
 - `OpPalette.path` / `pathColors` / `pathGradient` 保留但不再用於畫面。
+- 2026-12-13：主畫面「介面配色」改名「版面設定」，裡面新增樣式選擇：質感樣式（newmain 版面）/ 簡約樣式（newset 版面）。

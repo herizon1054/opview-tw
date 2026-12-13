@@ -662,8 +662,20 @@ class _Section extends StatelessWidget {
   const _Section(this.title, {this.warn = false});
   @override
   Widget build(BuildContext context) {
+    // 簡約樣式：原本的小標題＋右側橫線
+    if (OpStyle.isSimple) {
+      final c = warn ? assistWarnColor() : Theme.of(context).colorScheme.primary;
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(4, 16, 4, 6),
+        child: Row(children: [
+          Text(title, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: c, letterSpacing: .5)),
+          const SizedBox(width: 8),
+          const Expanded(child: Divider(height: 1)),
+        ]),
+      );
+    }
     final c = warn ? assistWarnColor() : OpLook.of(UiPalette.current).statusDot;
-    // 2026-12-13 跟主畫面一致：小標題放在面板上方，字距拉開，不再畫橫線
+    // 質感樣式（2026-12-13 跟主畫面一致）：小標題放在面板上方，字距拉開，不再畫橫線
     return Padding(
       padding: const EdgeInsets.fromLTRB(6, 18, 0, 8),
       child: Text(title, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c, letterSpacing: 2.5)),
@@ -693,8 +705,11 @@ class _Opt extends StatelessWidget {
   final Widget? below;
   final VoidCallback? onTap;
   final bool indent;
+  /// 字級（簡約樣式主頁分類列放大用：大項 19、說明 14）
+  final double titleSize;
+  final double statusSize;
   const _Opt({this.icon, required this.title, this.status, this.statusColor, this.help, this.control,
-      this.below, this.onTap, this.indent = false});
+      this.below, this.onTap, this.indent = false, this.titleSize = 15, this.statusSize = 12});
 
   @override
   Widget build(BuildContext context) {
@@ -703,10 +718,10 @@ class _Opt extends StatelessWidget {
           data: const IconThemeData(size: 22), child: icon!)),
       Expanded(child: Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Column(
         mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(title, style: const TextStyle(fontSize: 15)),
+          Text(title, style: TextStyle(fontSize: titleSize)),
           if (status != null && status!.isNotEmpty)
             Text(status!, maxLines: 2, overflow: TextOverflow.ellipsis,
-                style: _muted.copyWith(color: statusColor)),
+                style: _muted.copyWith(fontSize: statusSize, color: statusColor)),
         ]))),
       if (control != null) control!,
     ]));
@@ -1159,6 +1174,28 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
     final warn = assistWarnColor();
     final pages = SettingsPage.values;
     // 主頁只有 8 個分類（2026-12-11 依使用者拿掉「常用」快速開關與標籤）
+    // 簡約樣式：原本的清單列（名稱 19、狀態 14）
+    if (OpStyle.isSimple) {
+      // 簡約樣式（2026-12-13 跟簡約主畫面一致）：分類放在主畫面同款圓角卡片裡，圖示用主畫面按鈕的顏色
+      final pal = UiPalette.current;
+      return ListView(key: const PageStorageKey('settings-main'), padding: const EdgeInsets.fromLTRB(16, 8, 16, 16), children: [
+        _simpleCard(Column(children: [
+          for (var i = 0; i < pages.length; i++)
+            Builder(builder: (context) {
+              final p = pages[i];
+              final (text, isWarn) = _summary(p, showAutoHold);
+              final assist = p == SettingsPage.assist;
+              return KeyedSubtree(key: ValueKey('settings-cat-${p.name}'), child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: _Opt(
+                  icon: Icon(p.icon, color: assist ? warn : (pal.multi(i) ?? pal.home)),
+                  title: p.title, status: text, statusColor: isWarn ? _warnColor : null,
+                  titleSize: 19, statusSize: 14,
+                  control: const Icon(Icons.chevron_right), onTap: () => _go(p))));
+            }),
+        ])),
+      ]);
+    }
     // 2026-12-13 跟主畫面一致：分類放在毛玻璃面板裡，左邊圓角方塊圖示
     return ListView(key: const PageStorageKey('settings-main'), padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
       OpPanel(child: Column(children: [
@@ -1194,6 +1231,28 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
         ],
       ])),
     ]);
+  }
+
+  /// 簡約樣式的卡片：簡約主畫面「車型選擇」同款（圓角 16、主畫面卡片底色）
+  Widget _simpleCard(Widget child) => Container(
+    padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+    decoration: BoxDecoration(color: UiPalette.current.homeTile(2), borderRadius: BorderRadius.circular(16)),
+    child: child);
+
+  /// 簡約樣式子頁：依小標題分組，每組一張卡片（小標題在卡片上方）
+  List<Widget> _simpleGrouped(List<Widget> rows) {
+    final out = <Widget>[];
+    var group = <Widget>[];
+    void flush() {
+      if (group.isEmpty) return;
+      out.add(_simpleCard(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: group)));
+      group = <Widget>[];
+    }
+    for (final r in rows) {
+      if (r is _Section) { flush(); out.add(r); } else { group.add(r); }
+    }
+    flush();
+    return out;
   }
 
   /// 子頁：依小標題分組，每組放一個面板（小標題在面板上方）
@@ -1673,36 +1732,65 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
           // 子頁按返回 = 回主頁；主頁按返回 = 關閉設定
           canPop: p == null,
           onPopInvokedWithResult: (didPop, _) { if (!didPop) _go(null); },
-          child: Dialog.fullscreen(backgroundColor: OpLook.of(UiPalette.current).bgTop,
-            // 2026-12-13 跟主畫面一致：同款漸層底、透明標題列、圓形毛玻璃返回鍵
-            child: OpBackground(child: Scaffold(
-            backgroundColor: Colors.transparent,
-            appBar: AppBar(
-              backgroundColor: Colors.transparent, surfaceTintColor: Colors.transparent,
-              scrolledUnderElevation: 0, elevation: 0,
-              titleSpacing: 4, toolbarHeight: 64,
-              leading: Padding(padding: const EdgeInsets.only(left: 10),
-                child: _roundButton(p == null ? Icons.close : Icons.arrow_back_ios_new_rounded,
-                    p == null ? '關閉' : '返回', p == null ? () => Navigator.pop(context) : () => _go(null))),
-              leadingWidth: 62,
-              title: Row(children: [
-                if (assist) ...[Icon(Icons.directions_car_filled_outlined, color: assistWarnColor()), const SizedBox(width: 8)],
-                Flexible(child: Text(p?.title ?? '手機顯示設定', overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, letterSpacing: 3,
-                        color: assist ? assistWarnColor() : Colors.white))),
-              ]),
-              actions: [
-                if (p != null)
-                  IconButton(tooltip: '本頁說明', icon: const Icon(Icons.help_outline),
-                    onPressed: () => _showPageHelp(context, p, rows)),
-              ],
-            ),
-            body: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 560),
-              child: p == null
-                  ? _mainPage(context, showAutoHold)
-                  : ListView(key: PageStorageKey('settings-${p.name}'),
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24), children: _grouped(rows)))),
-          ))),
+          child: OpStyle.isSimple
+            // 簡約樣式：原本的全螢幕設定頁（一般標題列、清單不分面板）
+            ? Dialog.fullscreen(backgroundColor: UiPalette.current.homeBg ?? Colors.black, child: Scaffold(
+                // 簡約樣式（2026-12-13 跟簡約主畫面一致）：主畫面同款底色，標題列不另外畫灰底
+                backgroundColor: UiPalette.current.homeBg ?? Colors.black,
+                appBar: AppBar(
+                  backgroundColor: UiPalette.current.homeBg ?? Colors.black,
+                  surfaceTintColor: Colors.transparent, scrolledUnderElevation: 0,
+                  titleSpacing: 0,
+                  leading: p == null
+                      ? IconButton(tooltip: '關閉', icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context))
+                      : IconButton(tooltip: '返回', icon: const Icon(Icons.arrow_back), onPressed: () => _go(null)),
+                  title: Row(children: [
+                    if (assist) ...[Icon(Icons.directions_car_filled_outlined, color: assistWarnColor()), const SizedBox(width: 8)],
+                    Flexible(child: Text(p?.title ?? '手機顯示設定', overflow: TextOverflow.ellipsis,
+                        style: assist ? TextStyle(color: assistWarnColor()) : null)),
+                  ]),
+                  actions: [
+                    if (p != null)
+                      IconButton(tooltip: '本頁說明', icon: const Icon(Icons.help_outline),
+                        onPressed: () => _showPageHelp(context, p, rows)),
+                  ],
+                ),
+                body: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 560),
+                  child: p == null
+                      ? _mainPage(context, showAutoHold)
+                      : ListView(key: PageStorageKey('settings-${p.name}'),
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 24), children: _simpleGrouped(rows)))),
+              ))
+            // 質感樣式（2026-12-13 跟主畫面一致）：同款漸層底、透明標題列、圓形毛玻璃返回鍵
+            : Dialog.fullscreen(backgroundColor: OpLook.of(UiPalette.current).bgTop,
+              child: OpBackground(child: Scaffold(
+              backgroundColor: Colors.transparent,
+              appBar: AppBar(
+                backgroundColor: Colors.transparent, surfaceTintColor: Colors.transparent,
+                scrolledUnderElevation: 0, elevation: 0,
+                titleSpacing: 4, toolbarHeight: 64,
+                leading: Padding(padding: const EdgeInsets.only(left: 10),
+                  child: _roundButton(p == null ? Icons.close : Icons.arrow_back_ios_new_rounded,
+                      p == null ? '關閉' : '返回', p == null ? () => Navigator.pop(context) : () => _go(null))),
+                leadingWidth: 62,
+                title: Row(children: [
+                  if (assist) ...[Icon(Icons.directions_car_filled_outlined, color: assistWarnColor()), const SizedBox(width: 8)],
+                  Flexible(child: Text(p?.title ?? '手機顯示設定', overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, letterSpacing: 3,
+                          color: assist ? assistWarnColor() : Colors.white))),
+                ]),
+                actions: [
+                  if (p != null)
+                    IconButton(tooltip: '本頁說明', icon: const Icon(Icons.help_outline),
+                      onPressed: () => _showPageHelp(context, p, rows)),
+                ],
+              ),
+              body: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 560),
+                child: p == null
+                    ? _mainPage(context, showAutoHold)
+                    : ListView(key: PageStorageKey('settings-${p.name}'),
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24), children: _grouped(rows)))),
+            ))),
         ),
       );
     },

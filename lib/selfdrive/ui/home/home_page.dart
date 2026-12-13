@@ -1,6 +1,9 @@
-// opview 主畫面（2026-12-13 依設計稿重做，newmain 分支）
+// opview 主畫面
+//   HomePage 依「版面設定」的樣式選主畫面：質感樣式 = 本檔 QualityHomePage、簡約樣式 = home_page_simple.dart
+//
+// 質感樣式（2026-12-13 依設計稿重做，newmain 分支）
 //   版面照設計稿（粉紫 = 糖果色、金色 = 香檳金）：
-//   opview. 標誌 + 介面配色膠囊 → 夜間道路主視覺（home_hero_image.dart）→ 準備出發 + 連線狀態
+//   opview. 標誌 + 版面設定膠囊 → 夜間道路主視覺（home_hero_image.dart）→ 準備出發 + 連線狀態
 //   → 進入 opview 發光主按鈕 → 毛玻璃面板：車型（點開選品牌 / 車型）/ 尋找愛車 / 顯示設定 / 裝置設定 → 離開程式
 //   顏色由 OpLook 依目前介面配色決定；切換配色整頁自動跟著換
 //   尋找愛車：車輛打 P 檔時自動記錄的手機 GPS 座標 → Google Maps 標點（services/parked_car.dart）
@@ -25,17 +28,17 @@ import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/selfdrive/ui/settings/palette_picker.dart';
 import 'package:opview/selfdrive/ui/home/home_hero_image.dart';
 import 'package:opview/selfdrive/ui/op_look.dart';
+import 'package:opview/selfdrive/ui/home/home_page_simple.dart';
 
 // App 存活期間保留最後一次讀到的車型清單（HomePage 每次回到主畫面都會重建）
 CommaModels? _lastModels;
 String? _lastModelsHost;
 
-class HomePage extends StatefulWidget {
+/// 主畫面：依「版面設定」的樣式（OpStyle）顯示質感樣式或簡約樣式，切換時立即換
+class HomePage extends StatelessWidget {
   final ViewerSettings settings;
-  /// 目前或最近一次找到的 comma IP（ConnectionManager.lastKnownHost）
   final String? Function() hostGetter;
   final VoidCallback onEnterOpview;
-  /// 讀不到 comma 時呼叫（重新搜尋 comma，IP 可能變了）
   final VoidCallback? onHostUnreachable;
 
   const HomePage({
@@ -47,10 +50,38 @@ class HomePage extends StatefulWidget {
   });
 
   @override
-  State<HomePage> createState() => _HomePageState();
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: settings,
+    builder: (context, _) => OpStyle.isSimple
+        ? SimpleHomePage(settings: settings, hostGetter: hostGetter,
+            onEnterOpview: onEnterOpview, onHostUnreachable: onHostUnreachable)
+        : QualityHomePage(settings: settings, hostGetter: hostGetter,
+            onEnterOpview: onEnterOpview, onHostUnreachable: onHostUnreachable),
+  );
 }
 
-class _HomePageState extends State<HomePage> {
+/// 質感樣式主畫面
+class QualityHomePage extends StatefulWidget {
+  final ViewerSettings settings;
+  /// 目前或最近一次找到的 comma IP（ConnectionManager.lastKnownHost）
+  final String? Function() hostGetter;
+  final VoidCallback onEnterOpview;
+  /// 讀不到 comma 時呼叫（重新搜尋 comma，IP 可能變了）
+  final VoidCallback? onHostUnreachable;
+
+  const QualityHomePage({
+    super.key,
+    required this.settings,
+    required this.hostGetter,
+    required this.onEnterOpview,
+    this.onHostUnreachable,
+  });
+
+  @override
+  State<QualityHomePage> createState() => _QualityHomePageState();
+}
+
+class _QualityHomePageState extends State<QualityHomePage> {
   CommaModels? _models;
   String? _host;
   String? _brand; // null = 自動偵測
@@ -224,7 +255,7 @@ class _HomePageState extends State<HomePage> {
     ]);
   }
 
-  /// 介面配色膠囊：多彩配色 = 色點 + 文字；單色配色 = 調色盤圖示 + 文字。點了開啟配色選擇
+  /// 版面設定膠囊（2026-12-13 由「介面配色」改名）：多彩配色 = 色點 + 文字；單色配色 = 版面圖示 + 文字。點了開啟樣式 / 配色選擇
   Widget _paletteButton(OpLook l) {
     final p = UiPalette.current;
     final radius = BorderRadius.circular(999);
@@ -239,7 +270,7 @@ class _HomePageState extends State<HomePage> {
             side: BorderSide(color: l.pillBorder, width: 1.2)),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: () => showPalettePicker(context, widget.settings),
+          onTap: () => showLayoutPicker(context, widget.settings),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -249,9 +280,9 @@ class _HomePageState extends State<HomePage> {
                     child: Container(width: 8, height: 8,
                         decoration: BoxDecoration(color: p.swatch[i], shape: BoxShape.circle)))
               else
-                Icon(Icons.palette_outlined, size: 17, color: l.pillIcon),
+                Icon(Icons.dashboard_customize_outlined, size: 17, color: l.pillIcon),
               const SizedBox(width: 9),
-              const Text('介面配色', style: TextStyle(fontSize: 13, color: Color(0xE6FFFFFF),
+              const Text('版面設定', style: TextStyle(fontSize: 13, color: Color(0xE6FFFFFF),
                   fontWeight: FontWeight.w500, letterSpacing: 1.6)),
             ]),
           ),
