@@ -29,6 +29,10 @@
 // GPS 融合 EKF（2026-12-12 第一步：影子模式，vehicle_ekf.dart）：每 0.1 秒用 vEgo＋egoYawRate 推算、每筆 GPS 更新（含延遲補償）；
 //   只寫記錄比對（exp.ekf：EKF 位置 / 比對道路 / 到號誌距離；ekf_upd：每筆 GPS 的沿航向 / 橫向差；ekf_stats：每 30 秒），
 //   **不影響 E2E 判斷**。確認比較穩之後第二步才讓比對與距離改用 EKF
+// 2026-12-13：EKF 多估車速比例 s（vEgo 比 GPS 車速低 1～3%，修正前 EKF 位置固定落後 GPS 3～8 m）；
+//   記錄多了 ekf_stats.scale / scale_std / spd_n、exp.ekf.scale、ekf_upd.spd_used
+// 2026-12-13 轉彎修正：ekf_upd 多了 turn（轉彎中、GPS 航向權重已降低）、hd_sig（這筆 GPS 航向用的標準差，度）、
+//   yaw（rad/s）；exp.ekf.yaw 改記到小數 3 位（原本 1 位，0.1 rad/s 以下全變 0，重播無法評估轉向）
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -163,7 +167,9 @@ class OsmExpService {
   /// EKF 位置比對到的道路（影子，不影響 [_match]）
   RoadMatch? _ekfMatch;
   // EKF 統計（每 gpsStatsEvery 一行）
-  int _ekfUpd = 0, _ekfRej = 0, _ekfReset = 0;
+  int _ekfUpd = 0, _ekfRej = 0, _ekfReset = 0, _ekfSpd = 0;
+  /// 最近一次推算用的角速度（rad/s；記到 ekf_upd 看轉彎）
+  double? _lastYawForLog;
   final _ekfAlong = <double>[];   // 車速 > 8 m/s：GPS − 推算（沿航向，m；負 = GPS 落後）
   final _ekfLag = <double>[];     // 同上 ÷ 車速（秒）= 還沒補到的延遲
   final _ekfCross = <double>[];   // 橫向差絕對值（m）
@@ -444,6 +450,7 @@ class OsmExpService {
     _ekfUpd++;
     if (r.reset) _ekfReset++;
     if (!r.accepted) _ekfRej++;
+    if (r.speedUsed) _ekfSpd++;
     final v = _speed();
     if (r.accepted && !r.reset && v > 8 && r.along.isFinite) {
       _ekfAlong.add(r.along);
@@ -455,7 +462,9 @@ class OsmExpService {
         'acc': _r(p.accuracy), 'age': _r(age), 'lag': _r(r.lagSec), 'v': _r(v), 'gps_spd': _r(p.speed),
         'hd': hasBearing ? _r(p.heading) : null, 'hd_acc': _r(p.headingAccuracy),
         'along': _r(r.along), 'cross': _r(r.cross), 'dist': _r(r.dist),
-        'ok': r.accepted, if (r.reset) 'reset': true, 'hd_used': r.headingUsed,
+        'ok': r.accepted, if (r.reset) 'reset': true, 'hd_used': r.headingUsed, 'spd_used': r.speedUsed,
+        'turn': r.turning, 'hd_sig': _r(r.headingSigmaDeg.isFinite ? r.headingSigmaDeg : null),
+        'yaw': _r3(_lastYawForLog),
       });
     }
   }
@@ -475,14 +484,16 @@ class OsmExpService {
         '車速 > 8 m/s 時 GPS 比推算位置 ${along.isFinite && along < 0 ? '落後' : '超前'} ${f(along.abs())} m'
         '（約 ${f(lag)} 秒，${_ekfAlong.length} 筆），橫向差中位數 ${f(cross)} m；'
         '位置標準差 ${loc == null ? '-' : f(loc.posStdM)} m、航向標準差 ${loc == null ? '-' : f(loc.headingStdDeg)}°'
-        '${loc != null && !loc.headingValid ? '（航向未校正）' : ''}；$estTxt');
+        '${loc != null && !loc.headingValid ? '（航向未校正）' : ''}；'
+        '車速比例 ${loc == null ? '-' : loc.speedScale.toStringAsFixed(3)}（GPS 車速採用 $_ekfSpd 筆）；$estTxt');
     if (_logOpen) {
       OsmExpLog.instance.write('ekf_stats', {'s': secs, 'n': _ekfUpd, 'rej': _ekfRej, 'reset': _ekfReset,
         'along_med': _r(along), 'lag_med': _r(lag), 'cross_med': _r(cross), 'samples': _ekfAlong.length,
         'pos_std': _r(loc?.posStdM), 'hd_std': _r(loc?.headingStdDeg), 'hd_ok': loc?.headingValid,
-        'lag_est': _r(est?.lagSec), 'lag_corr': _r(est?.corr), 'lag_n': est?.n, 'lag_ego_std': _r(est?.egoStd)});
+        'lag_est': _r(est?.lagSec), 'lag_corr': _r(est?.corr), 'lag_n': est?.n, 'lag_ego_std': _r(est?.egoStd),
+        'scale': _r3(loc?.speedScale), 'scale_std': _r3(_ekf.initialized ? _ekf.speedScaleSigma : null), 'spd_n': _ekfSpd});
     }
-    _ekfUpd = _ekfRej = _ekfReset = 0;
+    _ekfUpd = _ekfRej = _ekfReset = _ekfSpd = 0;
     _ekfAlong.clear();
     _ekfLag.clear();
     _ekfCross.clear();
@@ -542,7 +553,9 @@ class OsmExpService {
     // EKF 推算（影子）：comma 角速度（模型 orientationRate，沒有時方向盤推算；右轉為正 = 順時針）
     final ui = _ui;
     final tm = _mono();
-    _ekf.predict(v, ui != null && ui.isConnected ? ui.egoYawRate : null, tm);
+    final yawNow = ui != null && ui.isConnected ? ui.egoYawRate : null;
+    _lastYawForLog = yawNow;
+    _ekf.predict(v, yawNow, tm);
     if (ui != null && ui.isConnected && ui.vEgo.isFinite) { // 只收 comma vEgo（GPS 車速自己比自己沒意義）
       _lagEgo.add((tm, v));
       while (_lagEgo.isNotEmpty && tm - _lagEgo.first.$1 > _lagWindowSec + 3) {
@@ -628,6 +641,7 @@ class OsmExpService {
   }
 
   static double? _r(double? x) => x == null || !x.isFinite ? null : (x * 10).roundToDouble() / 10;
+  static double? _r3(double? x) => x == null || !x.isFinite ? null : (x * 1000).roundToDouble() / 1000;
   static String kindName(int k) =>
       switch (k) { roadKindSignal => 'signal', roadKindCrossing => 'crossing', roadKindRail => 'rail', _ => 'junction' };
 
@@ -729,8 +743,8 @@ class OsmExpService {
       'heading': _r(_heading), 'v': _r(v), 'v_src': ui != null && ui.isConnected ? 'vEgo' : 'gps',
       if (ekf != null) 'ekf': {
         'lat': ekf.lat, 'lon': ekf.lon, 'hd': _r(ekf.bearingDeg), 'hd_ok': ekf.headingValid,
-        'pos_std': _r(ekf.posStdM), 'hd_std': _r(ekf.headingStdDeg),
-        'yaw': _r(ui?.egoYawRate), 'yaw_src': ui?.egoYawRateSource,
+        'pos_std': _r(ekf.posStdM), 'hd_std': _r(ekf.headingStdDeg), 'scale': _r3(ekf.speedScale),
+        'yaw': _r3(ui?.egoYawRate), 'yaw_src': ui?.egoYawRateSource,
         if (em != null) 'way': em.way, if (em != null) 'same_way': em.way == m?.way,
         if (em != null) 'ambiguous': em.ambiguous,
         if (ea != null) 'sig_d': _r(ea.d), if (ea != null) 'sig_kind': kindName(ea.kind),

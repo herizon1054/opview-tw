@@ -1,16 +1,32 @@
 // 手機 GPS × comma 車速 / 轉向角速度 融合（2D EKF）— 2026-12-12 第一步：影子模式
 //
+// 2026-12-13 修正（實車 12/12 三趟 exp.jsonl）：EKF 位置固定落後 GPS 3～8 m（國道 12～19 m），
+//   而且自己回報的位置標準差只有 2～3 m（過度自信）。原因：vEgo 比 GPS 車速少約 1～3%，原本沒有估車速比例，
+//   推算雜訊又很小、GPS 的 R 用 accuracy²（Android 幾乎都回報 9.9 m → R≈100 m²），GPS 拉回的力道每秒只有約 1.5%，
+//   於是固定的車速偏差變成固定的位置落後（偏差 ÷ 增益 ≈ 0.15 m/s ÷ 0.015 ≈ 10 m）。
+//   改成 4 個狀態 [x, y, θ, s]：s = 車速比例（實際車速 = s × vEgo），由 GPS 位置與 GPS 車速（等速時）一起估；
+//   GPS 位置的 R 改用 accuracy ÷ 1.5（Android accuracy 是 68% 圓半徑，不是每軸標準差）
+//
+// 2026-12-13 轉彎修正：直線時 EKF 與 GPS 航向只差約 1°，轉彎時差到 5～8°（最多十幾度），
+//   手機 GPS bearing 在轉彎時延遲、跳動，原本 5～10° 的標準差讓它把航向往錯的方向拉。
+//   改成轉彎時航向標準差放大 3 倍、低於 5 m/s 不用 GPS 航向（參考 openpilot 端 OSM 用 GPS 融合的做法，
+//   獨立實作，沒有沿用其程式碼）。航向標準差跟位置精度連動的做法也實作了，但重播結果變差，預設關（見 EkfParams）
+//
 // 依「APK GPS 與 openpilot 感測器融合開發規格」實作，語言改用 Dart（OSM 判定、vEgo、egoYawRate、手機 GPS 都在 Dart 端，
 // 寫 Kotlin 反而要多一道通道）。第一步只在 osm_exp_service.dart 旁邊算、寫進 osm_logs 比對，**不影響 E2E 判斷**。
 //
-// 狀態 [x, y, θ]：x 東、y 北（公尺，局部平面，以第一筆有效定位為原點，離原點 10 km 自動換原點）；
-//   θ 航向（弧度，正北 0、順時針為正，與 GPS bearing 同方向）
-// 預測（每 0.1 秒，osm_exp_service 的計時器）：x += v·sinθ·dt、y += v·cosθ·dt、θ += ω·dt
+// 狀態 [x, y, θ, s]：x 東、y 北（公尺，局部平面，以第一筆有效定位為原點，離原點 10 km 自動換原點）；
+//   θ 航向（弧度，正北 0、順時針為正，與 GPS bearing 同方向）；s 車速比例（初始 1，限制 0.85～1.15）
+// 預測（每 0.1 秒，osm_exp_service 的計時器）：x += s·v·sinθ·dt、y += s·v·cosθ·dt、θ += ω·dt
 //   v = comma vEgo（沒連上用 GPS 車速）；ω = UIState.egoYawRate（模型 orientationRate，沒有時用方向盤角度推算；右轉為正 = 順時針為正）
 //   dt 用單調時鐘（Stopwatch），上限 0.5 秒
 // 更新（每筆手機 GPS）：
-//   位置：R = max(accuracy, 3 m)²；與預測差 > 30 m 且 accuracy > 10 m → 略過，連續 3 筆略過 → 重設
-//   航向：車速 > 3 m/s 且 GPS 有 bearing 才更新（角度環繞處理）；第一次直接採用
+//   位置：R = max(accuracy ÷ 1.5, 3 m)²；與預測差 > 30 m 且 accuracy > 10 m → 略過，連續 3 筆略過 → 重設（保留已估的 s）
+//   車速：vEgo > 5 m/s、最近 2 秒 vEgo 變化 < 0.5 m/s（等速，GPS 車速延遲不影響）→ GPS 車速 = s × vEgo，R = 0.3 m/s²
+//   低速（vEgo ≤ 5 m/s）時 GPS 位置 / 航向更新不改 s（停車場、巷弄 GPS 飄移會把 s 拉歪）
+//   航向：車速 > 5 m/s 且 GPS 有 bearing 才更新（角度環繞處理）；第一次直接採用
+//     標準差 = headingAccuracy（下限 5°，沒有時 10°）；轉彎（定位前 1 秒內 |角速度| > 0.1 rad/s）時 × 3
+//     （2026-12-13 轉彎修正，見下；另有跟位置精度連動的選項，預設關）
 //   定位延遲（和規格不同，依 2026-12-10 實車 log 的定位延遲統計加上）：GPS 套用在「收到時間 − 延遲」那個時間點的狀態，
 //     再用之後的車速 / 角速度重新推算到現在（保留最近 2.5 秒的推算步驟）。延遲 = 收到時間 − 定位時間戳（0～2 秒），
 //     另可加 [EkfParams.extraLagSec]。實車 log 的定位延遲中位數只有 0.0～0.1 秒，但那是 Android 定位時間戳算的，
@@ -24,7 +40,7 @@ import 'dart:math' as math;
 /// 融合後的位置
 class FusedLocation {
   const FusedLocation(this.lat, this.lon, this.bearingDeg, this.speedMs, this.timestampMs,
-      {required this.posStdM, required this.headingStdDeg, required this.headingValid});
+      {required this.posStdM, required this.headingStdDeg, required this.headingValid, this.speedScale = 1.0});
   final double lat, lon;
   /// 航向（度，0～360，正北 0、順時針）
   final double bearingDeg;
@@ -36,6 +52,8 @@ class FusedLocation {
   final double headingStdDeg;
   /// 航向已經用 GPS bearing 校正過（之前只是 0，沒有意義）
   final bool headingValid;
+  /// 車速比例（實際車速 ≈ speedScale × vEgo）
+  final double speedScale;
 }
 
 /// WGS84 ↔ 局部平面（公尺；x 東、y 北）
@@ -54,16 +72,22 @@ class GeoConverter {
 /// 調校參數（說明見 OSM_EXP_MODE_zh-TW.md「GPS 融合（EKF）」）
 class EkfParams {
   const EkfParams({
-    this.speedScaleStd = 0.03,
+    this.speedScaleStd = 0.005,
     this.speedNoise = 0.1,
     this.lateralNoise = 0.3,
     this.yawRateStd = 0.02,
     this.yawRateRelStd = 0.10,
     this.noYawRateStd = 0.15,
     this.gpsMinSigma = 3.0,
+    this.gpsAccToSigma = 1.5,
     this.headingMinSigmaDeg = 5.0,
     this.headingDefaultSigmaDeg = 10.0,
-    this.headingMinSpeed = 3.0,
+    this.headingMinSpeed = 5.0,
+    this.headingAccBaseDeg = 0.0,
+    this.headingAccPerM = 0.0,
+    this.turnYawRate = 0.1,
+    this.turnSigmaMult = 3.0,
+    this.turnLookbackSec = 1.0,
     this.zuptSpeed = 0.3,
     this.outlierDistM = 30.0,
     this.outlierAccM = 10.0,
@@ -74,8 +98,17 @@ class EkfParams {
     this.historySec = 2.5,
     this.maxGpsAgeSec = 2.0,
     this.extraLagSec = 0.0,
+    this.estimateScale = true,
+    this.scaleInitStd = 0.03,
+    this.scaleWalk = 0.003,
+    this.scaleMin = 0.85,
+    this.scaleMax = 1.15,
+    this.gpsSpeedSigma = 0.3,
+    this.gpsSpeedMinV = 5.0,
+    this.gpsSpeedSteadySec = 2.0,
+    this.gpsSpeedSteadyDv = 0.5,
   });
-  /// 車速比例誤差（輪速推算的 vEgo 通常差 1～3%）→ 沿行進方向的推算雜訊
+  /// 車速比例誤差（已由狀態 s 估計；這裡只剩估不到的短時間變化）→ 沿行進方向的推算雜訊
   final double speedScaleStd;
   /// 車速固定雜訊（m/s）
   final double speedNoise;
@@ -87,10 +120,19 @@ class EkfParams {
   final double noYawRateStd;
   /// GPS 位置標準差下限（m）
   final double gpsMinSigma;
+  /// GPS 位置標準差 = accuracy ÷ 這個（Android accuracy 是 68% 圓半徑 ≈ 1.5 倍每軸標準差）
+  final double gpsAccToSigma;
   /// GPS 航向標準差（度）：有 headingAccuracy 時取 max(它, 下限)，沒有時用預設
   final double headingMinSigmaDeg, headingDefaultSigmaDeg;
-  /// GPS 航向只在車速超過這個才採用（m/s）
+  /// GPS 航向只在車速超過這個才採用（m/s）；低速時 GPS bearing 很跳
   final double headingMinSpeed;
+  /// GPS 航向標準差也跟位置精度連動：[headingAccBaseDeg] + [headingAccPerM] × accuracy（度），和上面取大的。
+  /// 預設關（0）：12/12 三趟重播設 5.7 + 1.15（accuracy 9.9 m 時 ≈ 17°），直線橫向偏移 p90 反而從 6.5 m 變 9.3 m；
+  /// 但那批紀錄的角速度只記到 0.1 rad/s，小角速度都變 0，不公平。角速度改記到 0.001 後再用新紀錄重播決定要不要開
+  final double headingAccBaseDeg, headingAccPerM;
+  /// 轉彎：定位當下往前 [turnLookbackSec] 秒內 |角速度| 最大值超過 [turnYawRate]（rad/s）→ 航向標準差 × [turnSigmaMult]
+  /// （轉彎時手機 GPS bearing 會延遲、跳動，會把 EKF 航向往錯的方向拉；這時主要靠角速度推算）
+  final double turnYawRate, turnSigmaMult, turnLookbackSec;
   /// 靜止判斷（m/s）
   final double zuptSpeed;
   /// 異常值：和預測差距超過 [outlierDistM] 且 accuracy 超過 [outlierAccM] → 略過
@@ -107,13 +149,19 @@ class EkfParams {
   final double maxGpsAgeSec;
   /// 額外延遲（秒）：影子模式反推出真正的延遲後填這裡
   final double extraLagSec;
+  /// 估車速比例 s（false = s 固定 1、比例雜訊回到 3%，等於修正前的 3 狀態；R 仍用 accuracy ÷ [gpsAccToSigma]）
+  final bool estimateScale;
+  /// s 的初始標準差、隨機漫步（1/√s）、上下限
+  final double scaleInitStd, scaleWalk, scaleMin, scaleMax;
+  /// GPS 車速量測：標準差（m/s）、最低車速、等速判斷（最近幾秒 vEgo 最大最小差 < 多少 m/s）
+  final double gpsSpeedSigma, gpsSpeedMinV, gpsSpeedSteadySec, gpsSpeedSteadyDv;
 }
 
 /// 一筆 GPS 更新的結果（影子模式記錄 / 反推延遲用）
 class EkfGpsResult {
   const EkfGpsResult({required this.accepted, required this.reset, required this.init,
       this.along = double.nan, this.cross = double.nan, this.dist = double.nan, this.headingUsed = false,
-      this.lagSec = 0});
+      this.lagSec = 0, this.speedUsed = false, this.turning = false, this.headingSigmaDeg = double.nan});
   /// 位置有沒有採用（異常值 = false）
   final bool accepted;
   /// 連續異常 → 重設
@@ -125,24 +173,33 @@ class EkfGpsResult {
   final bool headingUsed;
   /// 實際套用的延遲（秒）
   final double lagSec;
+  /// GPS 車速有沒有拿來估車速比例
+  final bool speedUsed;
+  /// 定位當下在轉彎（航向權重已降低）
+  final bool turning;
+  /// 這筆 GPS 航向用的標準差（度；沒用航向 = NaN）
+  final double headingSigmaDeg;
 }
 
 class _Step {
-  _Step(this.t, this.dt, this.v, this.w, this.x, this.y, this.th, this.p);
+  _Step(this.t, this.dt, this.v, this.w, this.x, this.y, this.th, this.s, this.p);
   final double t, dt, v;
   final double? w;
-  double x, y, th;
+  double x, y, th, s;
   List<double> p;
 }
+
+/// 4×4 共變異數（列優先）的索引：i*4+j
+const _n = 4;
 
 class VehicleEkf {
   VehicleEkf({this.params = const EkfParams()});
   final EkfParams params;
 
   GeoConverter? _geo;
-  double _x = 0, _y = 0, _th = 0;
-  /// 共變異數 3×3（列優先）
-  List<double> _p = List.filled(9, 0);
+  double _x = 0, _y = 0, _th = 0, _s = 1;
+  /// 共變異數 4×4（列優先）：x, y, θ, s
+  List<double> _p = List.filled(16, 0);
   bool _init = false;
   bool _headingValid = false;
   double? _lastT;
@@ -152,11 +209,15 @@ class VehicleEkf {
 
   bool get initialized => _init;
   bool get headingValid => _headingValid;
+  /// 車速比例（實際車速 ≈ s × vEgo）
+  double get speedScale => _s;
+  double get speedScaleSigma => math.sqrt(_p[15]);
 
   void reset() {
     _geo = null;
     _x = _y = _th = 0;
-    _p = List.filled(9, 0);
+    _s = 1;
+    _p = List.filled(16, 0);
     _init = false;
     _headingValid = false;
     _lastT = null;
@@ -171,9 +232,9 @@ class VehicleEkf {
     if (!_init || g == null) return null;
     final (lat, lon) = g.toLatLon(_x, _y);
     final t = nowSec ?? _lastT ?? 0;
-    return FusedLocation(lat, lon, _deg(_th), _lastV, (t * 1000).round(),
-        posStdM: math.sqrt(math.max(_p[0], _p[4])), headingStdDeg: math.sqrt(_p[8]) * 180 / math.pi,
-        headingValid: _headingValid);
+    return FusedLocation(lat, lon, _deg(_th), _lastV * _s, (t * 1000).round(),
+        posStdM: math.sqrt(math.max(_p[0], _p[5])), headingStdDeg: math.sqrt(_p[10]) * 180 / math.pi,
+        headingValid: _headingValid, speedScale: _s);
   }
 
   // ------------------------------------------------------------------ 預測
@@ -187,7 +248,7 @@ class VehicleEkf {
     if (dt <= 0) return current(nowSec);
     final w = yawRate != null && yawRate.isFinite ? yawRate : null;
     _step(dt, _lastV, w);
-    _hist.add(_Step(nowSec, dt, _lastV, w, _x, _y, _th, List.of(_p)));
+    _hist.add(_Step(nowSec, dt, _lastV, w, _x, _y, _th, _s, List.of(_p)));
     while (_hist.isNotEmpty && nowSec - _hist.first.t > params.historySec) {
       _hist.removeAt(0);
     }
@@ -197,47 +258,48 @@ class VehicleEkf {
   /// 推算一步（改 _x/_y/_th/_p）
   void _step(double dt, double v, double? w) {
     if (v < params.zuptSpeed) return; // 靜止：位置、航向都不推算，P 也不增加
-    final s = math.sin(_th), c = math.cos(_th);
-    _x += v * s * dt;
-    _y += v * c * dt;
+    final sn = math.sin(_th), c = math.cos(_th);
+    final ve = _s * v;
+    _x += ve * sn * dt;
+    _y += ve * c * dt;
     _th = _wrap(_th + (w ?? 0) * dt);
-    // F = [[1,0, v·cosθ·dt],[0,1,−v·sinθ·dt],[0,0,1]]
-    final a = v * c * dt, b = -v * s * dt;
-    final p = _p;
-    // F·P·Fᵀ（只有第三欄 / 列有耦合）
-    final p00 = p[0] + a * (p[6] + p[2]) + a * a * p[8];
-    final p01 = p[1] + a * p[7] + b * p[2] + a * b * p[8];
-    final p02 = p[2] + a * p[8];
-    final p11 = p[4] + b * (p[7] + p[5]) + b * b * p[8];
-    final p12 = p[5] + b * p[8];
-    final p22 = p[8];
-    // Q：沿航向（車速誤差）＋橫向＋角速度
-    final sd = (params.speedScaleStd * v + params.speedNoise) * dt;
+    // F = I，F[0][2] = ve·cosθ·dt、F[1][2] = −ve·sinθ·dt、F[0][3] = v·sinθ·dt、F[1][3] = v·cosθ·dt
+    final f = _eye();
+    f[2] = ve * c * dt;
+    f[6] = -ve * sn * dt;
+    if (params.estimateScale) {
+      f[3] = v * sn * dt;
+      f[7] = v * c * dt;
+    }
+    final np = _mul(_mul(f, _p), _t(f));
+    // Q：沿航向（車速誤差）＋橫向＋角速度＋車速比例漫步
+    // 不估比例（estimateScale = false）時沿用修正前的 3% 比例雜訊
+    final sss = params.estimateScale ? params.speedScaleStd : math.max(params.speedScaleStd, 0.03);
+    final sd = (sss * ve + params.speedNoise) * dt;
     final sl = params.lateralNoise * math.sqrt(dt);
     final qa = sd * sd, ql = sl * sl;
-    final qxx = qa * s * s + ql * c * c;
-    final qyy = qa * c * c + ql * s * s;
-    final qxy = (qa - ql) * s * c;
+    np[0] += qa * sn * sn + ql * c * c;
+    np[5] += qa * c * c + ql * sn * sn;
+    final qxy = (qa - ql) * sn * c;
+    np[1] += qxy;
+    np[4] += qxy;
     final sw = w == null ? params.noYawRateStd : params.yawRateStd + params.yawRateRelStd * w.abs();
-    final qth = (sw * dt) * (sw * dt);
-    _p = [
-      p00 + qxx, p01 + qxy, p02,
-      p01 + qxy, p11 + qyy, p12,
-      p02, p12, p22 + qth,
-    ];
+    np[10] += (sw * dt) * (sw * dt);
+    if (params.estimateScale) np[15] += params.scaleWalk * params.scaleWalk * dt;
+    _p = _sym(np);
     _capP();
   }
 
   // ------------------------------------------------------------------ 更新
   /// 手機 GPS：[accuracy] m；[bearing] 度（null = 沒有）；[headingAccuracy] 度（null / 0 = 沒有）；
-  /// [speedMs] GPS 車速（沒連 comma 時判斷航向能不能用）；[ageSec] 收到時間 − 定位時間戳
+  /// [speedMs] GPS 車速（沒連 comma 時判斷航向能不能用；等速時拿來估車速比例）；[ageSec] 收到時間 − 定位時間戳
   EkfGpsResult onGps(double lat, double lon, double accuracy, double? bearing, double nowSec,
       {double? headingAccuracy, double? speedMs, double ageSec = 0}) {
     if (!lat.isFinite || !lon.isFinite) return const EkfGpsResult(accepted: false, reset: false, init: false);
     final acc = accuracy.isFinite && accuracy > 0 ? accuracy : 50.0;
-    final sigma = math.max(acc, params.gpsMinSigma);
+    final sigma = math.max(acc / params.gpsAccToSigma, params.gpsMinSigma);
     if (!_init) {
-      _initAt(lat, lon, sigma, bearing, headingAccuracy, speedMs ?? _lastV, nowSec);
+      _initAt(lat, lon, sigma, acc, bearing, headingAccuracy, speedMs ?? _lastV, nowSec);
       return const EkfGpsResult(accepted: true, reset: false, init: true);
     }
     final lag = (ageSec.isFinite ? ageSec : 0).clamp(0.0, params.maxGpsAgeSec).toDouble() + params.extraLagSec;
@@ -252,16 +314,19 @@ class VehicleEkf {
       if (k == 0) {
         // 比保留的紀錄還舊：從最舊那一步之前的狀態開始（近似：反推第一步）
         final s0 = _hist.first;
-        _x = s0.x - s0.v * math.sin(s0.th) * s0.dt;
-        _y = s0.y - s0.v * math.cos(s0.th) * s0.dt;
-        _th = _wrap(s0.th - (s0.w ?? 0) * s0.dt);
+        final ve = s0.v >= params.zuptSpeed ? s0.s * s0.v : 0.0;
+        _x = s0.x - ve * math.sin(s0.th) * s0.dt;
+        _y = s0.y - ve * math.cos(s0.th) * s0.dt;
+        _th = _wrap(s0.th - (ve > 0 ? (s0.w ?? 0) * s0.dt : 0));
+        _s = s0.s;
         _p = List.of(s0.p);
       } else {
-        final s = _hist[k - 1];
-        _x = s.x;
-        _y = s.y;
-        _th = s.th;
-        _p = List.of(s.p);
+        final st = _hist[k - 1];
+        _x = st.x;
+        _y = st.y;
+        _th = st.th;
+        _s = st.s;
+        _p = List.of(st.p);
       }
     }
     final (zx, zy) = _geo!.toXY(lat, lon);
@@ -269,44 +334,95 @@ class VehicleEkf {
     final dist = math.sqrt(ix * ix + iy * iy);
     final along = ix * math.sin(_th) + iy * math.cos(_th);
     final cross = ix * math.cos(_th) - iy * math.sin(_th);
-    // 車速：comma vEgo（最後一次推算用的）優先；沒有（0）時用 GPS 車速
+    // 車速：comma vEgo（定位當下那一步推算用的）優先；沒有（0）時用 GPS 車速
+    final vRef = k > 0 && k <= _hist.length ? _hist[k - 1].v : _lastV;
     final v = _lastV > 0 ? _lastV : (speedMs != null && speedMs.isFinite ? speedMs : 0.0);
     var accepted = true;
     var headingUsed = false;
+    var speedUsed = false;
+    final turning = _turning(tm);
+    var hdSigmaDeg = double.nan;
     if (dist > params.outlierDistM && acc > params.outlierAccM) {
       accepted = false;
       _rejects++;
       if (_rejects >= params.resetAfterRejects) {
         _replay(k);
+        // 重設位置與航向，保留已經估好的車速比例
+        final s = _s, ps = _p[15];
         reset();
-        _initAt(lat, lon, sigma, bearing, headingAccuracy, v, nowSec);
+        _initAt(lat, lon, sigma, acc, bearing, headingAccuracy, v, nowSec);
+        _s = s;
+        if (params.estimateScale) _p[15] = ps;
         return EkfGpsResult(accepted: true, reset: true, init: false, along: along, cross: cross, dist: dist, lagSec: lag);
       }
     } else {
       _rejects = 0;
       // 靜止且位置已收斂（標準差 < 5 m）：不採用 GPS 位置（停等時 GPS 飄移不讓位置移動，規格的「靜止鎖定」）
-      final stillLocked = v < params.zuptSpeed && math.max(_p[0], _p[4]) < 25;
-      if (!stillLocked) _updatePos(ix, iy, sigma * sigma);
+      final stillLocked = v < params.zuptSpeed && math.max(_p[0], _p[5]) < 25;
+      // 低速（< gpsSpeedMinV）時 GPS 位置的飄移比推算誤差大，不拿來改車速比例（停車場 / 巷弄會把比例拉歪）
+      final lowSpeed = vRef <= params.gpsSpeedMinV;
+      if (!stillLocked) {
+        _update([1, 0, 0, 0, 0, 1, 0, 0], [ix, iy], [sigma * sigma, sigma * sigma], freezeScale: lowSpeed);
+      }
       if (bearing != null && bearing.isFinite && bearing >= 0 && v > params.headingMinSpeed) {
-        final sh = _headingSigma(headingAccuracy);
+        final sh = _headingSigma(headingAccuracy, acc, turning: turning);
+        hdSigmaDeg = sh * 180 / math.pi;
         if (!_headingValid) {
           _th = _rad(bearing);
-          _p[2] = _p[5] = _p[6] = _p[7] = 0;
-          _p[8] = sh * sh;
+          for (var i = 0; i < _n; i++) {
+            _p[2 * _n + i] = 0;
+            _p[i * _n + 2] = 0;
+          }
+          _p[10] = sh * sh;
           _headingValid = true;
         } else {
-          _updateHeading(_wrap(_rad(bearing) - _th), sh * sh);
+          _update([0, 0, 1, 0], [_wrap(_rad(bearing) - _th)], [sh * sh], freezeScale: lowSpeed);
         }
         headingUsed = true;
       }
+      // GPS 車速 → 車速比例（只在等速時：GPS 車速有延遲，加減速時會被誤認成比例誤差）
+      if (params.estimateScale && speedMs != null && speedMs.isFinite && speedMs > 0 &&
+          vRef > params.gpsSpeedMinV && _steady(tm)) {
+        _update([0, 0, 0, vRef], [speedMs - _s * vRef], [params.gpsSpeedSigma * params.gpsSpeedSigma]);
+        speedUsed = true;
+      }
+      _s = _s.clamp(params.scaleMin, params.scaleMax).toDouble();
     }
     _replay(k);
     _maybeResetOrigin();
     return EkfGpsResult(accepted: accepted, reset: false, init: false, along: along, cross: cross, dist: dist,
-        headingUsed: headingUsed, lagSec: lag);
+        headingUsed: headingUsed, lagSec: lag, speedUsed: speedUsed, turning: turning, headingSigmaDeg: hdSigmaDeg);
   }
 
-  void _initAt(double lat, double lon, double sigma, double? bearing, double? headingAccuracy, double v, double nowSec) {
+  /// 定位當下（[tm]）往前 [EkfParams.turnLookbackSec] 秒內有轉彎（|角速度| > [EkfParams.turnYawRate]）
+  bool _turning(double tm) {
+    for (var i = _hist.length - 1; i >= 0; i--) {
+      final st = _hist[i];
+      if (st.t > tm + 0.05) continue;
+      if (tm - st.t > params.turnLookbackSec) break;
+      final w = st.w;
+      if (st.v >= params.zuptSpeed && w != null && w.abs() > params.turnYawRate) return true;
+    }
+    return false;
+  }
+
+  /// 定位當下（[tm]）之前 [EkfParams.gpsSpeedSteadySec] 秒內 vEgo 變化小
+  bool _steady(double tm) {
+    double? lo, hi;
+    var span = 0.0;
+    for (var i = _hist.length - 1; i >= 0; i--) {
+      final st = _hist[i];
+      if (st.t > tm + 0.05) continue;
+      if (tm - st.t > params.gpsSpeedSteadySec) break;
+      lo = lo == null ? st.v : math.min(lo, st.v);
+      hi = hi == null ? st.v : math.max(hi, st.v);
+      span = tm - st.t;
+    }
+    return lo != null && hi != null && span >= params.gpsSpeedSteadySec * 0.8 && hi - lo < params.gpsSpeedSteadyDv;
+  }
+
+  void _initAt(double lat, double lon, double sigma, double acc, double? bearing, double? headingAccuracy, double v,
+      double nowSec) {
     _geo = GeoConverter(lat, lon);
     _x = _y = 0;
     _th = 0;
@@ -314,11 +430,14 @@ class VehicleEkf {
     var pth = math.pi * math.pi;
     if (bearing != null && bearing.isFinite && bearing >= 0 && v > params.headingMinSpeed) {
       _th = _rad(bearing);
-      final sh = _headingSigma(headingAccuracy);
+      final sh = _headingSigma(headingAccuracy, acc);
       pth = sh * sh;
       _headingValid = true;
     }
-    _p = [sigma * sigma, 0, 0, 0, sigma * sigma, 0, 0, 0, pth];
+    _p = List.filled(16, 0);
+    _p[0] = _p[5] = sigma * sigma;
+    _p[10] = pth;
+    _p[15] = params.estimateScale ? params.scaleInitStd * params.scaleInitStd : 0;
     _init = true;
     _rejects = 0;
     _lastT ??= nowSec;
@@ -328,57 +447,100 @@ class VehicleEkf {
   /// 從第 [k] 步開始用記錄的車速 / 角速度重新推算到現在，並更新紀錄
   void _replay(int k) {
     for (var i = k; i < _hist.length; i++) {
-      final s = _hist[i];
-      _step(s.dt, s.v, s.w);
-      s.x = _x;
-      s.y = _y;
-      s.th = _th;
-      s.p = List.of(_p);
+      final st = _hist[i];
+      _step(st.dt, st.v, st.w);
+      st.x = _x;
+      st.y = _y;
+      st.th = _th;
+      st.s = _s;
+      st.p = List.of(_p);
     }
   }
 
-  void _updatePos(double ix, double iy, double r) {
+  /// 一般的 Kalman 更新：[h] 是 m×4 量測矩陣（列優先），[innov] 量測差（m 個），[r] 各量測的變異數（對角）。
+  /// [freezeScale]：這筆量測不改車速比例（低速時 GPS 位置飄移不能拿來估比例；Schmidt 更新，P 用 Joseph 形式）
+  void _update(List<double> h, List<double> innov, List<double> r, {bool freezeScale = false}) {
+    final m = innov.length;
     final p = _p;
-    // S = HPHᵀ + R（2×2）
-    final s00 = p[0] + r, s01 = p[1], s11 = p[4] + r;
-    final det = s00 * s11 - s01 * s01;
-    if (det.abs() < 1e-12) return;
-    final i00 = s11 / det, i01 = -s01 / det, i11 = s00 / det;
-    // K = P Hᵀ S⁻¹（3×2）
-    final k = <double>[];
-    for (var row = 0; row < 3; row++) {
-      final a = p[row * 3], b = p[row * 3 + 1];
-      k..add(a * i00 + b * i01)..add(a * i01 + b * i11);
-    }
-    _x += k[0] * ix + k[1] * iy;
-    _y += k[2] * ix + k[3] * iy;
-    _th = _wrap(_th + k[4] * ix + k[5] * iy);
-    // P = P − K (H P)
-    final n = List<double>.filled(9, 0);
-    for (var r0 = 0; r0 < 3; r0++) {
-      for (var c0 = 0; c0 < 3; c0++) {
-        n[r0 * 3 + c0] = p[r0 * 3 + c0] - (k[r0 * 2] * p[c0] + k[r0 * 2 + 1] * p[3 + c0]);
+    // PHᵀ（4×m）
+    final pht = List<double>.filled(_n * m, 0);
+    for (var i = 0; i < _n; i++) {
+      for (var j = 0; j < m; j++) {
+        var acc = 0.0;
+        for (var l = 0; l < _n; l++) {
+          acc += p[i * _n + l] * h[j * _n + l];
+        }
+        pht[i * m + j] = acc;
       }
     }
-    _p = _sym(n);
-  }
-
-  void _updateHeading(double innov, double r) {
-    final p = _p;
-    final s = p[8] + r;
-    if (s <= 0) return;
-    final k0 = p[2] / s, k1 = p[5] / s, k2 = p[8] / s;
-    _x += k0 * innov;
-    _y += k1 * innov;
-    _th = _wrap(_th + k2 * innov);
-    final n = List<double>.filled(9, 0);
-    final kk = [k0, k1, k2];
-    for (var r0 = 0; r0 < 3; r0++) {
-      for (var c0 = 0; c0 < 3; c0++) {
-        n[r0 * 3 + c0] = p[r0 * 3 + c0] - kk[r0] * p[6 + c0];
+    // S = H P Hᵀ + R（m×m，m ≤ 2）
+    final s = List<double>.filled(m * m, 0);
+    for (var i = 0; i < m; i++) {
+      for (var j = 0; j < m; j++) {
+        var acc = 0.0;
+        for (var l = 0; l < _n; l++) {
+          acc += h[i * _n + l] * pht[l * m + j];
+        }
+        s[i * m + j] = acc + (i == j ? r[i] : 0);
       }
     }
-    _p = _sym(n);
+    List<double> si;
+    if (m == 1) {
+      if (s[0].abs() < 1e-12) return;
+      si = [1 / s[0]];
+    } else {
+      final det = s[0] * s[3] - s[1] * s[2];
+      if (det.abs() < 1e-12) return;
+      si = [s[3] / det, -s[1] / det, -s[2] / det, s[0] / det];
+    }
+    // K = PHᵀ S⁻¹（4×m）
+    final kg = List<double>.filled(_n * m, 0);
+    for (var i = 0; i < _n; i++) {
+      for (var j = 0; j < m; j++) {
+        var acc = 0.0;
+        for (var l = 0; l < m; l++) {
+          acc += pht[i * m + l] * si[l * m + j];
+        }
+        kg[i * m + j] = acc;
+      }
+    }
+    if (freezeScale || !params.estimateScale) {
+      for (var j = 0; j < m; j++) {
+        kg[3 * m + j] = 0;
+      }
+    }
+    final dx = List<double>.filled(_n, 0);
+    for (var i = 0; i < _n; i++) {
+      for (var j = 0; j < m; j++) {
+        dx[i] += kg[i * m + j] * innov[j];
+      }
+    }
+    _x += dx[0];
+    _y += dx[1];
+    _th = _wrap(_th + dx[2]);
+    if (params.estimateScale) _s += dx[3];
+    // Joseph 形式：P = (I − KH) P (I − KH)ᵀ + K R Kᵀ（K 有一列被設成 0 時也正確）
+    final a = _eye();
+    for (var i = 0; i < _n; i++) {
+      for (var j = 0; j < _n; j++) {
+        var acc = 0.0;
+        for (var l = 0; l < m; l++) {
+          acc += kg[i * m + l] * h[l * _n + j];
+        }
+        a[i * _n + j] -= acc;
+      }
+    }
+    final np = _mul(_mul(a, p), _t(a));
+    for (var i = 0; i < _n; i++) {
+      for (var j = 0; j < _n; j++) {
+        var acc = 0.0;
+        for (var l = 0; l < m; l++) {
+          acc += kg[i * m + l] * r[l] * kg[j * m + l];
+        }
+        np[i * _n + j] += acc;
+      }
+    }
+    _p = _sym(np);
   }
 
   /// 離原點太遠：換原點（目前位置當新原點；紀錄裡的位置一起平移）
@@ -387,47 +549,79 @@ class VehicleEkf {
     if (g == null || math.sqrt(_x * _x + _y * _y) < params.originResetM) return;
     final (lat, lon) = g.toLatLon(_x, _y);
     final ng = GeoConverter(lat, lon);
-    for (final s in _hist) {
-      final (sl, so) = g.toLatLon(s.x, s.y);
+    for (final st in _hist) {
+      final (sl, so) = g.toLatLon(st.x, st.y);
       final (nx, ny) = ng.toXY(sl, so);
-      s.x = nx;
-      s.y = ny;
+      st.x = nx;
+      st.y = ny;
     }
     _geo = ng;
     _x = _y = 0;
   }
 
-  void _capP() {
-    final maxPos = params.maxPosStdM * params.maxPosStdM;
-    for (final i in [0, 1]) {
-      final d = _p[i * 4];
-      if (d > maxPos) {
-        final f = math.sqrt(maxPos / d);
-        for (var j = 0; j < 3; j++) {
-          _p[i * 3 + j] *= f;
-          _p[j * 3 + i] *= f;
-        }
-      }
-    }
-    if (_p[8] > math.pi * math.pi) {
-      final f = math.pi / math.sqrt(_p[8]);
-      for (var j = 0; j < 3; j++) {
-        _p[6 + j] *= f;
-        _p[j * 3 + 2] *= f;
-      }
+  /// 把第 [i] 個狀態的標準差限制在 [maxStd]（整列整欄一起縮放，保持正定）
+  void _capState(int i, double maxStd) {
+    final d = _p[i * _n + i];
+    if (d <= maxStd * maxStd) return;
+    final f = maxStd / math.sqrt(d);
+    for (var j = 0; j < _n; j++) {
+      _p[i * _n + j] *= f;
+      _p[j * _n + i] *= f;
     }
   }
 
-  double _headingSigma(double? headingAccuracy) {
-    final deg = headingAccuracy != null && headingAccuracy.isFinite && headingAccuracy > 0
+  void _capP() {
+    _capState(0, params.maxPosStdM);
+    _capState(1, params.maxPosStdM);
+    _capState(2, math.pi);
+    if (params.estimateScale) _capState(3, params.scaleInitStd);
+  }
+
+  /// GPS 航向標準差（弧度）：max(headingAccuracy 或預設, 基本值 + 每公尺精度)，轉彎時再乘倍數
+  double _headingSigma(double? headingAccuracy, double acc, {bool turning = false}) {
+    final fromHd = headingAccuracy != null && headingAccuracy.isFinite && headingAccuracy > 0
         ? math.max(headingAccuracy, params.headingMinSigmaDeg)
         : params.headingDefaultSigmaDeg;
-    return _rad(deg);
+    final fromAcc = params.headingAccBaseDeg + params.headingAccPerM * (acc.isFinite ? acc : 0);
+    var deg = math.max(fromHd, fromAcc);
+    if (turning) deg *= params.turnSigmaMult;
+    return _rad(math.min(deg, 90));
   }
 
+  static List<double> _eye() => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
+  static List<double> _mul(List<double> a, List<double> b) {
+    final r = List<double>.filled(16, 0);
+    for (var i = 0; i < _n; i++) {
+      for (var j = 0; j < _n; j++) {
+        var acc = 0.0;
+        for (var l = 0; l < _n; l++) {
+          acc += a[i * _n + l] * b[l * _n + j];
+        }
+        r[i * _n + j] = acc;
+      }
+    }
+    return r;
+  }
+
+  static List<double> _t(List<double> a) => [
+        for (var i = 0; i < _n; i++)
+          for (var j = 0; j < _n; j++) a[j * _n + i]
+      ];
+
+  /// 對稱化，對角線保持正值
   static List<double> _sym(List<double> p) {
-    final a = (p[1] + p[3]) / 2, b = (p[2] + p[6]) / 2, c = (p[5] + p[7]) / 2;
-    return [math.max(p[0], 1e-6), a, b, a, math.max(p[4], 1e-6), c, b, c, math.max(p[8], 1e-9)];
+    final r = List<double>.filled(16, 0);
+    for (var i = 0; i < _n; i++) {
+      for (var j = 0; j < _n; j++) {
+        r[i * _n + j] = i == j ? p[i * _n + i] : (p[i * _n + j] + p[j * _n + i]) / 2;
+      }
+    }
+    r[0] = math.max(r[0], 1e-6);
+    r[5] = math.max(r[5], 1e-6);
+    r[10] = math.max(r[10], 1e-9);
+    r[15] = math.max(r[15], 0);
+    return r;
   }
 
   static double _rad(double deg) => deg * math.pi / 180;

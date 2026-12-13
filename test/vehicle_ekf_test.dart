@@ -1,4 +1,6 @@
 // GPS 融合 EKF（2026-12-12，vehicle_ekf.dart）：座標轉換、推算、GPS 更新、靜止鎖定、斷訊、異常值、延遲補償、角度環繞
+// 2026-12-13：車速比例 s（vEgo 比實際車速低幾 % 時不再固定落後 GPS）、低速不改 s
+// 2026-12-13 轉彎修正：轉彎時 GPS 航向權重降低、5 m/s 以下不用 GPS 航向
 import 'dart:math' as math;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opview/services/osm/vehicle_ekf.dart';
@@ -22,7 +24,7 @@ double distM(double la1, double lo1, double la2, double lo2) {
 /// 回傳 (EKF, 最後時間, 真實行駛距離)
 (VehicleEkf, double, double) drive({double v = 15, double bearing = 0, double secs = 20, double noise = 0,
     double gpsLag = 0, double reportedAge = 0, double? yawRate = 0, EkfParams params = const EkfParams(),
-    double gpsStopAt = double.infinity, int seed = 1}) {
+    double gpsStopAt = double.infinity, int seed = 1, double egoScale = 1.0, double acc = 5}) {
   final ekf = VehicleEkf(params: params);
   final rnd = math.Random(seed);
   var t = 0.0, d = 0.0;
@@ -33,13 +35,13 @@ double distM(double la1, double lo1, double la2, double lo2) {
         // GPS 量到的是 gpsLag 秒前的位置
         final dm = math.max(0.0, d - v * gpsLag);
         final (la, lo) = offset(dm + (rnd.nextDouble() - .5) * 2 * noise, bearing);
-        ekf.onGps(la, lo, 5, bearing, t, speedMs: v, ageSec: reportedAge);
+        ekf.onGps(la, lo, acc, bearing, t, speedMs: v, ageSec: reportedAge);
       }
       nextGps += 1;
     }
     t += 0.1;
     d += v * 0.1;
-    ekf.predict(v, yawRate, t);
+    ekf.predict(v * egoScale, yawRate, t); // egoScale：comma vEgo 和實際車速的比例（輪速通常低 1～3%）
   }
   return (ekf, t, d);
 }
@@ -207,5 +209,134 @@ void main() {
     final loc = ekf.current()!;
     final (la, lo) = offset(d, 0);
     expect(distM(loc.lat, loc.lon, la, lo), lessThan(2.0));
+  });
+
+  test('車速比例：vEgo 比實際低 3%（GPS 精度回報 10 m）→ s 收斂到約 1.03，位置不再固定落後', () {
+    // 實車 12/12：vEgo 比 GPS 車速低約 1～3%，修正前 EKF 位置固定落後 GPS 3～8 m（國道 12～19 m）
+    final (ekf, _, d) = drive(v: 25, bearing: 0, secs: 120, noise: 3, egoScale: 1 / 1.03, acc: 10);
+    final loc = ekf.current()!;
+    final (la, lo) = offset(d, 0);
+    expect(ekf.speedScale, closeTo(1.03, 0.01));
+    expect(loc.speedScale, closeTo(1.03, 0.01));
+    expect(distM(loc.lat, loc.lon, la, lo), lessThan(2.0));
+    // 不估比例（修正前的行為）：明顯落後
+    final (ekf0, _, d0) = drive(v: 25, bearing: 0, secs: 120, noise: 3, egoScale: 1 / 1.03, acc: 10,
+        params: const EkfParams(estimateScale: false));
+    final loc0 = ekf0.current()!;
+    final (la0, lo0) = offset(d0, 0);
+    expect(distM(loc0.lat, loc0.lon, la0, lo0), greaterThan(5.0));
+    expect(ekf0.speedScale, 1.0);
+  });
+
+  test('車速比例：低速（停車場 3 m/s）GPS 亂飄 ±8 m 不會把 s 拉歪', () {
+    final (ekf, t0, d0) = drive(v: 20, bearing: 0, secs: 60, egoScale: 1 / 1.02, acc: 10);
+    final s0 = ekf.speedScale;
+    expect(s0, closeTo(1.02, 0.01));
+    final rnd = math.Random(11);
+    var t = t0, d = d0;
+    for (var i = 0; i < 60; i++) {
+      for (var k = 0; k < 10; k++) {
+        t += 0.1;
+        d += 3 * 0.1;
+        ekf.predict(3 / 1.02, 0, t);
+      }
+      final (la, lo) = offset(d + (rnd.nextDouble() - .5) * 16, (rnd.nextDouble() - .5) * 20);
+      ekf.onGps(la, lo, 10, null, t, speedMs: 3);
+    }
+    expect((ekf.speedScale - s0).abs(), lessThan(0.005));
+  });
+
+  test('車速比例：一直加減速、GPS 車速落後 0.8 秒 → 只在接近等速時用 GPS 車速，比例不會被延遲誤導', () {
+    final ekf = VehicleEkf();
+    var t = 0.0, d = 0.0;
+    double speed(double t) => 15 + 6 * math.sin(t / 4); // 一直在加減速
+    var next = 0.0;
+    var used = 0, total = 0;
+    while (t < 120) {
+      if (t >= next - 1e-9) {
+        final (la, lo) = offset(d, 0);
+        // GPS 車速落後 0.8 秒，位置準
+        final r = ekf.onGps(la, lo, 5, 0, t, speedMs: speed(math.max(0, t - 0.8)));
+        if (r.speedUsed) used++;
+        total++;
+        next += 1;
+      }
+      t += 0.1;
+      d += speed(t) * 0.1;
+      ekf.predict(speed(t), 0, t);
+    }
+    expect(used, lessThan(total ~/ 3)); // 大部分時間在加減速：不用
+    expect(ekf.speedScale, closeTo(1.0, 0.02));
+  });
+
+  test('車速比例：異常值重設後保留已估的 s', () {
+    final (ekf, t, d) = drive(v: 20, bearing: 0, secs: 60, egoScale: 1 / 1.03, acc: 10);
+    final s0 = ekf.speedScale;
+    final (la, lo) = offset(d + 60, 90);
+    ekf.onGps(la, lo, 30, null, t);
+    ekf.onGps(la, lo, 30, null, t + 0.01);
+    expect(ekf.onGps(la, lo, 30, null, t + 0.02).reset, isTrue);
+    expect(ekf.speedScale, closeTo(s0, 1e-9));
+  });
+  test('轉彎修正：轉彎中 GPS 航向標準差 ×3，直線不變', () {
+    final (ekf, t, d) = drive(v: 15, bearing: 0, secs: 10);
+    final (la, lo) = offset(d, 0);
+    final r1 = ekf.onGps(la, lo, 5, 0, t, speedMs: 15);
+    expect(r1.turning, isFalse);
+    expect(r1.headingSigmaDeg, closeTo(10, 1e-6)); // 沒有 headingAccuracy → 預設 10°
+    for (var i = 1; i <= 10; i++) {
+      ekf.predict(15, 0.2, t + i * 0.1);
+    }
+    final r2 = ekf.onGps(la, lo, 5, 0, t + 1.0, speedMs: 15);
+    expect(r2.turning, isTrue);
+    expect(r2.headingSigmaDeg, closeTo(30, 1e-6));
+  });
+
+  test('轉彎修正：一直轉彎、GPS 航向延遲 1 秒 → 航向誤差比修正前小', () {
+    double run(EkfParams params) {
+      final ekf = VehicleEkf(params: params);
+      const v = 12.0, w = 0.15; // 右轉 0.15 rad/s（約 70 m 半徑）
+      final g = GeoConverter(lat0, lon0);
+      var t = 0.0, x = 0.0, y = 0.0, th = 0.0, nextGps = 0.0;
+      final hist = <(double, double)>[]; // (t, 航向)
+      var maxErr = 0.0;
+      while (t < 30 - 1e-9) {
+        hist.add((t, th));
+        if (t >= nextGps - 1e-9) {
+          final (la, lo) = g.toLatLon(x, y);
+          // GPS bearing 是 1 秒前的航向
+          final lagTh = hist.lastWhere((h) => h.$1 <= t - 1.0 + 1e-9, orElse: () => hist.first).$2;
+          ekf.onGps(la, lo, 5, lagTh * 180 / math.pi % 360, t, speedMs: v);
+          nextGps += 1;
+        }
+        t += 0.1;
+        x += v * math.sin(th) * 0.1;
+        y += v * math.cos(th) * 0.1;
+        th += w * 0.1;
+        final loc = ekf.predict(v, w, t)!;
+        if (t > 5) {
+          var e = (loc.bearingDeg - th * 180 / math.pi) % 360;
+          if (e > 180) e -= 360;
+          maxErr = math.max(maxErr, e.abs());
+        }
+      }
+      return maxErr;
+    }
+    final before = run(const EkfParams(turnSigmaMult: 1));
+    final after = run(const EkfParams());
+    expect(after, lessThan(before * 0.6));
+    expect(after, lessThan(3.0));
+  });
+
+  test('轉彎修正：5 m/s 以下不用 GPS 航向', () {
+    final ekf = VehicleEkf();
+    final (la, lo) = offset(0, 0);
+    ekf.predict(4, 0, 0);
+    ekf.onGps(la, lo, 5, 90, 0.05, speedMs: 4);
+    final (la2, lo2) = offset(4, 0);
+    ekf.predict(4, 0, 1.0);
+    final r = ekf.onGps(la2, lo2, 5, 90, 1.0, speedMs: 4);
+    expect(r.headingUsed, isFalse);
+    expect(ekf.headingValid, isFalse);
   });
 }
