@@ -208,6 +208,9 @@ class VehicleEkf {
   final _hist = <_Step>[];
 
   bool get initialized => _init;
+  double? _initT;
+  /// 第一次初始化或上次重設到現在幾秒（[nowSec] 用同一個單調時鐘；還沒初始化 = 無限大）
+  double secondsSinceInit(double nowSec) => _init && _initT != null ? nowSec - _initT! : double.infinity;
   bool get headingValid => _headingValid;
   /// 車速比例（實際車速 ≈ s × vEgo）
   double get speedScale => _s;
@@ -441,6 +444,7 @@ class VehicleEkf {
     _init = true;
     _rejects = 0;
     _lastT ??= nowSec;
+    _initT = nowSec;
     _hist.clear();
   }
 
@@ -698,4 +702,54 @@ GpsLagEstimate? estimateGpsLag(List<(double, double)> ego, List<(double, double)
   }
   if (best < -1 || bestStd < minEgoStd) return null;
   return GpsLagEstimate(bestTau, best, g.length, bestStd);
+}
+
+/// 道路比對用的位置來源（2026-12-13 第二步，v2.1.0）：平常用 EKF，EKF 不可靠時自動退回手機 GPS，恢復後自動切回。
+/// 有遲滯：切到 EKF 的條件比留在 EKF 嚴，避免在門檻附近來回切換。
+class EkfSourceSelector {
+  EkfSourceSelector({
+    this.warmupSec = 3.0,
+    this.enterPosStdM = 5.0,
+    this.enterHdStdDeg = 8.0,
+    this.leavePosStdM = 8.0,
+    this.leaveHdStdDeg = 12.0,
+  });
+  /// 初始化 / 重設後至少這麼久才用 EKF（剛重設時位置、航向都還沒收斂）
+  final double warmupSec;
+  /// 從 GPS 切到 EKF：位置標準差、航向標準差都要在這之內
+  final double enterPosStdM, enterHdStdDeg;
+  /// 已經用 EKF：超過這個才退回 GPS
+  final double leavePosStdM, leaveHdStdDeg;
+
+  bool _useEkf = false;
+  bool get useEkf => _useEkf;
+  /// 最近一次判斷的原因：ok（用 EKF）/ none（EKF 還沒有輸出）/ init（剛初始化或重設）/ hd（航向還沒用 GPS 校正）/
+  /// pos_std / hd_std（標準差太大）
+  String why = 'none';
+
+  /// [loc] = EKF 現在的輸出，[sinceInitSec] = [VehicleEkf.secondsSinceInit]；回傳 true = 用 EKF
+  bool update(FusedLocation? loc, double sinceInitSec) {
+    final posMax = _useEkf ? leavePosStdM : enterPosStdM;
+    final hdMax = _useEkf ? leaveHdStdDeg : enterHdStdDeg;
+    if (loc == null) {
+      why = 'none';
+    } else if (!(sinceInitSec >= warmupSec)) {
+      why = 'init';
+    } else if (!loc.headingValid) {
+      why = 'hd';
+    } else if (!(loc.posStdM <= posMax)) {
+      why = 'pos_std';
+    } else if (!(loc.headingStdDeg <= hdMax)) {
+      why = 'hd_std';
+    } else {
+      why = 'ok';
+    }
+    _useEkf = why == 'ok';
+    return _useEkf;
+  }
+
+  void reset() {
+    _useEkf = false;
+    why = 'none';
+  }
 }

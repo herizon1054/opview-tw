@@ -339,4 +339,67 @@ void main() {
     expect(r.headingUsed, isFalse);
     expect(ekf.headingValid, isFalse);
   });
+
+  FusedLocation fl({double pos = 2, double hd = 3, bool ok = true}) =>
+      FusedLocation(25, 121, 90, 10, 0, posStdM: pos, headingStdDeg: hd, headingValid: ok);
+
+  test('來源切換：沒輸出、剛初始化、航向未校正都用 GPS', () {
+    final s = EkfSourceSelector();
+    expect(s.update(null, 10), isFalse);
+    expect(s.why == 'none', isTrue);
+    expect(s.update(fl(), 1.0), isFalse);
+    expect(s.why == 'init', isTrue);
+    expect(s.update(fl(ok: false), 10), isFalse);
+    expect(s.why == 'hd', isTrue);
+    expect(s.update(fl(), 10), isTrue);
+    expect(s.why == 'ok', isTrue);
+  });
+
+  test('來源切換：進出門檻不同（遲滯）', () {
+    final s = EkfSourceSelector();
+    expect(s.update(fl(pos: 6), 10), isFalse); // 進 EKF 要 <= 5 m
+    expect(s.why == 'pos_std', isTrue);
+    expect(s.update(fl(pos: 4), 10), isTrue);
+    expect(s.update(fl(pos: 7, hd: 11), 10), isTrue); // 已在 EKF：8 m / 12° 內不退
+    expect(s.update(fl(pos: 9), 10), isFalse);
+    expect(s.update(fl(pos: 7), 10), isFalse); // 退回後要再 <= 5 m
+    expect(s.update(fl(pos: 5), 10), isTrue);
+    expect(s.update(fl(hd: 13), 10), isFalse);
+    expect(s.why == 'hd_std', isTrue);
+  });
+
+  test('來源切換：EKF 重設後先退回 GPS，3 秒後切回', () {
+    final ekf = VehicleEkf();
+    final s = EkfSourceSelector();
+    var t = 0.0;
+    for (var i = 0; i <= 100; i++) {
+      t = i * 0.1;
+      ekf.predict(10, 0, t);
+      if (i % 10 == 0) {
+        final (la, lo) = offset(t * 10, 90);
+        ekf.onGps(la, lo, 4, 90, t, speedMs: 10);
+      }
+    }
+    expect(s.update(ekf.current(t), ekf.secondsSinceInit(t)), isTrue);
+    ekf.reset();
+    final (la, lo) = offset(500, 90);
+    ekf.onGps(la, lo, 4, 90, t + 0.1, speedMs: 10);
+    expect(s.update(ekf.current(t + 0.2), ekf.secondsSinceInit(t + 0.2)), isFalse);
+    expect(s.why == 'init' || s.why == 'hd', isTrue);
+    final t0 = t + 0.1;
+    var back = false;
+    for (var i = 1; i <= 50; i++) {
+      final tt = t0 + i * 0.1;
+      ekf.predict(10, 0, tt);
+      if (i % 10 == 0) {
+        final (la2, lo2) = offset(500 + i * 0.1 * 10, 90);
+        ekf.onGps(la2, lo2, 4, 90, tt, speedMs: 10);
+      }
+      final u = s.update(ekf.current(tt), ekf.secondsSinceInit(tt));
+      if (i * 0.1 < 3.0) expect(u, isFalse);
+      if (u) back = true;
+    }
+    expect(back, isTrue);
+  });
 }
+

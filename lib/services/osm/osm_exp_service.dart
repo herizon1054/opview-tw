@@ -33,6 +33,14 @@
 //   記錄多了 ekf_stats.scale / scale_std / spd_n、exp.ekf.scale、ekf_upd.spd_used
 // 2026-12-13 轉彎修正：ekf_upd 多了 turn（轉彎中、GPS 航向權重已降低）、hd_sig（這筆 GPS 航向用的標準差，度）、
 //   yaw（rad/s）；exp.ekf.yaw 改記到小數 3 位（原本 1 位，0.1 rad/s 以下全變 0，重播無法評估轉向）
+// 2026-12-13 第二步（v2.1.0）：道路比對與到號誌的距離**改用 EKF 位置與航向**，不再只是影子。
+//   EKF 不可靠時自動退回手機 GPS（原本的做法），恢復後自動切回；沒有手動開關（EkfSourceSelector，vehicle_ekf.dart）：
+//     用 EKF：初始化 / 重設後滿 3 秒、航向已用 GPS 校正、位置標準差 <= 5 m、航向標準差 <= 8°
+//     已經在用 EKF：位置標準差 > 8 m 或航向標準差 > 12°（或重設、航向失效）才退回 GPS
+//   比對時機不變（每筆精度合格的 GPS 定位）；EKF 位置是「現在」的位置（已補延遲），所以里程基準用現在的里程，
+//   GPS 位置則照舊扣掉定位到現在走的距離。
+//   記錄：exp.pos_src = ekf / gps、exp.pos_why = 選這個來源的原因（ok / init / hd / pos_std / hd_std / none）；
+//   ekf_stats 多 src_ekf / src_gps（這 30 秒內各用幾次）；exp.ekf.way / sig_d 仍是每 0.5 秒用 EKF 另外比對的結果
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -164,8 +172,11 @@ class OsmExpService {
   final _ekf = VehicleEkf();
   final _ekfClock = Stopwatch()..start();
   double _mono() => _ekfClock.elapsedMicroseconds / 1e6;
-  /// EKF 位置比對到的道路（影子，不影響 [_match]）
+  /// EKF 位置比對到的道路（每 0.5 秒記錄用；判斷用的是 [_match]）
   RoadMatch? _ekfMatch;
+  /// 道路比對用 EKF 還是 GPS（自動切換）
+  final _src = EkfSourceSelector();
+  int _srcEkfN = 0, _srcGpsN = 0;
   // EKF 統計（每 gpsStatsEvery 一行）
   int _ekfUpd = 0, _ekfRej = 0, _ekfReset = 0, _ekfSpd = 0;
   /// 最近一次推算用的角速度（rad/s；記到 ekf_upd 看轉彎）
@@ -271,6 +282,8 @@ class OsmExpService {
     _lastTick = DateTime.now();
     _ekf.reset();
     _ekfMatch = null;
+    _src.reset();
+    _srcEkfN = _srcGpsN = 0;
     _lagEgo.clear();
     _lagGps.clear();
     if (log || collectOnly) {
@@ -349,22 +362,42 @@ class OsmExpService {
     final now = DateTime.now();
     _fix = p;
     _fixAt = p.timestamp.isAfter(now) ? now : p.timestamp;
-    final h = _heading;
+    // 位置來源（v2.1.0）：EKF 可靠就用 EKF 的位置與航向，否則退回 GPS
+    final tm = _mono();
+    final loc = _ekf.current(tm);
+    final useEkf = _src.update(loc, _ekf.secondsSinceInit(tm));
+    if (useEkf) {
+      _srcEkfN++;
+    } else {
+      _srcGpsN++;
+    }
+    final double lat, lon, odoAtFix;
+    final double? h;
+    if (useEkf) {
+      lat = loc!.lat;
+      lon = loc.lon;
+      h = loc.bearingDeg % 360;
+      odoAtFix = _odo; // EKF 已補延遲，是現在的位置
+    } else {
+      lat = p.latitude;
+      lon = p.longitude;
+      h = _heading;
+      // 定位當下的里程（定位有延遲：扣掉定位到現在走的距離）
+      final age = now.difference(_fixAt!).inMicroseconds / 1e6;
+      odoAtFix = _odo - _speed() * age.clamp(0.0, 5.0);
+    }
     if (h == null) {
       _known = false;
       _unknownWhy = 'heading';
       return;
     }
-    // 定位當下的里程（定位有延遲：扣掉定位到現在走的距離）
-    final age = now.difference(_fixAt!).inMicroseconds / 1e6;
-    final odoAtFix = _odo - _speed() * age.clamp(0.0, 5.0);
     _Target? t;
     final roads = _roads;
     RoadMatch? m;
     if (roads != null) {
       final hint = TdxTrafficService.instance.matchHint;
       final trusted = _trusted != null && _trustedAt != null && now.difference(_trustedAt!) < trustKeep;
-      m = roads.match(p.latitude, p.longitude, h, _speed(), prev: trusted ? _trusted : _match, prevTrusted: trusted,
+      m = roads.match(lat, lon, h, _speed(), prev: trusted ? _trusted : _match, prevTrusted: trusted,
           tdxAuth: hint?.$1, tdxRoad: hint?.$2);
       _stacked = false;
       _camTarget = null;
@@ -424,7 +457,7 @@ class OsmExpService {
     if (roads == null && sigs != null) {
       // 沒有道路資料：直線投影法（分不出上下重疊與平行道路；只有這時才用）
       _known = true;
-      final a = sigs.ahead(p.latitude, p.longitude, h); // 2026-12-09：只有號誌才切 E2E（沒標號誌的路口不算）
+      final a = sigs.ahead(lat, lon, h); // 2026-12-09：只有號誌才切 E2E（沒標號誌的路口不算）
       if (a != null) {
         t = _Target('s${a.index}', a.along, null, switch (a.kind) { 0 => roadKindSignal, 1 => roadKindCrossing, _ => roadKindJunction },
             '', 'geo', odoAtFix);
@@ -485,15 +518,18 @@ class OsmExpService {
         '（約 ${f(lag)} 秒，${_ekfAlong.length} 筆），橫向差中位數 ${f(cross)} m；'
         '位置標準差 ${loc == null ? '-' : f(loc.posStdM)} m、航向標準差 ${loc == null ? '-' : f(loc.headingStdDeg)}°'
         '${loc != null && !loc.headingValid ? '（航向未校正）' : ''}；'
-        '車速比例 ${loc == null ? '-' : loc.speedScale.toStringAsFixed(3)}（GPS 車速採用 $_ekfSpd 筆）；$estTxt');
+        '車速比例 ${loc == null ? '-' : loc.speedScale.toStringAsFixed(3)}（GPS 車速採用 $_ekfSpd 筆）；'
+        '道路比對用 EKF $_srcEkfN 次、GPS $_srcGpsN 次（目前 ${_src.useEkf ? 'EKF' : 'GPS，${_src.why}'}）；$estTxt');
     if (_logOpen) {
       OsmExpLog.instance.write('ekf_stats', {'s': secs, 'n': _ekfUpd, 'rej': _ekfRej, 'reset': _ekfReset,
         'along_med': _r(along), 'lag_med': _r(lag), 'cross_med': _r(cross), 'samples': _ekfAlong.length,
         'pos_std': _r(loc?.posStdM), 'hd_std': _r(loc?.headingStdDeg), 'hd_ok': loc?.headingValid,
         'lag_est': _r(est?.lagSec), 'lag_corr': _r(est?.corr), 'lag_n': est?.n, 'lag_ego_std': _r(est?.egoStd),
-        'scale': _r3(loc?.speedScale), 'scale_std': _r3(_ekf.initialized ? _ekf.speedScaleSigma : null), 'spd_n': _ekfSpd});
+        'scale': _r3(loc?.speedScale), 'scale_std': _r3(_ekf.initialized ? _ekf.speedScaleSigma : null), 'spd_n': _ekfSpd,
+        'src_ekf': _srcEkfN, 'src_gps': _srcGpsN});
     }
     _ekfUpd = _ekfRej = _ekfReset = _ekfSpd = 0;
+    _srcEkfN = _srcGpsN = 0;
     _ekfAlong.clear();
     _ekfLag.clear();
     _ekfCross.clear();
@@ -723,7 +759,8 @@ class OsmExpService {
     final f = _fix, m = _match, roads = _roads, ui = _ui;
     final hint = TdxTrafficService.instance.matchHint;
     _logN++;
-    // EKF（影子）：用融合位置與航向另外比對一次道路、往前找號誌，和目前的結果並排記錄（不影響判斷）
+    // EKF：用融合位置與航向另外比對一次道路、往前找號誌，和目前的結果並排記錄（v2.1.0 起判斷用的 [_match] 平常也是 EKF；
+    // 這裡是每 0.5 秒的即時結果，退回 GPS 時可以對照）
     final ekf = _ekf.current(_mono());
     RoadMatch? em;
     RoadAhead? ea;
@@ -740,6 +777,7 @@ class OsmExpService {
         'lat': f.latitude, 'lon': f.longitude, 'acc': _r(f.accuracy), 'spd': _r(f.speed), 'hd': _r(f.heading),
         'age_ms': _fixAt == null ? null : DateTime.now().difference(_fixAt!).inMilliseconds,
       },
+      'pos_src': _src.useEkf ? 'ekf' : 'gps', 'pos_why': _src.why,
       'heading': _r(_heading), 'v': _r(v), 'v_src': ui != null && ui.isConnected ? 'vEgo' : 'gps',
       if (ekf != null) 'ekf': {
         'lat': ekf.lat, 'lon': ekf.lon, 'hd': _r(ekf.bearingDeg), 'hd_ok': ekf.headingValid,

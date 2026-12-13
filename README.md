@@ -6,7 +6,7 @@
 
 **繁體中文** | [English（原版說明）](README_en.md)
 
-目前版本：**v2.0.17**（[更新內容](#更新紀錄)）
+目前版本：**v2.1.0**（[更新內容](#更新紀錄)）
 
 opview 在手機上即時顯示 [openpilot](https://github.com/commaai/openpilot) 的行車畫面，包括道路影像、預測路徑、車道線、前車和警示，並加上儀表介面與台灣用路資訊。
 
@@ -397,6 +397,14 @@ scripts/release.sh 0.3.0      # 指定版本
 | sunnypilot `e2e_alerts_helper.py`、`circular_alerts.py` | 前車起步、綠燈起步偵測與停等計時 |
 
 ## 更新紀錄
+
+### v2.1.0（2026-12-13）
+- 版本號更新為 v2.1.0（versionCode 218；Android 顯示的 versionName 依 `android/app/build.gradle` 省略結尾 .0，為「2.1」）。
+- **動態 E2E 道路比對改用 GPS 融合 EKF**：平常用 EKF 的位置與航向比對道路、算到號誌的距離；EKF 不可靠時自動退回手機 GPS，恢復後自動切回，沒有手動開關。
+  用 EKF 的條件：初始化 / 重設後滿 3 秒、航向已用 GPS 校正、位置標準差 ≤ 5 m、航向標準差 ≤ 8°；已在用 EKF 時，位置標準差 > 8 m 或航向標準差 > 12°（或重設、航向失效）才退回 GPS。
+  紀錄每行多 `pos_src`（ekf / gps）與 `pos_why`（原因）；`ekf_stats` 多 `src_ekf` / `src_gps`。詳見 `OSM_EXP_MODE_zh-TW.md`。
+- EKF 估車速比例（vEgo 比實際車速低幾 % 時不再固定落後 GPS）、轉彎時降低 GPS 航向權重、5 m/s 以下不用 GPS 航向（2026-12-13，原為影子模式）。
+- 主畫面 v6、主畫面「版面設定」（質感 / 簡約樣式＋配色）。
 
 ### v2.0.17（2026-12-02）
 - 版本號更新為 v2.0.17（versionCode 217）。完整清單見 `OPVIEW_INTEGRATION_20261202_zh-TW.md`。
