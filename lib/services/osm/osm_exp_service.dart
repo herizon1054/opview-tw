@@ -45,6 +45,17 @@
 //   連續 2 筆才切；定位超過 3 秒沒更新 → 來源標成 gps、原因 stale；時間戳沒有比上一筆新的定位整筆跳過；
 //   EKF 另加馬氏距離把關、太舊（> 2 秒）的定位不套用（vehicle_ekf.dart）。pos_why 多 gps_diff / gps_rej / stale
 //   ekf_stats 多 src_ekf / src_gps（這 30 秒內各用幾次）；exp.ekf.way / sig_d 仍是每 0.5 秒用 EKF 另外比對的結果
+// 2026-12-14（v2.1.2）隧道推算（tunnel_dr.dart）：定位超過 3 秒沒更新、最後一次可信比對在 10 秒內，
+//   而且 OSM（往前「已走距離 + 200 m」內有 tunnel=*）或 TDX（最近 60 秒路段名稱有「隧道」）確認是隧道 →
+//   位置吸附在那條道路上，照 comma 車速 × EKF 車速比例沿道路往前推（每 0.5 秒），照常往前找號誌、切 E2E；
+//   收到精度合格的定位、走到盡頭、出隧道 300 m（只靠 TDX：2 km）還沒定位、推算 20 km 就停，回到原本的「定位太舊」。
+//   記錄：exp.tunnel {src, d, way, in, lat, lon}、tunnel（on / off、原因）
+//   岔路看轉向：EKF 航向和吸附道路方向差 > 25° 連續 50 m → 用 EKF 位置重新比對改接，比對不到就停（heading）
+// 2026-12-14（v2.1.2，依使用者「失去 GPS 就失去 EKF 有點本末倒置」）：定位超過 3 秒沒更新、不是隧道（或隧道推算結束）時，
+//   改用 EKF 推算（comma 角速度＋車速，GPS 斷了 EKF 照樣推）的位置與航向每 0.5 秒比對道路、往前找號誌，
+//   直到 EKF 位置標準差 > [ekfDrMaxStd] 或斷訊超過 [ekfDrMaxAge]（用紀錄模擬斷訊：20 秒誤差約多 15 m、40 秒約多 25 m）。
+//   推算中（隧道或 EKF）收到定位：離推算位置 > 30 m 先不採用，等下一筆一致才採用（DrExitGate，tunnel_dr.dart）。
+//   記錄：exp.dr {mode: tunnel / ekf, ...}、exp.pos_src = tunnel / ekf_dr、ekf_dr（on / off）、dr_wait（先不採用的定位）
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -59,6 +70,7 @@ import 'package:opview/services/detector_perf.dart' show detectorModelLabel;
 import 'package:opview/services/object_detection.dart';
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
 import 'package:opview/services/osm/osm_roads.dart';
+import 'package:opview/services/osm/tunnel_dr.dart';
 import 'package:opview/services/osm/osm_signals.dart';
 import 'package:opview/services/osm/osm_update.dart';
 import 'package:opview/services/osm/osm_exp_log.dart';
@@ -142,6 +154,25 @@ class OsmExpService {
   /// 最近一次可信（非 ambiguous）的比對，與時間：GPS 短暫中斷 / 漂掉時，連續性還能用
   RoadMatch? _trusted;
   DateTime? _trustedAt;
+  /// [_trusted] 對應的里程（隧道推算從這裡開始算走了多遠）
+  double _trustOdo = 0;
+  /// 隧道推算（2026-12-14）
+  final _tun = TunnelDeadReckoner();
+  DateTime? _tunAt;
+  /// 這次斷訊已經推算過、結束了：等下一筆定位前不再開始
+  bool _tunDone = false;
+  /// 最後一次可信比對多久內才能開始隧道推算
+  static const tunnelTrustMax = Duration(seconds: 10);
+  /// 斷訊時 EKF 推算（2026-12-14）：位置標準差上限（m）與最長時間
+  static const ekfDrMaxStd = 15.0;
+  static const ekfDrMaxAge = Duration(seconds: 40);
+  bool _ekfDr = false, _ekfDrDone = false;
+  DateTime? _ekfDrAt;
+  /// 推算位置（lat, lon, 里程）：收到定位時和它比
+  (double, double, double)? _drPos;
+  final _exitGate = DrExitGate();
+  /// 目前推算模式：tunnel / ekf / null
+  String? get _dr => _tun.active ? 'tunnel' : _ekfDr ? 'ekf' : null;
   static const trustKeep = Duration(seconds: 6);
   /// 手機確定在哪一條路
   bool _known = false;
@@ -320,6 +351,13 @@ class OsmExpService {
     _match = null;
     _trusted = null;
     _trustedAt = null;
+    _tun.reset();
+    _tunAt = null;
+    _tunDone = false;
+    _ekfDr = _ekfDrDone = false;
+    _ekfDrAt = null;
+    _drPos = null;
+    _exitGate.reset();
     _known = false;
     _stacked = false;
     _camera = false;
@@ -368,8 +406,28 @@ class OsmExpService {
     }
     if (p.speed.isFinite && p.speed > headingMinSpeed && p.heading.isFinite && p.heading >= 0) _heading = p.heading % 360;
     final now = DateTime.now();
+    // 2026-12-14：推算中（隧道 / EKF）收到定位：離推算位置太遠先不採用，等下一筆和它一致（出隧道頭一兩筆常跳）
+    final dp = _drPos;
+    if (_dr != null && dp != null) {
+      final fixOdo = _odoAt(p.timestamp.millisecondsSinceEpoch);
+      if (!_exitGate.check(p.latitude, p.longitude, fixOdo, p.timestamp.millisecondsSinceEpoch / 1000, dp.$1, dp.$2, dp.$3)) {
+        debugPrint('[opview] 動態E2E-OSM：推算中收到定位，離推算位置 ${_exitGate.lastDistM.round()} m，先不採用');
+        if (_logOpen) {
+          OsmExpLog.instance.write('dr_wait', {'mode': _dr, 'dist': _r(_exitGate.lastDistM), 'acc': _r(p.accuracy)});
+        }
+        return;
+      }
+    }
     _fix = p;
     _fixAt = p.timestamp.isAfter(now) ? now : p.timestamp;
+    _tunDone = false;
+    _ekfDrDone = false;
+    if (_tun.active) {
+      _tunnelEnd('gps');
+    }
+    if (_ekfDr) _ekfDrEnd('gps');
+    _drPos = null;
+    _exitGate.reset();
     // 位置來源（v2.1.0；v2.1.1 抽到 ExpPositionPicker）：EKF 可靠就用 EKF 的位置與航向（現在的位置，里程基準 = 現在），
     // 否則退回 GPS（里程扣掉定位到現在走的距離）
     final tm = _mono();
@@ -389,6 +447,11 @@ class OsmExpService {
       _unknownWhy = 'heading';
       return;
     }
+    _matchAt(lat, lon, h, odoAtFix, now);
+  }
+
+  /// 比對道路、往前找號誌、設定目標。[fromFix] = 來自定位（false = 斷訊時 EKF 推算，不更新「最後一次可信比對」）
+  void _matchAt(double lat, double lon, double h, double odoAtFix, DateTime now, {bool fromFix = true}) {
     _Target? t;
     final roads = _roads;
     RoadMatch? m;
@@ -426,8 +489,11 @@ class OsmExpService {
         if (m.ambiguous) {
           _stacked = true; // 上下重疊分不出哪一層：每一層都往前找，取最近的
         } else {
-          _trusted = m;
-          _trustedAt = now;
+          if (fromFix) {
+            _trusted = m;
+            _trustedAt = now;
+            _trustOdo = odoAtFix;
+          }
         }
         RoadAhead? sig, jn;
         for (final c in layers) {
@@ -611,7 +677,8 @@ class OsmExpService {
     }
     // 2026-12-14：定位逾時 → 來源退回 GPS、原因 stale（斷訊時本來就不比對；這是讓狀態與紀錄不停在最後的值）
     _pos.tick(_fixAt == null ? double.infinity : now.difference(_fixAt!).inMicroseconds / 1e6);
-    if (_fixAt == null || now.difference(_fixAt!) > fixStale) {
+    final stale = _fixAt == null || now.difference(_fixAt!) > fixStale;
+    if (stale && !_tunnelTick(now) && !_ekfDrTick(now)) {
       // 定位太舊：狀態顯示「定位太舊」；目前目標先照 comma 車速推算，超過 targetKeep 才放掉
       if (_fixAt == null || now.difference(_fixAt!) > targetKeep) _cur = null;
       _known = false;
@@ -683,6 +750,125 @@ class OsmExpService {
       }
     }
     _publish(target: t, d: d);
+  }
+
+  /// 隧道推算（2026-12-14）：定位太舊時每 tick 呼叫；回傳 true = 正在推算（位置吸附在道路上，目標照常更新）
+  bool _tunnelTick(DateTime now) {
+    final roads = _roads;
+    if (roads == null) return false;
+    if (!_tun.active) {
+      final tr = _trusted, at = _trustedAt;
+      if (_tunDone || tr == null || at == null || now.difference(at) > tunnelTrustMax) return false;
+      if (_tunAt != null && now.difference(_tunAt!) < sendEvery) return false;
+      _tunAt = now;
+      final tdx = TdxTrafficService.instance.tunnelHint();
+      if (!_tun.tryStart(roads, tr, _trustOdo, _odo, scale: _ekf.current(_mono())?.speedScale ?? 1, tdxHint: tdx)) return false;
+      final m = _tun.current!;
+      debugPrint('[opview] 動態E2E-OSM：定位中斷、判斷是隧道（${_tun.source == 'osm' ? 'OSM' : 'TDX「${_tun.tdxName}」'}），'
+          '吸附 ${roads.wayName(m.way)}，從最後定位處沿路推算 ${_tun.distance.round()} m');
+      if (_logOpen) {
+        OsmExpLog.instance.write('tunnel', {'on': true, 'src': _tun.source, 'tdx': _tun.tdxName, 'd': _r(_tun.distance),
+          'way': m.way, 'name': roads.wayName(m.way), 'in': roads.isTunnel(m.way)});
+      }
+      if (_ekfDr) _ekfDrEnd('tunnel');
+      _tunApply(roads, m);
+      return true;
+    }
+    if (_tunAt != null && now.difference(_tunAt!) < sendEvery) return true; // 兩次推算之間：目標照里程推算
+    _tunAt = now;
+    final e = _ekf.current(_mono());
+    final m = _tun.step(roads, _odo, speed: _speed(),
+        ekf: e != null && e.headingValid ? (lat: e.lat, lon: e.lon, hd: e.bearingDeg) : null);
+    if (m == null) {
+      _tunnelEnd(_tun.exitWhy ?? 'end');
+      return false;
+    }
+    _tunApply(roads, m);
+    return true;
+  }
+
+  void _tunApply(OsmRoads roads, RoadMatch m) {
+    final (la, lo, _) = roads.positionOf(m);
+    _drPos = (la, lo, _odo);
+    _match = m;
+    _known = true;
+    _stacked = false;
+    _adjacent = 0;
+    _camTarget = null;
+    final a = roads.ahead(m);
+    _Target? t;
+    if (a != null) {
+      final c = roads.centerOf(a.point);
+      t = _Target(c != null ? 'c$c' : 'p${a.point}', a.d, a.centerD, a.kind, a.road, 'tunnel', _odo);
+    }
+    _setTarget(t);
+  }
+
+  void _tunnelEnd(String why) {
+    final d = _tun.distance, src = _tun.source;
+    _tun.stop(why);
+    _tunDone = why != 'gps';
+    final why2 = switch (why) {
+      'gps' => '收到定位', 'road_end' => '道路走到盡頭', 'left_tunnel' => '出隧道還沒有定位', 'max' => '推算超過上限',
+      'heading' => '轉向和道路不合、重新比對不到', _ => why };
+    debugPrint('[opview] 動態E2E-OSM：隧道推算結束（$why2，推算 ${d.round()} m，改接岔路 ${_tun.reanchors} 次）');
+    if (_logOpen) {
+      OsmExpLog.instance.write('tunnel', {'on': false, 'why': why, 'src': src, 'd': _r(d), 'reanchors': _tun.reanchors,
+        if (why == 'gps') 'gate': _exitGate.why});
+    }
+  }
+
+  /// 斷訊時 EKF 推算（2026-12-14）：不是隧道（或隧道推算結束）時，用 EKF（角速度＋車速）的位置與航向每 0.5 秒比對道路。
+  /// 回傳 true = 正在推算
+  bool _ekfDrTick(DateTime now) {
+    final roads = _roads;
+    if (roads == null || _ekfDrDone) return false;
+    final e = _ekf.current(_mono());
+    final String? stop;
+    if (_fixAt == null) {
+      stop = 'no_fix';
+    } else if (now.difference(_fixAt!) > ekfDrMaxAge) {
+      stop = 'time';
+    } else if (e == null || !e.headingValid) {
+      stop = 'no_ekf';
+    } else if (!(e.posStdM <= ekfDrMaxStd)) {
+      stop = 'std';
+    } else {
+      stop = null;
+    }
+    if (stop != null) {
+      if (_ekfDr) {
+        _ekfDrEnd(stop);
+      } else if (_fixAt != null) {
+        _ekfDrDone = true; // 這次斷訊不能推算（EKF 不可靠）：等下一筆定位
+      }
+      return false;
+    }
+    if (_ekfDr && _ekfDrAt != null && now.difference(_ekfDrAt!) < sendEvery) return true;
+    _ekfDrAt = now;
+    if (!_ekfDr) {
+      _ekfDr = true;
+      debugPrint('[opview] 動態E2E-OSM：定位中斷，改用 EKF 推算（角速度＋車速）比對道路（位置標準差 ${e!.posStdM.toStringAsFixed(1)} m）');
+      if (_logOpen) OsmExpLog.instance.write('ekf_dr', {'on': true, 'pos_std': _r(e.posStdM), 'hd_std': _r(e.headingStdDeg)});
+    }
+    _drPos = (e!.lat, e.lon, _odo);
+    _matchAt(e.lat, e.lon, e.bearingDeg, _odo, now, fromFix: false);
+    return true;
+  }
+
+  void _ekfDrEnd(String why) {
+    if (!_ekfDr) return;
+    _ekfDr = false;
+    _ekfDrDone = why != 'gps';
+    final e = _ekf.current(_mono());
+    final why2 = switch (why) {
+      'gps' => '收到定位', 'time' => '斷訊太久', 'std' => 'EKF 位置不確定度太大', 'no_ekf' => 'EKF 航向失效', 'tunnel' => '改用隧道推算',
+      _ => why };
+    debugPrint('[opview] 動態E2E-OSM：EKF 推算結束（$why2）');
+    if (_logOpen) {
+      OsmExpLog.instance.write('ekf_dr', {'on': false, 'why': why, 'pos_std': _r(e?.posStdM),
+        if (why == 'gps') 'gate': _exitGate.why});
+    }
   }
 
   static double? _r(double? x) => x == null || !x.isFinite ? null : (x * 10).roundToDouble() / 10;
@@ -786,7 +972,7 @@ class OsmExpService {
         'lat': f.latitude, 'lon': f.longitude, 'acc': _r(f.accuracy), 'spd': _r(f.speed), 'hd': _r(f.heading),
         'age_ms': _fixAt == null ? null : DateTime.now().difference(_fixAt!).inMilliseconds,
       },
-      'pos_src': _src.useEkf ? 'ekf' : 'gps', 'pos_why': _src.why,
+      'pos_src': _tun.active ? 'tunnel' : _ekfDr ? 'ekf_dr' : _src.useEkf ? 'ekf' : 'gps', 'pos_why': _src.why,
       'heading': _r(_heading), 'v': _r(v), 'v_src': ui != null && ui.isConnected ? 'vEgo' : 'gps',
       if (ekf != null) 'ekf': {
         'lat': ekf.lat, 'lon': ekf.lon, 'hd': _r(ekf.bearingDeg), 'hd_ok': ekf.headingValid,
@@ -802,6 +988,12 @@ class OsmExpService {
         'd': _r(m.d), 'score': _r(m.score), 'margin': _r(m.margin), 'n': m.n,
         'level': roads.level(m.way), 'stacked': m.stacked, 'ambiguous': m.ambiguous,
       },
+      if (_tun.active && roads != null) 'tunnel': () {
+        final (la, lo, _) = roads.positionOf(_tun.current!);
+        return {'src': _tun.source, 'd': _r(_tun.distance), 'way': _tun.current!.way, 'in': roads.isTunnel(_tun.current!.way),
+          'lat': (la * 1e6).roundToDouble() / 1e6, 'lon': (lo * 1e6).roundToDouble() / 1e6,
+          if (_tun.headingDiff != null) 'hd_diff': _r(_tun.headingDiff), 'reanchors': _tun.reanchors};
+      }(),
       'known': _known, if (!_known) 'unknown': _unknownWhy,
       'stacked': _stacked, 'adjacent': _adjacent, 'camera': _camera, if (_camConf != null) 'cam_conf': _camConf!.id,
       if (_camTarget != null) 'cam_target': {'id': _camTarget!.id, 'd': _r(_dNow(_camTarget!)), 'src': _camTarget!.src}, if (_stacked) 'cam_running': ObjectDetectionService.instance.running,

@@ -372,3 +372,33 @@ debug log 的 EKF 行多「車速比例 1.012（GPS 車速採用 N 筆）」。
 
 紀錄：`pos_why` 多 `gps_diff` / `gps_rej` / `stale`；`ekf_upd` 多 `gated`；`ekf_stats` 多 `gated`（馬氏距離擋下）、
 `stale_fix`（太舊沒套用）、`old_fix`（時間戳沒更新跳過）。
+
+### 2026-12-14 隧道內斷訊推算（v2.1.2）
+原本定位超過 3 秒沒更新就不比對，目前目標照里程倒數 8 秒後放掉，隧道裡的號誌找不到。現在（`tunnel_dr.dart`，`TunnelDeadReckoner`）：
+- **判斷是不是隧道**：最後一次可信比對（不是上下重疊分不出層）在 10 秒內，而且
+  - OSM：從那個位置沿道路往前「斷訊後已走距離 + 200 m」內有 `tunnel=*` 的路（定位常在隧道口前就斷）→ 來源 `osm`
+  - 或 TDX：最近 60 秒的路段報告，目前路段或前方路段名稱有「隧道」→ 來源 `tdx`（`TdxTrafficService.tunnelHint`）
+- **吸附與前進**：每 0.5 秒從上一次推算位置沿道路往前（這段時間 comma vEgo 積分的里程 × EKF 車速比例），
+  岔路照 `OsmRoads.ahead` 的接路規則（同名道路、轉角小的優先）；推算位置照常往前找號誌，目標來源標 `tunnel`，`known` = true
+- **結束**：收到精度合格的定位（`gps`，接著用推算位置當上一次比對繼續）、道路走到盡頭（`road_end`）、
+  出隧道 300 m 還沒有定位（`left_tunnel`；只靠 TDX 判斷的最多推算 2 km）、推算超過 20 km（`max`）→ 回到原本的「定位太舊」，
+  這次斷訊不再重新開始，等下一筆定位
+- `OsmRoads` 多了 `isTunnel`、`advance`（沿路往前 N 公尺）、`tunnelAhead`（前方第一條隧道的距離）、`positionOf`
+- 紀錄：`exp.tunnel` = `{src, d, way, in, lat, lon}`（`in` = 推算位置在不在隧道路段上）；`tunnel` 事件 `{on, src, tdx, d, way, name, in}` /
+  `{on: false, why, src, d}`
+
+#### 補強（同日，依使用者）
+- **岔路看轉向**：每一步把 EKF 航向和吸附道路方向比（先扣掉方向吻合時記下的航向差與位置差，只看最近一段的變化）。
+  差 > 25° 連續 50 m → 判定走錯岔路，在「EKF 位置＋位置差」用 EKF 航向重新比對道路，找到方向合的路就改接（`reanchors`），
+  找不到就停止（`heading`）。沒有 EKF 航向時照原本的接路規則
+- **一般斷訊用 EKF 推算**：不是隧道（或隧道推算結束）時，定位超過 3 秒沒更新就用 EKF 的位置與航向（GPS 斷了 EKF 仍照角速度＋車速推算）
+  每 0.5 秒比對道路、往前找號誌（不更新「最後一次可信比對」）。停止：收到定位、EKF 位置標準差 > 15 m（`std`）、斷訊 > 40 秒（`time`）、
+  EKF 航向失效（`no_ekf`）、改用隧道推算（`tunnel`）。停止後這次斷訊不再開始。
+  用 6 份紀錄模擬斷訊（中途拿掉 GPS，和之後的定位比）：沒斷訊時 EKF 和 GPS 本來就差 5～9 m，
+  斷 10 / 20 / 40 / 60 秒的中位數誤差 10～20 / 14～26 / 16～36 / 20～42 m，p90 18～34 / 27～54 / 44～105 / 62～152 m（各份紀錄的範圍）；
+  20 秒時 EKF 回報的位置標準差中位數 8～12 m，所以上限設 15 m（約 25～30 秒；再久 p90 誤差超過比對半徑 35 m 太多）
+- **GPS 回來先確認**（`DrExitGate`）：推算中收到的定位離推算位置 > 30 m（加上兩者里程差）先不採用（`dr_wait`），
+  下一筆和它一致（兩筆距離和里程差相差 ≤ 15 m、間隔 ≤ 5 秒）才採用；離推算位置 30 m 內直接採用
+- 紀錄：`exp.pos_src` = `tunnel` / `ekf_dr`；`ekf_dr` 事件 `{on, pos_std, hd_std}` / `{on: false, why, pos_std, gate}`；
+  `tunnel` 結束事件多 `reanchors`、`gate`（`agree` / `pair`）；`exp.tunnel` 多 `hd_diff`、`reanchors`
+

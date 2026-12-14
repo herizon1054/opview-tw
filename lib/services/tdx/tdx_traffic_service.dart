@@ -206,6 +206,19 @@ class TdxTrafficService {
   /// (道路類別 'Freeway' / 'Highway' / 'City', 路名)；不在 TDX 路段上 / 定位不新鮮 / TDX 沒在跑 = null
   (String, String)? get matchHint => _active && _fixFresh && _hd != null && _auth != null ? (_auth!, _matchRoad) : null;
   String _matchRoad = '';
+  /// 2026-12-14（隧道推算）：最近一次路段報告的目前路段名稱與前方最慢路段名稱、時間（不要求定位還新鮮：
+  /// 進隧道沒有定位後，動態 E2E 用它判斷剛才是不是在隧道路段上）
+  String _lastSecName = '', _lastNextName = '';
+  DateTime? _lastSecAt;
+  /// 最近 [maxAge] 內的 TDX 路段名稱有「隧道」→ 那個名稱；沒有 → null
+  String? tunnelHint({Duration maxAge = const Duration(seconds: 60)}) {
+    final at = _lastSecAt;
+    if (at == null || DateTime.now().difference(at) > maxAge) return null;
+    for (final n in [_lastSecName, _lastNextName]) {
+      if (n.contains('隧道')) return n;
+    }
+    return null;
+  }
 
   bool get _fixFresh => _fixAt != null && DateTime.now().difference(_fixAt!) < _gpsFresh;
 
@@ -259,6 +272,9 @@ class TdxTrafficService {
       );
       _vdAhead = [for (final v in rep['vdAhead'] as List) v as String];
       _matchRoad = rep['road'] as String? ?? '';
+      _lastSecName = rep['auth'] == null ? '' : _matchRoad;
+      _lastNextName = rep['auth'] == null ? '' : rep['nextName'] as String? ?? '';
+      _lastSecAt = DateTime.now();
       _ui?.applyTdx(rep);
       _logReport(rep, live);
       final where = _hd == null ? '等待行駛方向（車速 11 km/h 以上）' : switch (rep['auth']) {

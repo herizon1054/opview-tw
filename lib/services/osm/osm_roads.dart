@@ -398,6 +398,97 @@ class OsmRoads {
     return null;
   }
 
+  // ------------------------------------------------------------------ 隧道推算（2026-12-14，v2.1.2）
+  /// OSM tunnel=*（建檔時 way flags bit3）
+  bool isTunnel(int w) => wayFlags(w) & _wTunnel != 0;
+
+  /// 從 [m] 沿道路往前逐段走（接路規則和 [ahead] 相同：同名道路優先、轉角小的優先）。每一段呼叫
+  /// [visit](道路, 線段, 方向, 段起點離 [m] 的距離, 段長)；visit 回傳 true 就停。
+  /// 超過 [maxM]、接不上、接超過 [maxHops] 條路就停。第一段的起點距離是負的（[m] 在段中間）
+  void _walk(RoadMatch m, double maxM, int maxHops, bool Function(int w, int seg, int dr, double d0, double len) visit) {
+    var wi = m.way, dr = m.dir;
+    var first = wayFirst(wi), last = first + wayN(wi) - 1;
+    final s = m.seg;
+    final len0 = segLen(s);
+    final d00 = -(dr > 0 ? m.t : 1 - m.t) * len0;
+    if (visit(wi, s, dr, d00, len0)) return;
+    var dist = d00 + len0;
+    var i = dr > 0 ? s + 1 : s;
+    var prevH = dr > 0 ? segHeading(s) : (segHeading(s) + 180) % 360;
+    var hops = 0;
+    final visited = <int>{wi};
+    while (dist <= maxM) {
+      final nxt = i + dr;
+      if (nxt >= first && nxt <= last) {
+        final sg = math.min(i, nxt);
+        final l = segLen(sg);
+        if (visit(wi, sg, dr, dist, l)) return;
+        dist += l;
+        prevH = dr > 0 ? segHeading(i) : (segHeading(nxt) + 180) % 360;
+        i = nxt;
+        continue;
+      }
+      if (++hops > maxHops) return;
+      final nb = _nextWay(wi, i, prevH, visited);
+      if (nb == null) return;
+      wi = nb.$1;
+      visited.add(wi);
+      first = wayFirst(wi);
+      last = first + wayN(wi) - 1;
+      dr = nb.$2 ? 1 : -1;
+      i = nb.$2 ? first : last;
+    }
+  }
+
+  /// 沿道路往前 [meters] 公尺的位置（隧道內沒有 GPS 時照車速推算）；走到盡頭 / 接不上 → null
+  RoadMatch? advance(RoadMatch m, double meters, {int maxHops = 60}) {
+    if (!(meters >= 0)) meters = 0;
+    RoadMatch? out;
+    _walk(m, meters, maxHops, (w, seg, dr, d0, len) {
+      if (d0 + len < meters) return false;
+      final off = meters - d0;
+      final f = len > 0 ? (off / len).clamp(0.0, 1.0).toDouble() : 0.0;
+      out = RoadMatch(w, seg, dr > 0 ? f : 1 - f, dr, 0, 0, null, 1);
+      return true;
+    });
+    return out;
+  }
+
+  /// 從 [m] 沿道路往前，第一條隧道（[isTunnel]）的距離（m；已經在隧道裡 = 0）；[maxM] 內沒有 → null
+  double? tunnelAhead(RoadMatch m, double maxM, {int maxHops = 10}) {
+    double? out;
+    _walk(m, maxM, maxHops, (w, seg, dr, d0, len) {
+      if (d0 > maxM) return true;
+      if (isTunnel(w)) {
+        out = math.max(0.0, d0);
+        return true;
+      }
+      return false;
+    });
+    return out;
+  }
+
+  /// 從 [m] 沿道路往前 [maxM] 內，最後一段隧道的結束距離（m，超過 [maxM] 的算到 [maxM]）；沒有隧道 → null。
+  /// 一次推算跨過整條隧道（計時器漏掉幾次）時也知道剛剛在隧道裡
+  double? lastTunnelWithin(RoadMatch m, double maxM, {int maxHops = 20}) {
+    double? out;
+    _walk(m, maxM, maxHops, (w, seg, dr, d0, len) {
+      if (d0 > maxM) return true;
+      if (isTunnel(w)) out = math.max(0.0, math.min(d0 + len, maxM));
+      return false;
+    });
+    return out;
+  }
+
+  /// [m] 的位置與行進方位（度）
+  (double, double, double) positionOf(RoadMatch m) {
+    final s = m.seg;
+    final la = ptLat(s) + (ptLat(s + 1) - ptLat(s)) * m.t;
+    final lo = ptLon(s) + (ptLon(s + 1) - ptLon(s)) * m.t;
+    final h = m.dir > 0 ? segHeading(s) : (segHeading(s) + 180) % 360;
+    return (la, lo, h);
+  }
+
   int _kindAt(int i, int dr, bool junctions) {
     final f = ptFlag(i);
     final k = f & 3;
