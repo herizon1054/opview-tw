@@ -35,13 +35,24 @@ const paletteHelp = '樣式和配色點一下立即套用並記住，兩種樣�
 /// 舊名稱（測試與舊呼叫點用）：同 showLayoutPicker
 Future<void> showPalettePicker(BuildContext context, ViewerSettings settings) => showLayoutPicker(context, settings);
 
-Future<void> showLayoutPicker(BuildContext context, ViewerSettings settings) => showDialog<void>(
+Future<void> showLayoutPicker(BuildContext context, ViewerSettings settings) async {
+  final scroll = ScrollController();
+  await showDialog<void>(
   context: context,
   builder: (ctx) => ListenableBuilder(
     listenable: settings,
-    builder: (ctx, _) => AlertDialog(
+    builder: (ctx, _) {
+      // 留白隨字體大小逐步縮緊（2026-12-14）：字體 1.0 維持原本寬鬆的留白；字體越大、空間越不夠才越緊，
+      // 到 1.6 倍以上用最緊的留白，確保 8 個配色（含最後的糖果色）都放得下。
+      // 真的放不下時內容可捲動，右側顯示捲軸提示還有內容。
+      final t = ((MediaQuery.textScalerOf(ctx).scale(14) / 14 - 1.0) / 0.6).clamp(0.0, 1.0);
+      double l(double loose, double tight) => loose + (tight - loose) * t;
+      return AlertDialog(
+      insetPadding: EdgeInsets.symmetric(horizontal: l(40, 24), vertical: l(24, 12)),
       // 標題列：圖示＋「版面設定」靠左，說明按鈕放最右側（說明文字收進去，不佔視窗版面）
-      titlePadding: const EdgeInsets.fromLTRB(24, 16, 12, 0),
+      titlePadding: EdgeInsets.fromLTRB(l(24, 20), l(16, 8), l(12, 8), 0),
+      contentPadding: EdgeInsets.fromLTRB(l(24, 20), l(16, 4), l(24, 20), l(24, 0)),
+      actionsPadding: EdgeInsets.fromLTRB(l(24, 12), 0, l(24, 12), l(24, 4)),
       title: Row(children: [
         const Icon(Icons.dashboard_customize_outlined),
         const SizedBox(width: 8),
@@ -49,18 +60,19 @@ Future<void> showLayoutPicker(BuildContext context, ViewerSettings settings) => 
         IconButton(tooltip: '版面設定說明', icon: const Icon(Icons.help_outline),
             onPressed: () => showHelpDialog(ctx, '版面設定', paletteHelp)),
       ]),
-      content: SizedBox(width: 420, child: SingleChildScrollView(child: Column(
+      content: SizedBox(width: 420, child: Scrollbar(controller: scroll, thumbVisibility: true,
+        child: SingleChildScrollView(controller: scroll, padding: EdgeInsets.only(right: l(0, 8)), child: Column(
         mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           _pickerLabel(ctx, '樣式'),
           // 兩種樣式並排同寬；點了立即切換整個 App（主畫面、顯示設定、行車畫面按鈕）
           Row(children: [
             for (final st in OpStyle.values) ...[
               if (st != OpStyle.values.first) const SizedBox(width: 8),
-              Expanded(child: StyleChip(style: st, selected: settings.uiStyle == st.id,
+              Expanded(child: StyleChip(vPad: l(12, 10), style: st, selected: settings.uiStyle == st.id,
                   onTap: () => settings.setUiStyle(st.id))),
             ],
           ]),
-          const SizedBox(height: 16),
+          SizedBox(height: l(16, 12)),
           _pickerLabel(ctx, '配色'),
           // 每格同寬：直向手機（寬度 < 360）一欄、較寬時兩欄；名稱靠左、色點靠右，選取時只換顏色，排版不會跳動
           LayoutBuilder(builder: (ctx, box) {
@@ -69,15 +81,18 @@ Future<void> showLayoutPicker(BuildContext context, ViewerSettings settings) => 
             final w = ((box.maxWidth - gap * (cols - 1)) / cols).floorToDouble();
             return Wrap(spacing: gap, runSpacing: gap, children: [
               for (final p in opPalettes)
-                SizedBox(width: w, child: PaletteChip(palette: p, selected: settings.palette == p.id,
+                SizedBox(width: w, child: PaletteChip(vPad: l(8, 6), palette: p, selected: settings.palette == p.id,
                   onTap: () => settings.setPalette(p.id))),
             ]);
           }),
-        ]))),
+        ])))),
       actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('完成'))],
-    ),
+      );
+    },
   ),
-);
+  );
+  scroll.dispose();
+}
 
 Widget _pickerLabel(BuildContext context, String text) => Padding(
   padding: const EdgeInsets.only(bottom: 8),
@@ -91,7 +106,9 @@ class StyleChip extends StatelessWidget {
   final OpStyle style;
   final bool selected;
   final VoidCallback onTap;
-  const StyleChip({super.key, required this.style, required this.selected, required this.onTap});
+  /// 上下內距：字體 1.0 為 12，字體放大時版面設定會傳入較小的值
+  final double vPad;
+  const StyleChip({super.key, required this.style, required this.selected, required this.onTap, this.vPad = 12});
 
   @override
   Widget build(BuildContext context) {
@@ -104,7 +121,7 @@ class StyleChip extends StatelessWidget {
           side: BorderSide(color: selected ? p.accent : p.accent.withAlpha(70), width: 2)),
         clipBehavior: Clip.antiAlias,
         child: InkWell(onTap: onTap, child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          padding: EdgeInsets.symmetric(horizontal: 12, vertical: vPad),
           child: Row(children: [
             Icon(style == OpStyle.quality ? Icons.auto_awesome_outlined : Icons.grid_view_rounded,
                 size: 18, color: selected ? p.accent : Colors.white60),
@@ -127,7 +144,9 @@ class PaletteChip extends StatelessWidget {
   final OpPalette palette;
   final bool selected;
   final VoidCallback onTap;
-  const PaletteChip({super.key, required this.palette, required this.selected, required this.onTap});
+  /// 上下內距：字體 1.0 為 8，字體放大時版面設定會傳入較小的值
+  final double vPad;
+  const PaletteChip({super.key, required this.palette, required this.selected, required this.onTap, this.vPad = 8});
 
   @override
   Widget build(BuildContext context) => Semantics(
@@ -138,7 +157,7 @@ class PaletteChip extends StatelessWidget {
         side: BorderSide(color: selected ? palette.accent : palette.accent.withAlpha(70), width: 2)),
       clipBehavior: Clip.antiAlias,
       child: InkWell(onTap: onTap, child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        padding: EdgeInsets.symmetric(horizontal: 10, vertical: vPad),
         child: Row(children: [
           // 名稱在前（靠左對齊），色點與勾號在後（靠右），每格對齊整齊
           Expanded(child: Text(palette.name, maxLines: 1, overflow: TextOverflow.ellipsis,

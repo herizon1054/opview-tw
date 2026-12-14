@@ -5,6 +5,7 @@ import 'package:opview/selfdrive/ui/home/home_page.dart';
 import 'package:opview/selfdrive/ui/home/home_page_simple.dart';
 import 'package:opview/selfdrive/ui/op_look.dart';
 import 'package:opview/selfdrive/ui/settings/palette_picker.dart';
+import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/selfdrive/ui/settings/viewer_settings_dialog.dart';
 import 'package:opview/services/viewer_settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -115,4 +116,43 @@ void main() {
     expect(tester.takeException(), isNull);
     settings.dispose();
   });
+  // 2026-12-14 實機回報：系統字體放大時版面設定上下留白太多，最後一個配色（糖果色）被截掉。
+  // 模擬手機（396×858、上方狀態列 46、下方導覽列 51），字體 1.0 / 1.3 / 1.6 / 2.0 全部配色不捲動就看得到，
+  // 字體 1.0 留白維持原本寬鬆，字體越大才逐步縮緊；內容可捲動（有捲軸）。
+  for (final scale in [1.0, 1.3, 1.6, 2.0]) {
+    testWidgets('layout picker shows every palette without clipping at font $scale', (tester) async {
+      tester.view.physicalSize = const Size(396, 858);
+      tester.view.devicePixelRatio = 1;
+      tester.view.padding = const FakeViewPadding(top: 46, bottom: 51);
+      tester.view.viewPadding = const FakeViewPadding(top: 46, bottom: 51);
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(() {
+        tester.view.reset();
+        tester.platformDispatcher.clearTextScaleFactorTestValue();
+      });
+      final settings = ViewerSettings();
+      await tester.runAsync(() => settings.load());
+      await tester.pumpWidget(MaterialApp(theme: ThemeData.dark(), home: Scaffold(body: Builder(
+          builder: (context) => TextButton(onPressed: () => showLayoutPicker(context, settings),
+              child: const Text('open'))))));
+      await tester.tap(find.text('open'));
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.takeException(), isNull);
+      expect(find.byType(Scrollbar), findsOneWidget);
+      final viewport = tester.getRect(find.byType(SingleChildScrollView));
+      for (final p in opPalettes) {
+        final chip = tester.getRect(find.ancestor(of: find.text(p.name), matching: find.byType(PaletteChip)));
+        expect(chip.bottom, lessThanOrEqualTo(viewport.bottom + 0.5), reason: '${p.name} @ $scale');
+      }
+      expect(tester.getRect(find.text('完成')).bottom, lessThanOrEqualTo(858 - 51), reason: '完成 @ $scale');
+      if (scale == 1.0) {
+        // 字體 1.0 維持原本寬鬆的留白：視窗左右外距 40（寬 396 - 80）、配色格上下內距 8
+        final dlg = tester.getRect(find.descendant(of: find.byType(Dialog), matching: find.byType(Material)).first);
+        expect(dlg.width, closeTo(396 - 80, 0.5));
+        expect(tester.widget<PaletteChip>(find.byType(PaletteChip).first).vPad, 8);
+        expect(tester.widget<StyleChip>(find.byType(StyleChip).first).vPad, 12);
+      }
+      settings.dispose();
+    });
+  }
 }
