@@ -30,7 +30,7 @@ void main() {
     s..standstill = true..vEgo = 0;
   }
 
-  test('green light: stopped, no lead, model path opens up beyond 30 m for > 1.0 s', () async {
+  test('green light: stopped, no lead, model path opens up beyond 30 m for > 0.7 s', () async {
     final x = setup();
     x.s.pathX..clear()..addAll([0, 5, 10]); // 紅燈：路徑很短
     driveThenStop(x.s, (d) => x.run(d));
@@ -38,10 +38,10 @@ void main() {
     expect(x.a.allowed, isTrue);
     expect(x.fired, isEmpty);
     x.s.pathX..clear()..addAll([0, 20, 45]); // 轉綠：路徑延伸
-    x.run(0.9);
+    x.run(0.6);
     await Future<void>.delayed(Duration.zero);
-    expect(x.fired, isEmpty);                // 1.0 s 前不提醒（v2.1.3）
-    x.run(0.3);
+    expect(x.fired, isEmpty);                // 0.7 s 前不提醒（v2.1.3）
+    x.run(0.2);
     await Future<void>.delayed(Duration.zero);
     expect(x.fired, [StopGoKind.greenLight]);
     x.run(1);
@@ -103,14 +103,14 @@ void main() {
     expect(x.a.allowed, isFalse);
   });
 
-  test('green light: gaps between crossing cars shorter than 1 s do not fire', () async {
+  test('green light: gaps between crossing cars shorter than 0.7 s do not fire', () async {
     final x = setup();
     x.s.pathX..clear()..addAll([0, 5, 10]);
     driveThenStop(x.s, (d) => x.run(d));
     x.run(3);
-    for (var i = 0; i < 5; i++) {             // 來車空檔 0.8 s、被擋 0.5 s，反覆
+    for (var i = 0; i < 5; i++) {             // 來車空檔 0.6 s、被擋 0.5 s，反覆
       x.s.pathX..clear()..addAll([0, 20, 45]);
-      x.run(0.8);
+      x.run(0.6);
       x.s.pathX..clear()..addAll([0, 5, 10]);
       x.run(0.5);
     }
@@ -154,11 +154,11 @@ void main() {
     x.run(1);
     expect(x.a.allowed, isTrue);
     x.s.pathX..clear()..addAll([0, 20, 45]);      // 轉綠
-    x.run(0.6);
+    x.run(0.4);
     x.s.leadOne = {'status': true, 'dRel': 6.0};  // 中途有車在 8 m 內閃過 0.4 s
     x.run(0.4);
     x.s.leadOne = null;
-    x.run(0.15);                                  // 路徑已連續 > 1.0 s：照常提醒，不因閃過的車重算
+    x.run(0.15);                                  // 路徑已連續 > 0.7 s：照常提醒，不因閃過的車重算
     await Future<void>.delayed(Duration.zero);
     expect(x.fired, [StopGoKind.greenLight]);     // 也沒有被當成前車起步
   });

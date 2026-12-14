@@ -18,7 +18,7 @@
 //     opview 改為：前車在 8 m 內（交給前車起步）才不偵測綠燈；8 m 外或沒有前車都偵測綠燈。
 //     同一次停等前車起步已提醒過，就不再提醒綠燈（避免前車開走後又接著提醒一次）。
 //   - 防誤觸（v2.1.3，刻意不同）：停等時左右來車切來切去，sunnypilot 的條件會一閃即過。
-//       綠燈：路徑 > 30 m 要持續 1.0 s 才提醒（sunnypilot 0.3 s；前車起步仍為 0.3 s），
+//       綠燈：路徑 > 30 m 要持續 0.7 s 才提醒（sunnypilot 0.3 s；前車起步仍為 0.3 s），
 //             橫向來車之間的短空檔不會觸發。
 //       綠燈：同一次停等只提醒一次，車子真的開動（vEgo > 0.1）才清除；
 //             sunnypilot 在 8 m 內有車閃一下時狀態機重置，同一次停等會再提醒。
@@ -42,7 +42,7 @@ class StopGoAlerts extends ChangeNotifier {
   static const greenLightXThreshold = 30.0;    // 模型路徑最遠點 > 30 m 視為前方淨空（燈號轉綠）
   static const leadDepartDistThreshold = 1.0;  // 前車距離比停等時最近距離多 1 m
   static const triggerTimerThreshold = 0.3;    // 條件持續 0.3 s 才提醒（前車起步）
-  static const greenLightHoldTime = 1.0;       // 綠燈：路徑 > 30 m 持續 1.0 s 才提醒（v2.1.3，防橫向來車空檔）
+  static const greenLightHoldTime = 0.7;       // 綠燈：路徑 > 30 m 持續 0.7 s 才提醒（v2.1.3，防橫向來車空檔）
   static const closeLeadConfirmTime = 0.5;     // 8 m 內前車連續 0.5 s 才算數（v2.1.3，防橫穿車一閃）
   static const closeLeadDist = 8.0;            // 前車在 8 m 內才算「停在前車後面」
   static const leadArmTime = 1.0;              // 停穩 1 s 後才開始偵測前車起步
