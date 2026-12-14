@@ -17,6 +17,13 @@
 //     8 m 外的前車也不在前車起步的範圍內，結果兩種提醒都不會出現。
 //     opview 改為：前車在 8 m 內（交給前車起步）才不偵測綠燈；8 m 外或沒有前車都偵測綠燈。
 //     同一次停等前車起步已提醒過，就不再提醒綠燈（避免前車開走後又接著提醒一次）。
+//   - 防誤觸（v2.1.3，刻意不同）：停等時左右來車切來切去，sunnypilot 的條件會一閃即過。
+//       綠燈：路徑 > 30 m 要持續 1.0 s 才提醒（sunnypilot 0.3 s；前車起步仍為 0.3 s），
+//             橫向來車之間的短空檔不會觸發。
+//       綠燈：同一次停等只提醒一次，車子真的開動（vEgo > 0.1）才清除；
+//             sunnypilot 在 8 m 內有車閃一下時狀態機重置，同一次停等會再提醒。
+//       8 m 內前車要連續看到 0.5 s 才算數：橫穿的車一閃而過，不會被當成前車
+//             （不會擋掉綠燈，也不會被當成前車起步的前車）。
 //
 // 只在 openpilot 未啟用、停車中時運作（與 sunnypilot 相同：allowed = 靜止 && 沒踩油門 && 未啟用 && 2 秒內沒移動）。
 // 提醒僅供參考，起步前仍須駕駛自行確認路況。
@@ -34,7 +41,9 @@ class StopGoAlerts extends ChangeNotifier {
   // e2e_alerts_helper.py
   static const greenLightXThreshold = 30.0;    // 模型路徑最遠點 > 30 m 視為前方淨空（燈號轉綠）
   static const leadDepartDistThreshold = 1.0;  // 前車距離比停等時最近距離多 1 m
-  static const triggerTimerThreshold = 0.3;    // 條件持續 0.3 s 才提醒
+  static const triggerTimerThreshold = 0.3;    // 條件持續 0.3 s 才提醒（前車起步）
+  static const greenLightHoldTime = 1.0;       // 綠燈：路徑 > 30 m 持續 1.0 s 才提醒（v2.1.3，防橫向來車空檔）
+  static const closeLeadConfirmTime = 0.5;     // 8 m 內前車連續 0.5 s 才算數（v2.1.3，防橫穿車一閃）
   static const closeLeadDist = 8.0;            // 前車在 8 m 內才算「停在前車後面」
   static const leadArmTime = 1.0;              // 停穩 1 s 後才開始偵測前車起步
   static const recentMovingTime = 2.0;         // 2 s 內移動過不算停等
@@ -86,10 +95,12 @@ class StopGoAlerts extends ChangeNotifier {
   double? _lastMovingAt;
   int _glState = _inactive, _ldState = _inactive;
   double _glTimer = 0, _ldTimer = 0, _ldArmTimer = 0;
+  double _closeTimer = 0; // 8 m 內前車已連續出現的時間
   double _lastLeadDistance = -1;
   bool _allowed = false, _lastAllowed = false;
   bool _ldConfirmedLead = false, _ldArmed = false;
   bool _ldFiredThisStop = false; // 這次停等已提醒過前車起步（離開停等才清除）
+  bool _glFiredThisStop = false; // 這次停等已提醒過綠燈（車子開動才清除）
 
   @visibleForTesting
   bool get allowed => _allowed;
@@ -99,10 +110,12 @@ class StopGoAlerts extends ChangeNotifier {
     _lastMovingAt = null;
     _glState = _ldState = _inactive;
     _glTimer = _ldTimer = _ldArmTimer = 0;
+    _closeTimer = 0;
     _lastLeadDistance = -1;
     _allowed = _lastAllowed = false;
     _ldConfirmedLead = _ldArmed = false;
     _ldFiredThisStop = false;
+    _glFiredThisStop = false;
     _standstillSince = null;
     _standstill = false;
     _shownUntil = -1;
@@ -118,7 +131,10 @@ class StopGoAlerts extends ChangeNotifier {
 
     final standstill = s.standstill;
     final moving = !standstill && s.vEgo > 0.1;
-    if (moving) _lastMovingAt = now;
+    if (moving) {
+      _lastMovingAt = now;
+      _glFiredThisStop = false;
+    }
     // python: last_moving_frame == -1（開機後從沒移動過）也算 recent_moving → 不允許
     final recentMoving = _lastMovingAt == null || now - _lastMovingAt! < recentMovingTime;
     _allowed = !moving && !s.gasPressed && !s.enabled && !recentMoving;
@@ -136,13 +152,16 @@ class StopGoAlerts extends ChangeNotifier {
     final dRel = (lead?['dRel'] as num?)?.toDouble() ?? double.infinity;
     final modelX = s.pathX;
     final farX = modelX.isEmpty ? 0.0 : modelX.last;
-    final closeLead = hasLead && dRel < closeLeadDist; // 停在前車後方（8 m 內）
+    // 停在前車後方（8 m 內），要連續 0.5 s 才算；離開 8 m 立即不算（不加遲滯）
+    final rawClose = hasLead && dRel < closeLeadDist;
+    _closeTimer = rawClose ? _closeTimer + dt : 0;
+    final closeLead = _closeTimer >= closeLeadConfirmTime - 1e-9;
 
     // 綠燈起步
     var glTrigger = false;
     if (_glState == _armed) {
       _glTimer = farX > greenLightXThreshold ? _glTimer + dt : 0;
-      if (_glTimer > triggerTimerThreshold) glTrigger = true;
+      if (_glTimer > greenLightHoldTime) glTrigger = true;
     } else {
       _glTimer = 0;
     }
@@ -178,8 +197,11 @@ class StopGoAlerts extends ChangeNotifier {
     if (!_allowed) _ldFiredThisStop = false;
 
     // 綠燈：8 m 內沒有前車（sunnypilot 為「沒有任何前車」，見檔案開頭），且這次停等前車起步還沒提醒過
-    final gl = _stateMachine(_glState, greenLightEnabled, _allowed && !closeLead && !_ldFiredThisStop, glTrigger);
+    // 綠燈這次停等已提醒過就不再提醒（v2.1.3）
+    final gl = _stateMachine(_glState, greenLightEnabled,
+        _allowed && !closeLead && !_ldFiredThisStop && !_glFiredThisStop, glTrigger);
     _glState = gl.$1;
+    if (gl.$2) _glFiredThisStop = true;
     final ld = _stateMachine(_ldState, leadDepartEnabled, _allowed && _ldArmed, ldTrigger);
     _ldState = ld.$1;
     if (ld.$2) _ldFiredThisStop = true;
