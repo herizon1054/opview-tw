@@ -132,10 +132,18 @@ void main() {
     expect(r3.reset, isTrue);
     final loc = ekf.current()!;
     expect(distM(loc.lat, loc.lon, la, lo), lessThan(0.5));
-    // 精度好的大跳（推算漂掉了）→ 採用
+    // 精度好的大跳：2026-12-14 起也被馬氏距離擋（原本直接採用）；如果真的是推算漂掉了，連續 3 筆一樣重設到 GPS
     final (ekf2, t2, d2) = drive(v: 10, bearing: 0, secs: 10);
     final (la2, lo2) = offset(d2 + 40, 0);
-    expect(ekf2.onGps(la2, lo2, 4, null, t2).accepted, isTrue);
+    final g1 = ekf2.onGps(la2, lo2, 4, null, t2);
+    expect(g1.accepted, isFalse);
+    expect(g1.gated, isTrue);
+    ekf2.onGps(la2, lo2, 4, null, t2 + 0.01);
+    expect(ekf2.onGps(la2, lo2, 4, null, t2 + 0.02).reset, isTrue);
+    // 關掉把關 = 原本的行為：採用
+    final (ekf3, t3, d3) = drive(v: 10, bearing: 0, secs: 10, params: const EkfParams(outlierGateSigma: 0));
+    final (la3, lo3) = offset(d3 + 40, 0);
+    expect(ekf3.onGps(la3, lo3, 4, null, t3).accepted, isTrue);
   });
 
   test('延遲補償：GPS 量到 0.5 秒前的位置、回報延遲 0.5 秒 → 估計貼近真實；沒補償會落後約 v×0.5', () {
@@ -343,29 +351,76 @@ void main() {
   FusedLocation fl({double pos = 2, double hd = 3, bool ok = true}) =>
       FusedLocation(25, 121, 90, 10, 0, posStdM: pos, headingStdDeg: hd, headingValid: ok);
 
-  test('來源切換：沒輸出、剛初始化、航向未校正都用 GPS', () {
+  test('來源切換：沒輸出、剛初始化、航向未校正都用 GPS（不等連續筆數）', () {
     final s = EkfSourceSelector();
+    expect(s.update(fl(), 10), isFalse);
+    expect(s.update(fl(), 10), isTrue); // 連續 2 筆可靠才切
     expect(s.update(null, 10), isFalse);
     expect(s.why == 'none', isTrue);
+    s.update(fl(), 10);
+    expect(s.update(fl(), 10), isTrue);
     expect(s.update(fl(), 1.0), isFalse);
     expect(s.why == 'init', isTrue);
+    s.update(fl(), 10);
+    expect(s.update(fl(), 10), isTrue);
     expect(s.update(fl(ok: false), 10), isFalse);
     expect(s.why == 'hd', isTrue);
-    expect(s.update(fl(), 10), isTrue);
-    expect(s.why == 'ok', isTrue);
   });
 
-  test('來源切換：進出門檻不同（遲滯）', () {
+  test('來源切換：進出門檻不同（遲滯）＋連續 2 筆', () {
     final s = EkfSourceSelector();
     expect(s.update(fl(pos: 6), 10), isFalse); // 進 EKF 要 <= 5 m
     expect(s.why == 'pos_std', isTrue);
+    expect(s.update(fl(pos: 4), 10), isFalse); // 第 1 筆可靠：還在等
+    expect(s.why == 'ok', isTrue);
     expect(s.update(fl(pos: 4), 10), isTrue);
     expect(s.update(fl(pos: 7, hd: 11), 10), isTrue); // 已在 EKF：8 m / 12° 內不退
-    expect(s.update(fl(pos: 9), 10), isFalse);
+    expect(s.update(fl(pos: 9), 10), isTrue); // 超標第 1 筆：還不退
+    expect(s.why == 'pos_std', isTrue);
+    expect(s.update(fl(pos: 9), 10), isFalse); // 連續第 2 筆：退回
     expect(s.update(fl(pos: 7), 10), isFalse); // 退回後要再 <= 5 m
+    expect(s.update(fl(pos: 5), 10), isFalse);
     expect(s.update(fl(pos: 5), 10), isTrue);
+    expect(s.update(fl(hd: 13), 10), isTrue);
+    expect(s.update(fl(), 10), isTrue); // 超標只有 1 筆，中間恢復 → 重新計數
+    expect(s.update(fl(hd: 13), 10), isTrue);
     expect(s.update(fl(hd: 13), 10), isFalse);
     expect(s.why == 'hd_std', isTrue);
+  });
+
+  test('來源切換：和 GPS 差太遠不切到 EKF；在用 EKF 時差 > 25 m 或 GPS 被當異常值才退回', () {
+    final s = EkfSourceSelector();
+    expect(s.update(fl(), 10, gpsDiffM: 16), isFalse); // 標準差很小但和 GPS 差 16 m（> 15）
+    expect(s.update(fl(), 10, gpsDiffM: 16), isFalse);
+    expect(s.why == 'gps_diff', isTrue);
+    expect(s.update(fl(pos: 6, hd: 3), 10, gpsDiffM: 16), isFalse); // 標準差 6 m 也還是超過進入門檻
+    s.update(fl(), 10, gpsDiffM: 3);
+    expect(s.update(fl(), 10, gpsDiffM: 3), isTrue);
+    expect(s.update(fl(), 10, gpsDiffM: 20), isTrue); // 在用 EKF：25 m 內不退
+    s.update(fl(), 10, gpsDiffM: 30);
+    expect(s.update(fl(), 10, gpsDiffM: 30), isFalse);
+    expect(s.why == 'gps_diff', isTrue);
+    s.update(fl(), 10, gpsDiffM: 3);
+    expect(s.update(fl(), 10, gpsDiffM: 3), isTrue);
+    s.update(fl(), 10, gpsRejected: true);
+    expect(s.update(fl(), 10, gpsRejected: true), isFalse);
+    expect(s.why == 'gps_rej', isTrue);
+    // 位置標準差大時門檻放寬到 3σ（σ 7 m → 21 m；但 σ 7 已超過進入門檻 5 m，所以只在留在 EKF 時用得到）
+    final s2 = EkfSourceSelector();
+    s2.update(fl(), 10);
+    s2.update(fl(), 10);
+    expect(s2.update(fl(pos: 7.9), 10, gpsDiffM: 23.5), isTrue); // max(25, 23.7)
+  });
+
+  test('來源切換：定位逾時立刻退回 GPS（stale），恢復後連續 2 筆才切回', () {
+    final s = EkfSourceSelector();
+    s.update(fl(), 10);
+    expect(s.update(fl(), 10), isTrue);
+    s.markStale();
+    expect(s.useEkf, isFalse);
+    expect(s.why == 'stale', isTrue);
+    expect(s.update(fl(), 10), isFalse);
+    expect(s.update(fl(), 10), isTrue);
   });
 
   test('來源切換：EKF 重設後先退回 GPS，3 秒後切回', () {
@@ -379,8 +434,9 @@ void main() {
         final (la, lo) = offset(t * 10, 90);
         ekf.onGps(la, lo, 4, 90, t, speedMs: 10);
       }
+      if (i % 10 == 0) s.update(ekf.current(t), ekf.secondsSinceInit(t));
     }
-    expect(s.update(ekf.current(t), ekf.secondsSinceInit(t)), isTrue);
+    expect(s.useEkf, isTrue);
     ekf.reset();
     final (la, lo) = offset(500, 90);
     ekf.onGps(la, lo, 4, 90, t + 0.1, speedMs: 10);
@@ -388,18 +444,79 @@ void main() {
     expect(s.why == 'init' || s.why == 'hd', isTrue);
     final t0 = t + 0.1;
     var back = false;
-    for (var i = 1; i <= 50; i++) {
+    for (var i = 1; i <= 60; i++) {
       final tt = t0 + i * 0.1;
       ekf.predict(10, 0, tt);
       if (i % 10 == 0) {
         final (la2, lo2) = offset(500 + i * 0.1 * 10, 90);
         ekf.onGps(la2, lo2, 4, 90, tt, speedMs: 10);
+        final u = s.update(ekf.current(tt), ekf.secondsSinceInit(tt));
+        if (i * 0.1 < 3.0) expect(u, isFalse);
+        if (u) back = true;
       }
-      final u = s.update(ekf.current(tt), ekf.secondsSinceInit(tt));
-      if (i * 0.1 < 3.0) expect(u, isFalse);
-      if (u) back = true;
     }
     expect(back, isTrue);
   });
-}
 
+  test('異常值：精度 9.9 m 的 50 m 跳點會被馬氏距離擋下（原本會採用）', () {
+    VehicleEkf run(EkfParams prm) {
+      final ekf = VehicleEkf(params: prm);
+      for (var i = 0; i <= 200; i++) {
+        final t = i * 0.1;
+        ekf.predict(15, 0, t);
+        if (i % 10 == 0) {
+          final (la, lo) = offset(t * 15, 90);
+          ekf.onGps(la, lo, 4, 90, t, speedMs: 15);
+        }
+      }
+      return ekf;
+    }
+    final t = 20.1;
+    final (la, lo) = offset(t * 15 + 50, 90); // 往前跳 50 m，精度回報 9.9 m
+    final on = run(const EkfParams());
+    on.predict(15, 0, t);
+    final r = on.onGps(la, lo, 9.9, 90, t, speedMs: 15);
+    expect(r.accepted, isFalse);
+    expect(r.gated, isTrue);
+    final off = run(const EkfParams(outlierGateSigma: 0));
+    off.predict(15, 0, t);
+    expect(off.onGps(la, lo, 9.9, 90, t, speedMs: 15).accepted, isTrue);
+    // 正常雜訊（差 5 m）不擋
+    final (la2, lo2) = offset(t * 15 + 5, 90);
+    final ok = run(const EkfParams());
+    ok.predict(15, 0, t);
+    expect(ok.onGps(la2, lo2, 9.9, 90, t, speedMs: 15).accepted, isTrue);
+  });
+
+  test('異常值：靜止時 GPS 飄 20 m 不把關、不累積重設', () {
+    final ekf = VehicleEkf();
+    final (la, lo) = offset(0, 0);
+    for (var i = 0; i <= 100; i++) {
+      ekf.predict(0, 0, i * 0.1);
+      if (i % 10 == 0) ekf.onGps(la, lo, 4, null, i * 0.1, speedMs: 0);
+    }
+    final (la2, lo2) = offset(20, 45);
+    for (var k = 0; k < 4; k++) {
+      final t = 10.1 + k;
+      ekf.predict(0, 0, t);
+      final r = ekf.onGps(la2, lo2, 6, null, t, speedMs: 0);
+      expect(r.gated, isFalse);
+      expect(r.reset, isFalse);
+    }
+  });
+
+  test('太舊的定位（延遲 > 2 秒）不套用、不算異常值', () {
+    final ekf = VehicleEkf();
+    final (la, lo) = offset(0, 90);
+    ekf.predict(10, 0, 0);
+    ekf.onGps(la, lo, 4, 90, 0.05, speedMs: 10);
+    final (la2, lo2) = offset(200, 90);
+    ekf.predict(10, 0, 1.0);
+    final before = ekf.current(1.0)!;
+    final r = ekf.onGps(la2, lo2, 4, 90, 1.0, speedMs: 10, ageSec: 2.5);
+    expect(r.stale, isTrue);
+    expect(r.accepted, isFalse);
+    final after = ekf.current(1.0)!;
+    expect(distM(before.lat, before.lon, after.lat, after.lon), lessThan(0.01));
+  });
+}

@@ -6,7 +6,7 @@
 
 **繁體中文** | [English（原版說明）](README_en.md)
 
-目前版本：**v2.1.0**（[更新內容](#更新紀錄)）
+目前版本：**v2.1.1**（[更新內容](#更新紀錄)）
 
 opview 在手機上即時顯示 [openpilot](https://github.com/commaai/openpilot) 的行車畫面，包括道路影像、預測路徑、車道線、前車和警示，並加上儀表介面與台灣用路資訊。
 
@@ -397,6 +397,17 @@ scripts/release.sh 0.3.0      # 指定版本
 | sunnypilot `e2e_alerts_helper.py`、`circular_alerts.py` | 前車起步、綠燈起步偵測與停等計時 |
 
 ## 更新紀錄
+
+### v2.1.1（2026-12-14）
+- 版本號更新為 v2.1.1（versionCode 219）。
+- **EKF / GPS 自動切換加強**（依外部審查）：
+  - 除了 EKF 自己回報的標準差，也看這筆 GPS 和 EKF 差多遠：切到 EKF 要 ≤ max(15 m, 3σ)；在用 EKF 時 > max(25 m, 3σ) 或 GPS 被當成異常值才算不可靠
+  - 連續 2 筆才切換（EKF 沒輸出、剛重設、航向失效、定位逾時則立刻退回 GPS）
+  - 定位超過 3 秒沒更新：來源標成 GPS、原因 `stale`（狀態與紀錄不再停在最後的值）
+  - EKF 異常值另加馬氏距離把關：行進中和預測差 > 15 m 且超過 4 倍標準差就不採用，不管回報精度（原本精度 ≤ 10 m 一律採用）；靜止時不把關
+  - 定位延遲 > 2 秒不套用到 EKF（原本當成 2 秒）；時間戳沒有比上一筆新的定位整筆跳過
+  - 選來源的邏輯抽到 `lib/services/osm/exp_position.dart`，加整合測試（`test/exp_position_test.dart`）
+- 紀錄：`pos_why` 多 `gps_diff` / `gps_rej` / `stale`；`ekf_upd` 多 `gated`；`ekf_stats` 多 `gated`、`stale_fix`、`old_fix`。
 
 ### v2.1.0（2026-12-13）
 - 版本號更新為 v2.1.0（versionCode 218；Android 顯示的 versionName 依 `android/app/build.gradle` 省略結尾 .0，為「2.1」）。

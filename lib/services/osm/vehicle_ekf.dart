@@ -22,6 +22,8 @@
 //   dt 用單調時鐘（Stopwatch），上限 0.5 秒
 // 更新（每筆手機 GPS）：
 //   位置：R = max(accuracy ÷ 1.5, 3 m)²；與預測差 > 30 m 且 accuracy > 10 m → 略過，連續 3 筆略過 → 重設（保留已估的 s）
+//     2026-12-14（v2.1.1）：另加馬氏距離把關，不管回報精度——行進中差 > 15 m 且 (ix²/(Pxx+R) + iy²/(Pyy+R)) > 4² → 也略過
+//     （Android 精度常回報 9.9 m，原本 10 m 以下的跳點一律採用）；定位時間戳比收到時間舊超過 2 秒 → 不套用（原本當成 2 秒）
 //   車速：vEgo > 5 m/s、最近 2 秒 vEgo 變化 < 0.5 m/s（等速，GPS 車速延遲不影響）→ GPS 車速 = s × vEgo，R = 0.3 m/s²
 //   低速（vEgo ≤ 5 m/s）時 GPS 位置 / 航向更新不改 s（停車場、巷弄 GPS 飄移會把 s 拉歪）
 //   航向：車速 > 5 m/s 且 GPS 有 bearing 才更新（角度環繞處理）；第一次直接採用
@@ -91,6 +93,8 @@ class EkfParams {
     this.zuptSpeed = 0.3,
     this.outlierDistM = 30.0,
     this.outlierAccM = 10.0,
+    this.outlierGateSigma = 4.0,
+    this.outlierGateMinM = 15.0,
     this.resetAfterRejects = 3,
     this.maxDt = 0.5,
     this.maxPosStdM = 100.0,
@@ -137,6 +141,9 @@ class EkfParams {
   final double zuptSpeed;
   /// 異常值：和預測差距超過 [outlierDistM] 且 accuracy 超過 [outlierAccM] → 略過
   final double outlierDistM, outlierAccM;
+  /// 異常值（馬氏距離，不看回報精度）：和預測差距超過 [outlierGateMinM] 且
+  /// ix²/(Pxx+R) + iy²/(Pyy+R) > [outlierGateSigma]² → 略過（2026-12-14；0 = 關）
+  final double outlierGateSigma, outlierGateMinM;
   /// 連續略過幾筆 → 重設到 GPS
   final int resetAfterRejects;
   final double maxDt;
@@ -161,7 +168,8 @@ class EkfParams {
 class EkfGpsResult {
   const EkfGpsResult({required this.accepted, required this.reset, required this.init,
       this.along = double.nan, this.cross = double.nan, this.dist = double.nan, this.headingUsed = false,
-      this.lagSec = 0, this.speedUsed = false, this.turning = false, this.headingSigmaDeg = double.nan});
+      this.lagSec = 0, this.speedUsed = false, this.turning = false, this.headingSigmaDeg = double.nan,
+      this.stale = false, this.gated = false});
   /// 位置有沒有採用（異常值 = false）
   final bool accepted;
   /// 連續異常 → 重設
@@ -179,6 +187,10 @@ class EkfGpsResult {
   final bool turning;
   /// 這筆 GPS 航向用的標準差（度；沒用航向 = NaN）
   final double headingSigmaDeg;
+  /// 定位太舊（延遲 > [EkfParams.maxGpsAgeSec]）沒套用，也不算異常值
+  final bool stale;
+  /// 被馬氏距離把關擋下（[accepted] = false）
+  final bool gated;
 }
 
 class _Step {
@@ -301,6 +313,10 @@ class VehicleEkf {
     if (!lat.isFinite || !lon.isFinite) return const EkfGpsResult(accepted: false, reset: false, init: false);
     final acc = accuracy.isFinite && accuracy > 0 ? accuracy : 50.0;
     final sigma = math.max(acc / params.gpsAccToSigma, params.gpsMinSigma);
+    // 2026-12-14：太舊的定位不套用（原本延遲只限制到 2 秒，舊定位會被當成 2 秒前的套上去）
+    if (ageSec.isFinite && ageSec > params.maxGpsAgeSec) {
+      return const EkfGpsResult(accepted: false, reset: false, init: false, stale: true);
+    }
     if (!_init) {
       _initAt(lat, lon, sigma, acc, bearing, headingAccuracy, speedMs ?? _lastV, nowSec);
       return const EkfGpsResult(accepted: true, reset: false, init: true);
@@ -345,7 +361,13 @@ class VehicleEkf {
     var speedUsed = false;
     final turning = _turning(tm);
     var hdSigmaDeg = double.nan;
-    if (dist > params.outlierDistM && acc > params.outlierAccM) {
+    // 馬氏距離（每軸用 P + R，不算交叉項）：精度回報得再好，和預測差太多也不採用
+    final r2 = sigma * sigma;
+    final m2 = ix * ix / (_p[0] + r2) + iy * iy / (_p[5] + r2);
+    // 靜止時不把關：GPS 位置本來就不採用（靜止鎖定），停等時 GPS 慢慢飄 15 m 以上不該累積成重設
+    final gated = params.outlierGateSigma > 0 && v >= params.zuptSpeed && dist > params.outlierGateMinM &&
+        m2 > params.outlierGateSigma * params.outlierGateSigma;
+    if ((dist > params.outlierDistM && acc > params.outlierAccM) || gated) {
       accepted = false;
       _rejects++;
       if (_rejects >= params.resetAfterRejects) {
@@ -394,7 +416,8 @@ class VehicleEkf {
     _replay(k);
     _maybeResetOrigin();
     return EkfGpsResult(accepted: accepted, reset: false, init: false, along: along, cross: cross, dist: dist,
-        headingUsed: headingUsed, lagSec: lag, speedUsed: speedUsed, turning: turning, headingSigmaDeg: hdSigmaDeg);
+        headingUsed: headingUsed, lagSec: lag, speedUsed: speedUsed, turning: turning, headingSigmaDeg: hdSigmaDeg,
+        gated: gated);
   }
 
   /// 定位當下（[tm]）往前 [EkfParams.turnLookbackSec] 秒內有轉彎（|角速度| > [EkfParams.turnYawRate]）
@@ -706,6 +729,11 @@ GpsLagEstimate? estimateGpsLag(List<(double, double)> ego, List<(double, double)
 
 /// 道路比對用的位置來源（2026-12-13 第二步，v2.1.0）：平常用 EKF，EKF 不可靠時自動退回手機 GPS，恢復後自動切回。
 /// 有遲滯：切到 EKF 的條件比留在 EKF 嚴，避免在門檻附近來回切換。
+/// 2026-12-14（v2.1.1，外部審查後）：
+/// - 不只看 EKF 自己回報的標準差，也看這筆 GPS 和 EKF 預測差多遠（[update] 的 gpsDiffM）：
+///   切到 EKF 要 ≤ max([enterDiffM], 3 × 位置標準差)，在用 EKF 時 > max([leaveDiffM], 3 × 位置標準差) 或 GPS 被當成異常值才算不可靠
+/// - 連續 [confirmN] 筆才切：切到 EKF 要連續 N 筆都可靠；標準差或差距超標要連續 N 筆才退回。
+///   EKF 沒輸出、剛初始化 / 重設、航向失效、定位逾時（[markStale]）立刻退回，不等
 class EkfSourceSelector {
   EkfSourceSelector({
     this.warmupSec = 3.0,
@@ -713,6 +741,10 @@ class EkfSourceSelector {
     this.enterHdStdDeg = 8.0,
     this.leavePosStdM = 8.0,
     this.leaveHdStdDeg = 12.0,
+    this.enterDiffM = 15.0,
+    this.leaveDiffM = 25.0,
+    this.diffStdMult = 3.0,
+    this.confirmN = 2,
   });
   /// 初始化 / 重設後至少這麼久才用 EKF（剛重設時位置、航向都還沒收斂）
   final double warmupSec;
@@ -720,36 +752,72 @@ class EkfSourceSelector {
   final double enterPosStdM, enterHdStdDeg;
   /// 已經用 EKF：超過這個才退回 GPS
   final double leavePosStdM, leaveHdStdDeg;
+  /// GPS 與 EKF 預測的差距（m）：切到 EKF 要 ≤ max([enterDiffM], [diffStdMult] × 位置標準差)，
+  /// 在用 EKF 時超過 max([leaveDiffM], [diffStdMult] × 位置標準差) 算不可靠
+  final double enterDiffM, leaveDiffM, diffStdMult;
+  /// 連續幾筆才切換（只算有 GPS 的判斷）
+  final int confirmN;
 
   bool _useEkf = false;
+  int _streak = 0;
   bool get useEkf => _useEkf;
-  /// 最近一次判斷的原因：ok（用 EKF）/ none（EKF 還沒有輸出）/ init（剛初始化或重設）/ hd（航向還沒用 GPS 校正）/
-  /// pos_std / hd_std（標準差太大）
+  /// 最近一次判斷的原因：ok（可靠）/ none（EKF 還沒有輸出）/ init（剛初始化或重設）/ hd（航向還沒用 GPS 校正）/
+  /// pos_std / hd_std（標準差太大）/ gps_diff（和 GPS 差太遠）/ gps_rej（GPS 被當成異常值）/ stale（定位逾時）。
+  /// 和 [useEkf] 分開看：useEkf = false、why = ok 表示已可靠、還在等連續 N 筆；
+  /// useEkf = true、why = pos_std 等表示已超標、還在等連續 N 筆才退回
   String why = 'none';
 
-  /// [loc] = EKF 現在的輸出，[sinceInitSec] = [VehicleEkf.secondsSinceInit]；回傳 true = 用 EKF
-  bool update(FusedLocation? loc, double sinceInitSec) {
+  /// [loc] = EKF 現在的輸出，[sinceInitSec] = [VehicleEkf.secondsSinceInit]，
+  /// [gpsDiffM] = 這筆 GPS 和 EKF 預測差多遠（[EkfGpsResult.dist]；null / NaN = 不判斷），
+  /// [gpsRejected] = 這筆 GPS 被 EKF 當成異常值。回傳 true = 用 EKF
+  bool update(FusedLocation? loc, double sinceInitSec, {double? gpsDiffM, bool gpsRejected = false}) {
     final posMax = _useEkf ? leavePosStdM : enterPosStdM;
     final hdMax = _useEkf ? leaveHdStdDeg : enterHdStdDeg;
+    var hard = false;
     if (loc == null) {
       why = 'none';
+      hard = true;
     } else if (!(sinceInitSec >= warmupSec)) {
       why = 'init';
+      hard = true;
     } else if (!loc.headingValid) {
       why = 'hd';
+      hard = true;
     } else if (!(loc.posStdM <= posMax)) {
       why = 'pos_std';
     } else if (!(loc.headingStdDeg <= hdMax)) {
       why = 'hd_std';
+    } else if (gpsRejected) {
+      why = 'gps_rej';
+    } else if (gpsDiffM != null && gpsDiffM.isFinite &&
+        !(gpsDiffM <= math.max(_useEkf ? leaveDiffM : enterDiffM, diffStdMult * loc.posStdM))) {
+      why = 'gps_diff';
     } else {
       why = 'ok';
     }
-    _useEkf = why == 'ok';
+    final ok = why == 'ok';
+    if (hard) {
+      _useEkf = false;
+      _streak = 0;
+    } else if (ok == _useEkf) {
+      _streak = 0;
+    } else if (++_streak >= confirmN) {
+      _useEkf = ok;
+      _streak = 0;
+    }
     return _useEkf;
+  }
+
+  /// 定位逾時（GPS 斷訊）：立刻退回 GPS，原因記 stale（恢復後要重新連續 N 筆可靠才切回 EKF）
+  void markStale() {
+    _useEkf = false;
+    _streak = 0;
+    why = 'stale';
   }
 
   void reset() {
     _useEkf = false;
+    _streak = 0;
     why = 'none';
   }
 }

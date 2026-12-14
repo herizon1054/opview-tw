@@ -40,6 +40,10 @@
 //   比對時機不變（每筆精度合格的 GPS 定位）；EKF 位置是「現在」的位置（已補延遲），所以里程基準用現在的里程，
 //   GPS 位置則照舊扣掉定位到現在走的距離。
 //   記錄：exp.pos_src = ekf / gps、exp.pos_why = 選這個來源的原因（ok / init / hd / pos_std / hd_std / none）；
+// 2026-12-14（v2.1.1，外部審查後）：選來源的邏輯抽到 exp_position.dart（ExpPositionPicker，有單元測試）：
+//   也看這筆 GPS 和 EKF 預測差多遠（切到 EKF ≤ max(15 m, 3σ)、在用 EKF 時 > max(25 m, 3σ) 或 GPS 被當異常值算不可靠）、
+//   連續 2 筆才切；定位超過 3 秒沒更新 → 來源標成 gps、原因 stale；時間戳沒有比上一筆新的定位整筆跳過；
+//   EKF 另加馬氏距離把關、太舊（> 2 秒）的定位不套用（vehicle_ekf.dart）。pos_why 多 gps_diff / gps_rej / stale
 //   ekf_stats 多 src_ekf / src_gps（這 30 秒內各用幾次）；exp.ekf.way / sig_d 仍是每 0.5 秒用 EKF 另外比對的結果
 import 'dart:async';
 import 'dart:convert';
@@ -59,6 +63,7 @@ import 'package:opview/services/osm/osm_signals.dart';
 import 'package:opview/services/osm/osm_update.dart';
 import 'package:opview/services/osm/osm_exp_log.dart';
 import 'package:opview/services/osm/vehicle_ekf.dart';
+import 'package:opview/services/osm/exp_position.dart';
 
 class OsmExpState {
   const OsmExpState({this.running = false, this.sigM, this.centerM, this.kind, this.road = '', this.mode,
@@ -175,8 +180,9 @@ class OsmExpService {
   /// EKF 位置比對到的道路（每 0.5 秒記錄用；判斷用的是 [_match]）
   RoadMatch? _ekfMatch;
   /// 道路比對用 EKF 還是 GPS（自動切換）
-  final _src = EkfSourceSelector();
-  int _srcEkfN = 0, _srcGpsN = 0;
+  final _pos = ExpPositionPicker(fixStaleSec: fixStale.inMilliseconds / 1000);
+  EkfSourceSelector get _src => _pos.selector;
+  int _srcEkfN = 0, _srcGpsN = 0, _ekfStale = 0, _ekfGated = 0;
   // EKF 統計（每 gpsStatsEvery 一行）
   int _ekfUpd = 0, _ekfRej = 0, _ekfReset = 0, _ekfSpd = 0;
   /// 最近一次推算用的角速度（rad/s；記到 ekf_upd 看轉彎）
@@ -282,8 +288,8 @@ class OsmExpService {
     _lastTick = DateTime.now();
     _ekf.reset();
     _ekfMatch = null;
-    _src.reset();
-    _srcEkfN = _srcGpsN = 0;
+    _pos.reset();
+    _srcEkfN = _srcGpsN = _ekfStale = _ekfGated = 0;
     _lagEgo.clear();
     _lagGps.clear();
     if (log || collectOnly) {
@@ -352,8 +358,10 @@ class OsmExpService {
     if (_gpsLastArrive != null) _gpsGaps.add(arrive.difference(_gpsLastArrive!).inMilliseconds / 1000);
     _gpsLastArrive = arrive;
     _gpsN++;
+    // 2026-12-14：時間戳沒有比上一筆新（同一筆重送、時間倒退）→ 整筆跳過，EKF 也不更新
+    if (!_pos.acceptTimestamp(p.timestamp)) return;
     _gpsAges.add(arrive.difference(p.timestamp).inMilliseconds / 1000);
-    _ekfGps(p, arrive);
+    final gr = _ekfGps(p, arrive);
     if (!p.accuracy.isFinite || p.accuracy > gpsMaxAcc) {
       _gpsBadAcc++;
       return;
@@ -362,30 +370,20 @@ class OsmExpService {
     final now = DateTime.now();
     _fix = p;
     _fixAt = p.timestamp.isAfter(now) ? now : p.timestamp;
-    // 位置來源（v2.1.0）：EKF 可靠就用 EKF 的位置與航向，否則退回 GPS
+    // 位置來源（v2.1.0；v2.1.1 抽到 ExpPositionPicker）：EKF 可靠就用 EKF 的位置與航向（現在的位置，里程基準 = 現在），
+    // 否則退回 GPS（里程扣掉定位到現在走的距離）
     final tm = _mono();
-    final loc = _ekf.current(tm);
-    final useEkf = _src.update(loc, _ekf.secondsSinceInit(tm));
-    if (useEkf) {
+    final pos = _pos.pick(
+        ekf: _ekf.current(tm), sinceInitSec: _ekf.secondsSinceInit(tm), gps: gr,
+        gpsLat: p.latitude, gpsLon: p.longitude, gpsHeadingDeg: _heading,
+        odo: _odo, speedMs: _speed(), fixAgeSec: now.difference(_fixAt!).inMicroseconds / 1e6);
+    if (pos.fromEkf) {
       _srcEkfN++;
     } else {
       _srcGpsN++;
     }
-    final double lat, lon, odoAtFix;
-    final double? h;
-    if (useEkf) {
-      lat = loc!.lat;
-      lon = loc.lon;
-      h = loc.bearingDeg % 360;
-      odoAtFix = _odo; // EKF 已補延遲，是現在的位置
-    } else {
-      lat = p.latitude;
-      lon = p.longitude;
-      h = _heading;
-      // 定位當下的里程（定位有延遲：扣掉定位到現在走的距離）
-      final age = now.difference(_fixAt!).inMicroseconds / 1e6;
-      odoAtFix = _odo - _speed() * age.clamp(0.0, 5.0);
-    }
+    final lat = pos.lat, lon = pos.lon, odoAtFix = pos.odoAtFix;
+    final h = pos.headingDeg;
     if (h == null) {
       _known = false;
       _unknownWhy = 'heading';
@@ -467,7 +465,7 @@ class OsmExpService {
   }
 
   /// EKF 更新（影子）：每筆 GPS 都給（精度差的由 R 決定採信程度，不在這裡丟掉）
-  void _ekfGps(Position p, DateTime arrive) {
+  EkfGpsResult _ekfGps(Position p, DateTime arrive) {
     final age = arrive.difference(p.timestamp).inMicroseconds / 1e6;
     final hasBearing = p.speed.isFinite && p.speed > headingMinSpeed && p.heading.isFinite && p.heading >= 0;
     final r = _ekf.onGps(p.latitude, p.longitude, p.accuracy, hasBearing ? p.heading : null, _mono(),
@@ -479,10 +477,15 @@ class OsmExpService {
         _lagGps.removeAt(0);
       }
     }
-    if (r.init) return;
+    if (r.init) return r;
+    if (r.stale) {
+      _ekfStale++;
+      return r;
+    }
     _ekfUpd++;
     if (r.reset) _ekfReset++;
     if (!r.accepted) _ekfRej++;
+    if (r.gated) _ekfGated++;
     if (r.speedUsed) _ekfSpd++;
     final v = _speed();
     if (r.accepted && !r.reset && v > 8 && r.along.isFinite) {
@@ -495,11 +498,12 @@ class OsmExpService {
         'acc': _r(p.accuracy), 'age': _r(age), 'lag': _r(r.lagSec), 'v': _r(v), 'gps_spd': _r(p.speed),
         'hd': hasBearing ? _r(p.heading) : null, 'hd_acc': _r(p.headingAccuracy),
         'along': _r(r.along), 'cross': _r(r.cross), 'dist': _r(r.dist),
-        'ok': r.accepted, if (r.reset) 'reset': true, 'hd_used': r.headingUsed, 'spd_used': r.speedUsed,
+        'ok': r.accepted, if (r.reset) 'reset': true, if (r.gated) 'gated': true, 'hd_used': r.headingUsed, 'spd_used': r.speedUsed,
         'turn': r.turning, 'hd_sig': _r(r.headingSigmaDeg.isFinite ? r.headingSigmaDeg : null),
         'yaw': _r3(_lastYawForLog),
       });
     }
+    return r;
   }
 
   /// 每 30 秒一行 EKF 統計（和 GPS 統計同一時間）
@@ -519,17 +523,20 @@ class OsmExpService {
         '位置標準差 ${loc == null ? '-' : f(loc.posStdM)} m、航向標準差 ${loc == null ? '-' : f(loc.headingStdDeg)}°'
         '${loc != null && !loc.headingValid ? '（航向未校正）' : ''}；'
         '車速比例 ${loc == null ? '-' : loc.speedScale.toStringAsFixed(3)}（GPS 車速採用 $_ekfSpd 筆）；'
-        '道路比對用 EKF $_srcEkfN 次、GPS $_srcGpsN 次（目前 ${_src.useEkf ? 'EKF' : 'GPS，${_src.why}'}）；$estTxt');
+        '道路比對用 EKF $_srcEkfN 次、GPS $_srcGpsN 次（目前 ${_src.useEkf ? 'EKF' : 'GPS，${_src.why}'}）；'
+        '馬氏距離擋下 $_ekfGated 筆、太舊沒套用 $_ekfStale 筆、時間戳沒更新跳過 ${_pos.oldFixes} 筆；$estTxt');
     if (_logOpen) {
       OsmExpLog.instance.write('ekf_stats', {'s': secs, 'n': _ekfUpd, 'rej': _ekfRej, 'reset': _ekfReset,
         'along_med': _r(along), 'lag_med': _r(lag), 'cross_med': _r(cross), 'samples': _ekfAlong.length,
         'pos_std': _r(loc?.posStdM), 'hd_std': _r(loc?.headingStdDeg), 'hd_ok': loc?.headingValid,
         'lag_est': _r(est?.lagSec), 'lag_corr': _r(est?.corr), 'lag_n': est?.n, 'lag_ego_std': _r(est?.egoStd),
         'scale': _r3(loc?.speedScale), 'scale_std': _r3(_ekf.initialized ? _ekf.speedScaleSigma : null), 'spd_n': _ekfSpd,
-        'src_ekf': _srcEkfN, 'src_gps': _srcGpsN});
+        'src_ekf': _srcEkfN, 'src_gps': _srcGpsN, 'gated': _ekfGated, 'stale_fix': _ekfStale,
+        'old_fix': _pos.oldFixes});
     }
     _ekfUpd = _ekfRej = _ekfReset = _ekfSpd = 0;
-    _srcEkfN = _srcGpsN = 0;
+    _srcEkfN = _srcGpsN = _ekfStale = _ekfGated = 0;
+    _pos.oldFixes = 0;
     _ekfAlong.clear();
     _ekfLag.clear();
     _ekfCross.clear();
@@ -602,6 +609,8 @@ class OsmExpService {
     while (_odoHist.length > 60) {
       _odoHist.removeAt(0);
     }
+    // 2026-12-14：定位逾時 → 來源退回 GPS、原因 stale（斷訊時本來就不比對；這是讓狀態與紀錄不停在最後的值）
+    _pos.tick(_fixAt == null ? double.infinity : now.difference(_fixAt!).inMicroseconds / 1e6);
     if (_fixAt == null || now.difference(_fixAt!) > fixStale) {
       // 定位太舊：狀態顯示「定位太舊」；目前目標先照 comma 車速推算，超過 targetKeep 才放掉
       if (_fixAt == null || now.difference(_fixAt!) > targetKeep) _cur = null;
