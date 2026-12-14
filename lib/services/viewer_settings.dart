@@ -78,6 +78,8 @@ class ViewerSettings extends ChangeNotifier {
   bool floatStopGo = true;
   /// 車距下方顯示 TDX 事件標題
   bool floatTdx = true;
+  /// 瞄準鏡中間的圖示：car 原本小車（預設）/ peppa 小豬佩奇 / minion 小小兵 / nailong 奶龍（2026-12-14 自用）
+  String floatIcon = 'car';
   bool lineNotify = false; // 直向下方顯示 LINE 通知（需通知存取權）
   bool rainbowPath = false; // 彩虹模式：儀表介面的行駛路徑改為流動彩虹色
   bool hideHudCard = false; // 儀表介面不顯示儀表卡片（直向空間讓給 LINE / 停車）
@@ -145,6 +147,7 @@ class ViewerSettings extends ChangeNotifier {
     floatOpacity = (prefs.getDouble('viewer_float_opacity') ?? .9).clamp(.3, 1.0).toDouble();
     floatStopGo = prefs.getBool('viewer_float_stop_go') ?? true;
     floatTdx = prefs.getBool('viewer_float_tdx') ?? true;
+    floatIcon = _floatIconOf(prefs.getString('viewer_float_icon'));
     lineNotify = prefs.getBool('viewer_line_notify') ?? false;
     rainbowPath = prefs.getBool('viewer_rainbow_path') ?? false;
     hideHudCard = prefs.getBool('viewer_hide_hud_card') ?? false;
@@ -317,6 +320,10 @@ class ViewerSettings extends ChangeNotifier {
   void setFloatTdx(bool value) {
     floatTdx = value; _prefs?.setBool('viewer_float_tdx', value); notifyListeners();
   }
+  void setFloatIcon(String value) {
+    floatIcon = _floatIconOf(value); _prefs?.setString('viewer_float_icon', floatIcon); notifyListeners();
+  }
+  static String _floatIconOf(String? v) => const ['car', 'peppa', 'minion', 'nailong'].contains(v) ? v! : 'car';
   void setPip(bool value) {
     pictureInPicture = value; _prefs?.setBool('viewer_pip', value); notifyListeners();
   }

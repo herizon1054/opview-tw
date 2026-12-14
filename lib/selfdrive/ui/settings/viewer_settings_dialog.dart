@@ -425,6 +425,16 @@ const _helpFloatPermission = 'Android 規定 App 要在其他 App 上層顯示�
 const _helpFloatSize = '狙擊鏡的大小；旁邊的停等 / 起步圓與狙擊鏡一樣大。\n\n'
     '【選項】\n'
     '・小、中（預設）、大';
+const _helpFloatIcon = '鎖定前車時，狙擊鏡中間顯示的圖示。\n\n'
+    '【選項】\n'
+    '・原本小車（預設）：白色車尾\n'
+    '・小豬佩奇\n'
+    '・小小兵\n'
+    '・奶龍\n\n'
+    '【注意】\n'
+    '・角色圖疊在狙擊鏡上，會超出內圈\n'
+    '・沒有鎖定前車時不顯示圖示，只有中心一點\n'
+    '・20 公尺內狙擊鏡一樣變紅色，圖示不變';
 const _helpFloatOpacity = '整個懸浮窗的不透明度，數字越小越透明，可以看到下面導航畫面。\n\n'
     '【範圍】\n'
     '・30% ～ 100%（預設 90%）';
@@ -1520,6 +1530,8 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
             _choice<int>(context, indent: true, title: '大小', help: _helpFloatSize, value: settings.floatSize,
               options: [for (var i = 0; i < floatSizeLabels.length; i++) (i, floatSizeLabels[i])],
               onChanged: settings.setFloatSize),
+            _choice<String>(context, indent: true, title: '瞄準鏡圖示', help: _helpFloatIcon, value: settings.floatIcon,
+              options: floatIcons, onChanged: settings.setFloatIcon),
             _choice<int>(context, indent: true, title: '不透明度', help: _helpFloatOpacity,
               value: (settings.floatOpacity * 10).round(),
               options: [for (var i = 10; i >= 3; i--) (i, '${i * 10}%')],

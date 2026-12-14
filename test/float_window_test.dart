@@ -1,9 +1,13 @@
 // 懸浮窗（狙擊鏡，2026-12-10）：前車分級、車距文字、TDX 標題、狀態計算
+import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/services/float_window.dart';
 import 'package:opview/services/stop_go_alerts.dart';
 import 'package:opview/services/tdx/tdx_voice.dart' show TdxVoiceItem;
+import 'package:opview/services/viewer_settings.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 TdxVoiceItem _ev({String title = '', String desc = '', int? code}) =>
     TdxVoiceItem(id: 'x', code: code, title: title, desc: desc, d: 500);
@@ -72,5 +76,59 @@ void main() {
     const b = FloatState(lead: 1, dist: '30 m', tdx: '施工');
     expect(a, b);
     expect(a == const FloatState(lead: 2, dist: '30 m', tdx: '施工'), isFalse);
+  });
+
+  group('瞄準鏡圖示（小車 / 佩奇 / 小小兵 / 奶龍，2026-12-14）', () {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    setUp(() => SharedPreferences.setMockInitialValues({}));
+
+    test('預設原本小車，選了會記住，不認得的值退回小車', () async {
+      final s = ViewerSettings();
+      await s.load();
+      expect(s.floatIcon, 'car');
+      s.setFloatIcon('minion');
+      expect(s.floatIcon, 'minion');
+      s.setFloatIcon('nailong');
+      final again = ViewerSettings();
+      await again.load();
+      expect(again.floatIcon, 'nailong');
+      again.setFloatIcon('bogus');
+      expect(again.floatIcon, 'car');
+      expect([for (final o in floatIcons) o.$2], ['原本小車', '小豬佩奇', '小小兵', '奶龍']);
+      s.dispose(); again.dispose();
+    });
+
+    test('設定送到 Android 時帶 icon，換圖示會重送', () async {
+      final sent = <Map>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('org.dragonpilot.opview/system'), (call) async {
+        if (call.method == 'floatConfig') sent.add(call.arguments as Map);
+        return call.method == 'floatCanDraw' ? true : null;
+      });
+      addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(const MethodChannel('org.dragonpilot.opview/system'), null));
+      final st = ViewerSettings();
+      await st.load();
+      final ui = UIState();
+      FloatWindow.instance.configure(st, wanted: false, state: ui);
+      st.setFloatIcon('peppa');
+      FloatWindow.instance.configure(st, wanted: false, state: ui);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent.last['icon'], 'peppa');
+      expect(sent.length, greaterThanOrEqualTo(1));
+      st.dispose();
+    });
+
+    test('Android 圖片都在（佩奇、小小兵、奶龍）', () {
+      const dir = 'android/app/src/main/res/drawable-nodpi';
+      expect(File('$dir/float_peppa.png').lengthSync(), greaterThan(1000));
+      expect(File('$dir/float_minion.png').lengthSync(), greaterThan(1000));
+      expect(File('$dir/float_nailong.png').lengthSync(), greaterThan(1000));
+      expect(File('$dir/float_nailong.webp').existsSync(), isFalse);
+      final kt = File('android/app/src/main/kotlin/org/dragonpilot/opview/OpviewFloatWindow.kt').readAsStringSync();
+      expect(kt, contains('R.drawable.float_peppa'));
+      expect(kt, contains('R.drawable.float_nailong'));
+      expect(kt, contains('R.drawable.float_minion'));
+    });
   });
 }

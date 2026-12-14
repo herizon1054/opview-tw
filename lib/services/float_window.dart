@@ -2,7 +2,8 @@
 //
 // 離開 opview 畫面（切到導航等其他 App）時，Android 端（OpviewFloatWindow.kt）在所有 App 上層畫一顆狙擊鏡。
 // 這裡負責：
-//   ・設定（floatConfig）：要不要顯示（設定開啟且在 opview 畫面）、大小、不透明度、介面主色、停等起步 / TDX 開關
+//   ・設定（floatConfig）：要不要顯示（設定開啟且在 opview 畫面）、大小、不透明度、介面主色、停等起步 / TDX 開關、
+//     瞄準鏡圖示（原本小車 / 小豬佩奇 / 小小兵 / 奶龍）
 //   ・狀態（floatState）：每 100 ms 從 UIState 算一次，有變化才送
 //       lead  0 未鎖定（白色、沒有小車）/ 1 已鎖定（介面主色＋白色小車）/ 2 車距 < 20 m（紅色，寫死）
 //       dist  車距文字（狙擊鏡正下方），沒有前車為「-- m」
@@ -29,6 +30,13 @@ const floatCloseDist = 20.0;
 /// 大小（狙擊鏡直徑 dp）：小 / 中 / 大
 const floatSizes = [56.0, 68.0, 84.0];
 const floatSizeLabels = ['小', '中', '大'];
+
+/// 瞄準鏡中間的圖示（鎖定前車時顯示；2026-12-14 自用）：id、名稱
+///   car 原本白色小車 / peppa 小豬佩奇 / minion 小小兵 / nailong 奶龍（全身）
+/// 圖片在 android/app/src/main/res/drawable-nodpi/（float_peppa.png、float_minion.png、float_nailong.png）
+const floatIcons = <(String, String)>[
+  ('car', '原本小車'), ('peppa', '小豬佩奇'), ('minion', '小小兵'), ('nailong', '奶龍'),
+];
 
 /// 懸浮窗狀態（純資料，方便測試）
 @immutable
@@ -143,6 +151,7 @@ class FloatWindow {
       'accent': UiPalette.current.accent.toARGB32(),
       'stopGo': st.floatStopGo,
       'tdx': st.floatTdx,
+      'icon': st.floatIcon,
     };
     if (!mapEquals(cfg, _sentConfig)) {
       _sentConfig = cfg;

@@ -3,6 +3,8 @@ package org.dragonpilot.opview
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
@@ -30,6 +32,12 @@ import kotlin.math.max
  * 離開 opview 畫面（切到導航等其他 App）時，在所有 App 上層顯示一顆可拖曳的狙擊鏡：
  *   ・未鎖定前車：白色狙擊鏡、中心一點，沒有小車
  *   ・已鎖定前車：狙擊鏡改介面主色（顯示設定的介面配色），中間白色小車（刻度畫在車上，會切過車身）
+ *     2026-12-14（自用）：中間的圖示可改「小豬佩奇」「小小兵」或「奶龍」（顯示設定 → 離開 App 時 → 懸浮窗 → 瞄準鏡圖示）
+ *       佩奇：res/drawable-nodpi/float_peppa.png（去背，頭＋上半身大頭版、下緣與右緣淡出、256 px）
+ *       小小兵：res/drawable-nodpi/float_minion.png（站姿那張去背，頭貼、下緣漸漸透明、高 256 px）
+ *       奶龍：res/drawable-nodpi/float_nailong.png（站姿那張去背，半身：頭到肚子上半、下緣漸漸透明、高 256 px）
+ *       都不裁圓，疊在狙擊鏡上、可以超出內圈（使用者：圖片不要被內圈限制住），不超過外框
+ *       刻度一樣畫在圖上面；沒鎖定前車時不畫圖示（同原本小車）
  *   ・車距 < 20 m（寫死，Dart 端判斷）：狙擊鏡改紅色，車距紅字
  *   ・車距寫在狙擊鏡正下方；TDX 事件標題（掉落物 / 天氣異常 / 施工 / 道路管制…）在車距下方
  *   ・停等計時、前車起步、綠燈起步：狙擊鏡旁邊同尺寸的圓，畫法與 lib/selfdrive/ui/onroad/stop_go_overlay.dart 相同
@@ -96,6 +104,11 @@ class OpviewFloatWindow(private val ctx: Context) {
     private var accent = 0xFF61E3D4.toInt()
     private var showStopGo = true
     private var showTdx = true
+    /** 瞄準鏡中間的圖示："car"（原本小車）/ "peppa"（小豬佩奇）/ "minion"（小小兵）/ "nailong"（奶龍半身） */
+    private var icon = "car"
+    private var peppaBmp: Bitmap? = null
+    private var minionBmp: Bitmap? = null
+    private var nailongBmp: Bitmap? = null
 
     // ---- 狀態（Dart：floatState）----
     /** 0 = 未鎖定、1 = 已鎖定、2 = 車距 < 20 m */
@@ -126,6 +139,7 @@ class OpviewFloatWindow(private val ctx: Context) {
         accent = (m["accent"] as? Number)?.toInt() ?: accent
         showStopGo = m["stopGo"] as? Boolean ?: true
         showTdx = m["tdx"] as? Boolean ?: true
+        icon = (m["icon"] as? String)?.takeIf { it == "peppa" || it == "minion" || it == "nailong" } ?: "car"
         if (!wanted) hide()
         view?.let { it.alpha = opacity; relayout() }
     }
@@ -169,6 +183,23 @@ class OpviewFloatWindow(private val ctx: Context) {
         try { wm.removeView(v) } catch (_: Exception) {}
         view = null
         lp = null
+        // 收起時放掉圖示，下次顯示再讀
+        peppaBmp = null
+        minionBmp = null
+        nailongBmp = null
+    }
+
+    /** 讀圖示（第一次畫到時才讀；讀失敗回 null，退回畫原本小車） */
+    private fun iconBitmap(): Bitmap? {
+        fun load(id: Int): Bitmap? = try {
+            BitmapFactory.decodeResource(ctx.resources, id, BitmapFactory.Options().apply { inScaled = false })
+        } catch (_: Throwable) { null }
+        return when (icon) {
+            "peppa" -> peppaBmp ?: load(R.drawable.float_peppa).also { peppaBmp = it }
+            "minion" -> minionBmp ?: load(R.drawable.float_minion).also { minionBmp = it }
+            "nailong" -> nailongBmp ?: load(R.drawable.float_nailong).also { nailongBmp = it }
+            else -> null
+        }
     }
 
     // ---- 版面 ----
@@ -241,6 +272,7 @@ class OpviewFloatWindow(private val ctx: Context) {
         }
         private val path = Path()
         private val rect = RectF()
+        private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private val ui = Handler(Looper.getMainLooper())
         private var frame = 0
         private var pulsing = false
@@ -356,7 +388,7 @@ class OpviewFloatWindow(private val ctx: Context) {
             stroke.color = color
             stroke.strokeWidth = sw
             cv.drawCircle(cx, cy, 24 * u, stroke)
-            if (lead != 0) drawCar(cv, cx, cy, u)
+            if (lead != 0 && !drawIcon(cv, cx, cy, u)) drawCar(cv, cx, cy, u)
             // 刻度（畫在車子上面，會切過車身）：離中心 12 ～ 28
             stroke.strokeCap = Paint.Cap.BUTT
             cv.drawLine(cx, cy - 28 * u, cx, cy - 12 * u, stroke)
@@ -367,6 +399,20 @@ class OpviewFloatWindow(private val ctx: Context) {
                 fill.color = Color.WHITE
                 cv.drawCircle(cx, cy, 2 * u, fill)
             }
+        }
+
+        /**
+         * 佩奇 / 小小兵 / 奶龍：不裁圓，照比例畫在狙擊鏡中央，可以超出內圈（內圈半徑 24、外框約 33）。
+         * 高度（設計稿單位）：佩奇 48（大頭版）、小小兵 46（頭貼，12-14 縮小一點）、奶龍 50（半身）。
+         * 刻度之後畫在上面。選原本小車、或圖讀不到時回 false，改畫小車。
+         */
+        private fun drawIcon(cv: Canvas, cx: Float, cy: Float, u: Float): Boolean {
+            val bmp = iconBitmap() ?: return false
+            val h = when (icon) { "peppa" -> 48f; "minion" -> 46f; else -> 50f } * u
+            val w = h * bmp.width / bmp.height
+            rect.set(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+            cv.drawBitmap(bmp, null, rect, bmpPaint)
+            return true
         }
 
         /** 白色小車（車尾），以狙擊鏡中心為原點、u = 設計稿 1 單位 */
