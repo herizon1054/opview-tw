@@ -638,7 +638,8 @@ class ExpDecider {
       {String? targetId, bool stacked = false, bool camera = false, double limitKph = maxKph}) {
     final enter = enterM(v, profile: profile);
     // 已進入：維持到通過 passM（只限同一個目標）；未進入或換了目標：距離 <= 進入距離
-    final same = active && targetId != null && targetId == activeId;
+    //   沒給 targetId（null == null）維持原本行為；服務端只有在 d 也是 null 時才會傳 null
+    final same = active && targetId == activeId;
     final osm = d != null && d >= -passM && (same || d <= enter);
     final cand = stacked ? osm && (camera || v * 3.6 < stackedOsmKph) : osm;
     lastCamera = stacked && camera;

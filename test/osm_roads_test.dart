@@ -135,6 +135,39 @@ void main() {
     }
     expect(d.command, isNull);
   });
+  test('換目標要重新符合進入距離（2026-12-16）：通過號誌後下一個很遠 → 交回 comma；很近 → 無縫接續', () {
+    // 號誌 A 在 100 m、B 在 100 + gap；跟 osm_exp_service.dart 一樣：通過 A 12 m 後丟掉 A、目標改成 B
+    // 回傳：進入後第一次交回 comma 時已經過 A 多遠（m）；一路維持到 B = null
+    double? release(double gap, {double kph = 50}) {
+      final x = ExpDecider()..profile = 'short';
+      final v = kph / 3.6;
+      var odo = 0.0;
+      var entered = false;
+      while (odo < 100 + gap) {
+        odo += v * .05;
+        final dA = 100 - odo;
+        final (id, d) = dA >= -12 ? ('A', dA) : ('B', 100 + gap - odo);
+        x.update(.05, d, v, targetId: id);
+        if (x.command != null) entered = true;
+        if (entered && x.command == null) return -dA;
+      }
+      return null;
+    }
+    expect(release(600), closeTo(17.4, .5)); // 下一個號誌 600 m：通過 A 約 17 m 交回（原本一路維持到 B）
+    expect(release(200), closeTo(17.4, .5));
+    expect(release(60), isNull); // 下一個號誌在進入距離內（換目標時 48 m）：無縫接續
+    final x = ExpDecider()..profile = 'short';
+    for (var k = 0; k < 20; k++) {
+      x.update(.05, 50, 50 / 3.6, targetId: 'A');
+    }
+    expect(x.activeId, 'A');
+    for (var k = 0; k < 20; k++) {
+      x.update(.05, 50, 30 / 3.6, targetId: 'A'); // 同一個目標、減速：維持
+    }
+    expect(x.command, 'blended');
+    x.reset();
+    expect(x.activeId, isNull);
+  });
   test('上下重疊 / 相鄰：OSM 距離，>= 70 km/h 要相機確認（2026-12-09）', () {
     String? run({double? d, required double kph, bool stacked = false, bool camera = false}) {
       final x = ExpDecider()..profile = 'short';
