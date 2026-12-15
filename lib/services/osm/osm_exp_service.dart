@@ -729,7 +729,7 @@ class OsmExpService {
     // 暫停掃描：已確認路口，或車速 >= 相機目標的上限（模型不釋放）
     od.signalPaused = _camConf != null || camFast;
     // 重疊 / 相鄰道路：照 OSM 距離，>= 70 km/h 要相機確認過（ExpDecider.stackedOsmKph）
-    _decider.update(dt, d, v, stacked: (_stacked || _adjacent > 0) && _known, camera: _camera, limitKph: limit);
+    _decider.update(dt, d, v, targetId: t?.id, stacked: (_stacked || _adjacent > 0) && _known, camera: _camera, limitKph: limit);
     // 2026-12-08 第三版：只送 E2E（'blended'）或不介入（null）——遠離路口交回 comma 的 long_blend.py / AEM 判斷
     final cmd = _decider.command;
     final changed = cmd != _lastCmd;
@@ -1007,7 +1007,7 @@ class OsmExpService {
         'kind': kindName(t.kind), 'road': t.road, 'src': t.src, 'hold': identical(t, _hold),
       },
       'enter_m': _r(ExpDecider.enterM(v, profile: _decider.profile)), 'enter_profile': _decider.profile, 'cmd': cmd, 'why': _decider.why,
-      'active': _decider.active, 'speed_ok': _decider.speedOk,
+      'active': _decider.active, 'active_id': _decider.activeId, 'speed_ok': _decider.speedOk,
       'http': result,
     });
   }

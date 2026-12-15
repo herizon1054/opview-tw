@@ -566,6 +566,9 @@ class OsmRoads {
 ///   目標：有號誌的路口 / 號誌（路口號誌、行人穿越號誌、平交道）；沒標號誌的路口要相機確認看到號誌才算（osm_exp_service.dart）
 ///   進入：距離 <= 進入距離，依車速直線插值 40 km/h ～ 90 km/h（設定三段：短 30～150 m、中 40～160 m（預設）、長 50～170 m）
 ///   維持：進入後一直維持到通過 [passM]（10 m；中途不因車速變慢、進入距離變短而解除）
+///     2026-12-16 修正：「已進入就維持」只對進入時的同一個目標有效。原本通過號誌 12 m 後目標換成下一個號誌，
+///     active 仍為 true，E2E 會一路維持到下一個號誌（不管多遠，車速 > 約 14.4 km/h 時防彈跳救不回來）。
+///     現在目標換了要重新符合「距離 <= 進入距離」：下一個號誌很近 → 無縫接續；很遠 → 0.5 s 後交回 comma
 ///   解除：通過 [passM]、或前方目標消失（比對不到道路等）→ 交回 comma 自己的判斷（sunnypilot long_blend.py / AEM）
 ///   車速上限 [limitKph]（一般 80；省道上的號誌 / 平交道 90）以上不進入、已進入則解除
 ///   防彈跳：進入 / 解除都要連續 0.5 s
@@ -605,6 +608,8 @@ class ExpDecider {
   double _spT = 0;
   /// 這一次是相機看到號誌（log）
   bool lastCamera = false;
+  /// 2026-12-16：目前「維持中」的目標 id（只有這個目標能用 active 維持；換目標要重新符合進入距離）
+  String? activeId;
 
   /// 進入距離（m）：車速（m/s）線性插值 [enterKph] → [enterProfiles]，兩端夾住
   static double enterM(double v, {String profile = defaultProfile}) {
@@ -623,15 +628,18 @@ class ExpDecider {
 
   void reset() {
     active = _pending = false;
+    activeId = null;
     _pendingT = _spT = 0;
     speedOk = _spPending = true;
   }
 
-  /// [d]：到路口 / 號誌的距離（推算到現在；通過後為負；沒有 = null）；[v]：m/s
-  void update(double dt, double? d, double v, {bool stacked = false, bool camera = false, double limitKph = maxKph}) {
+  /// [d]：到路口 / 號誌的距離（推算到現在；通過後為負；沒有 = null）；[v]：m/s；[targetId]：目前目標的 id
+  void update(double dt, double? d, double v,
+      {String? targetId, bool stacked = false, bool camera = false, double limitKph = maxKph}) {
     final enter = enterM(v, profile: profile);
-    // 已進入：維持到通過 passM；未進入：距離 <= 進入距離
-    final osm = d != null && d >= -passM && (active || d <= enter);
+    // 已進入：維持到通過 passM（只限同一個目標）；未進入或換了目標：距離 <= 進入距離
+    final same = active && targetId != null && targetId == activeId;
+    final osm = d != null && d >= -passM && (same || d <= enter);
     final cand = stacked ? osm && (camera || v * 3.6 < stackedOsmKph) : osm;
     lastCamera = stacked && camera;
     if (cand == _pending) {
@@ -641,6 +649,12 @@ class ExpDecider {
       _pendingT = 0;
     }
     if (_pending != active && _pendingT >= confirmS - 1e-6) active = _pending;
+    // 維持中的目標：進入時記下；維持中換了目標而且新目標已在進入距離內（cand 成立）→ 改記新目標；解除時清掉
+    if (!active) {
+      activeId = null;
+    } else if (activeId == null || (cand && targetId != activeId)) {
+      activeId = targetId;
+    }
     final c = v * 3.6 < limitKph;
     if (c == _spPending) {
       _spT += dt;
