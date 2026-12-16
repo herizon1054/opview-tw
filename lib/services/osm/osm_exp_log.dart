@@ -1,12 +1,17 @@
 // 動態E2E模式-OSM判定的判斷記錄（2026-12-08）
 //
 // 設定「記錄判斷資料」或「只收集資料」開啟時，每次功能啟動（進入道路畫面、連上 comma）建立一個資料夾：
-//   手機 Android/data/org.dragonpilot.opview/files/osm_logs/<開始時間>/exp.jsonl（每行一筆 JSON，最多保留 [keepSessions] 次）
+//   手機 Android/data/org.dragonpilot.opview/files/osm_logs/<開始時間>/<開始時間>.jsonl（每行一筆 JSON）
+// 2026-12-16（依使用者）：
+//   - 檔名改成跟資料夾同名（例 20261216-113000/20261216-113000.jsonl），貼給 AI 時才分得出是哪一趟；
+//     舊的 exp.jsonl 照樣列出、分享（分享時 zip 內一樣改名成 <開始時間>.jsonl）。
+//   - 只保留 3 天（[retention]，原本是保留 30 次）：開 App、開始記錄、打開分享清單時清掉開始時間超過 3 天的資料夾
+//     （記錄中的那一次不刪）。
 // 分享（2026-12-10 依使用者）：顯示設定 → 帳號與工具 →「OSM 判定記錄」選幾次記錄，打包成 zip
 //   （Android 10 以上存到「下載/opview/opview-osm-*.zip」再開分享選單；見 MainActivity.shareZip）。
 //   也可以用檔案管理員或 USB 從上面的資料夾取出。
 //
-// exp.jsonl 的 type（時間 t 一律是手機 epoch 毫秒）：
+// 記錄檔（<開始時間>.jsonl，舊版叫 exp.jsonl）的 type（時間 t 一律是手機 epoch 毫秒）：
 //   session  開始：道路 / 號誌資料筆數與 OSM 日期、設定
 //   exp      每 0.5 秒：GPS、車速、方向盤、比對到的道路（名稱、等級、高度層、上下重疊、分數）、TDX 提示、
 //            前方目標（到號誌 / 路口中心距離、種類、來源）、會送的指令、判斷狀態、相機狀態、HTTP 結果
@@ -25,13 +30,19 @@ class OsmLogSession {
   /// 資料夾名稱 yyyyMMdd-HHmmss
   final String name;
   final String dirPath;
-  /// exp.jsonl 位元組數
+  /// 記錄檔位元組數
   final int bytes;
   /// 正在記錄中
   final bool active;
-  const OsmLogSession(this.name, this.dirPath, this.bytes, {this.active = false});
+  /// 記錄檔名（新版 `<name>.jsonl`；舊版 `exp.jsonl`）
+  final String fileName;
+  const OsmLogSession(this.name, this.dirPath, this.bytes, {this.active = false, String? fileName})
+      : fileName = fileName ?? '$name.jsonl';
 
-  String get filePath => '$dirPath/exp.jsonl';
+  String get filePath => '$dirPath/$fileName';
+
+  /// 分享 zip 裡的檔名：一律 <開始時間>.jsonl（舊版 exp.jsonl 也改名），解壓後每趟檔名都不同
+  String get shareName => '$name.jsonl';
 
   /// 顯示用：12/10 20:30:38
   String get label {
@@ -48,8 +59,22 @@ class OsmExpLog {
   OsmExpLog._();
   static final instance = OsmExpLog._();
 
-  /// 最多保留幾次的記錄（舊的自動刪除）
-  static const keepSessions = 30;
+  /// 記錄保留多久（開始時間超過就刪；2026-12-16 依使用者由「30 次」改成 3 天）
+  static const retention = Duration(days: 3);
+
+  /// 舊版記錄檔名（2026-12-16 前）
+  static const legacyFileName = 'exp.jsonl';
+
+  /// 資料夾 [name] 的記錄檔名
+  static String fileNameFor(String name) => '$name.jsonl';
+
+  /// 資料夾名稱 yyyyMMdd-HHmmss → 開始時間（手機當地時間）；格式不對回 null
+  static DateTime? startTimeOf(String name) {
+    final m = RegExp(r'^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$').firstMatch(name);
+    if (m == null) return null;
+    int g(int i) => int.parse(m[i]!);
+    return DateTime(g(1), g(2), g(3), g(4), g(5), g(6));
+  }
 
   IOSink? _sink;
   Directory? _dir;
@@ -84,25 +109,47 @@ class OsmExpLog {
       final d = Directory('${r.path}/${_stamp(DateTime.now())}');
       await d.create(recursive: true);
       _dir = d;
-      _sink = File('${d.path}/exp.jsonl').openWrite(mode: FileMode.append);
+      final name = d.uri.pathSegments.where((x) => x.isNotEmpty).last;
+      _sink = File('${d.path}/${fileNameFor(name)}').openWrite(mode: FileMode.append);
       _lines = 0;
       write('session', meta);
       debugPrint('[opview] OSM 實驗模式記錄：${d.path}');
-      unawaited(_prune(r));
+      unawaited(prune(r, DateTime.now(), keepPath: d.path));
     } catch (e) {
       debugPrint('[opview] OSM 實驗模式記錄無法建立：$e');
       _sink = null;
     }
   }
 
-  Future<void> _prune(Directory r) async {
+  /// 開 App 時呼叫：清掉超過 3 天的記錄（沒有外部儲存或沒有記錄就什麼都不做）
+  static Future<void> pruneOld() async {
     try {
-      final dirs = (await r.list().toList()).whereType<Directory>().toList()
-        ..sort((a, b) => a.path.compareTo(b.path));
-      for (var i = 0; i < dirs.length - keepSessions; i++) {
-        await dirs[i].delete(recursive: true);
+      final r = await root();
+      if (r == null || !await r.exists()) return;
+      await prune(r, DateTime.now(), keepPath: instance.sessionPath);
+    } catch (_) {}
+  }
+
+  /// 刪掉 [r] 底下開始時間早於 [now] − [retention] 的記錄資料夾；回傳刪掉的資料夾名稱。
+  /// 開始時間看資料夾名稱（yyyyMMdd-HHmmss）；名稱不是這個格式的看資料夾修改時間。
+  /// [keepPath]（記錄中的那一次）一律不刪。
+  @visibleForTesting
+  static Future<List<String>> prune(Directory r, DateTime now, {String? keepPath}) async {
+    final cutoff = now.subtract(retention);
+    final removed = <String>[];
+    try {
+      for (final d in (await r.list().toList()).whereType<Directory>()) {
+        if (keepPath != null && d.path == keepPath) continue;
+        final name = d.uri.pathSegments.where((x) => x.isNotEmpty).last;
+        final t = startTimeOf(name) ?? (await d.stat()).modified;
+        if (!t.isBefore(cutoff)) continue;
+        try {
+          await d.delete(recursive: true);
+          removed.add(name);
+        } catch (_) {}
       }
     } catch (_) {}
+    return removed;
   }
 
   /// 寫一行
@@ -117,18 +164,27 @@ class OsmExpLog {
     }
   }
 
-  /// 所有記錄（新的在前；沒有 exp.jsonl 的資料夾略過）
+  /// 所有記錄（新的在前；先清掉超過 3 天的；沒有記錄檔的資料夾略過）
   static Future<List<OsmLogSession>> sessions() async {
     final r = await root();
     if (r == null || !await r.exists()) return const [];
-    final cur = instance.sessionPath;
+    await prune(r, DateTime.now(), keepPath: instance.sessionPath);
+    return list(r, activePath: instance.sessionPath);
+  }
+
+  /// [r] 底下的記錄（新的在前）：記錄檔找 <資料夾名稱>.jsonl，沒有再找舊版 exp.jsonl
+  @visibleForTesting
+  static Future<List<OsmLogSession>> list(Directory r, {String? activePath}) async {
     final out = <OsmLogSession>[];
     try {
       for (final d in (await r.list().toList()).whereType<Directory>()) {
-        final f = File('${d.path}/exp.jsonl');
-        if (!await f.exists()) continue;
-        out.add(OsmLogSession(d.uri.pathSegments.where((x) => x.isNotEmpty).last, d.path, await f.length(),
-            active: d.path == cur));
+        final name = d.uri.pathSegments.where((x) => x.isNotEmpty).last;
+        for (final fn in [fileNameFor(name), legacyFileName]) {
+          final f = File('${d.path}/$fn');
+          if (!await f.exists()) continue;
+          out.add(OsmLogSession(name, d.path, await f.length(), active: d.path == activePath, fileName: fn));
+          break;
+        }
       }
     } catch (_) {}
     out.sort((a, b) => b.name.compareTo(a.name));
@@ -137,7 +193,7 @@ class OsmExpLog {
 
   static const _logChannel = MethodChannel('org.dragonpilot.opview/log');
 
-  /// 把選的記錄打包成 zip 分享（zip 內為 <開始時間>/exp.jsonl）；回傳給設定畫面顯示的結果
+  /// 把選的記錄打包成 zip 分享（zip 內為 <開始時間>.jsonl，不分資料夾）；回傳給設定畫面顯示的結果
   Future<String> share(List<OsmLogSession> list) async {
     if (list.isEmpty) return '沒有選擇記錄';
     // 記錄中的那一次：先寫入磁碟，分享到目前為止的內容
@@ -149,7 +205,7 @@ class OsmExpLog {
     try {
       final r = await _logChannel.invokeMethod<String>('shareZip', {
         'files': [for (final x in list) x.filePath],
-        'entries': [for (final x in list) '${x.name}/exp.jsonl'],
+        'entries': [for (final x in list) x.shareName],
         'name': name,
       }) ?? 'error';
       if (r.startsWith('ok:')) return '已存到 ${r.substring(3)}，並開啟分享';

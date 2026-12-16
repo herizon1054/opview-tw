@@ -10,10 +10,17 @@
 //   每一段線段找 [OsmCameras.nearM] 內的測速點（投影在線段上）：
 //   - 有方向（bearing_deg >= 0）：和這段的行進方向差 <= [OsmCameras.headingTolDeg] 才算（對向車道的不算）
 //   - 雙向 / 未知方向：都算
-//   - 測速點標 freeway（國道 / 快速道路）但這段不是 motorway / trunk（含 _link）→ 不算（高架上的測速不讓底下平面道路觸發）
-//   - 這段是高架 / 橋（高度層 > 0）但測速點沒標 freeway → 不算（底下平面道路的測速不讓高架觸發；
-//     代價：OSM 來源的測速點（freeway 一律 false）在橋上不會觸發）
-//   - limit_kph = 0（不知道速限）不算
+//   - 測速點標 freeway（國道 / 快速道路）但這段不是 motorway / trunk（含 _link），而且測速點 [nearM] 內有
+//     motorway / trunk → 不算（高架上的測速不讓底下平面道路觸發）
+//   - 這段是高架 / 橋（高度層 > 0）但測速點沒標 freeway，而且測速點 [nearM] 內有平面 / 地下道路（高度層 <= 0）
+//     → 不算（底下平面道路的測速不讓高架觸發）
+//   2026-12-16 用 opview-osm 實際發佈的 tw_cameras.json.gz（2483 筆）驗證後放寬：原本上面兩條不看附近有沒有別的道路，
+//     結果 42 支標 freeway 的（台 61 / 68 / 82 線在 OSM 標成 primary 的路段）、73 支在一般橋上的（含所有 OSM 來源的）
+//     永遠不會觸發；改成附近真的有另一層道路才排除。「只在國道 / 快速道路」模式下，非 motorway / trunk 的路段
+//     也會找標 freeway 的測速點（警政署把台 61 等快速公路標成 freeway）
+//   - limit_kph = 0（不知道速限）：改用測速點所在道路的 OSM maxspeed（[CameraAhead.limitKph]、limitFromRoad）；
+//     道路也沒標才不算（實際資料 394 支沒速限，全是 OSM 來源，約 230 支補得到）
+//   - 區間長度超過 [maxSectionM] 視為資料錯誤，當定點處理（實際資料有一支台 61 線 148.1 km）
 // 判斷（CameraDecider）：
 //   超速容許值（同日第三版依使用者：「測速照相設定加入車速超速誤差值 +10～−10，以 5 為單位，+5 就是可以容許車速高於測速 +5 km」）：
 //     觸發速度 = 測速點速限 ＋ 容許值（−10 / −5 / 0 / +5 / +10，預設 0），提前距離公式裡「減到速限」也改成減到觸發速度
@@ -69,7 +76,10 @@ class SpeedCamera {
   final bool freeway;
   final String road;
 
-  bool get isSection => type == 2 && sectionLenM > 0;
+  /// 區間測速最長幾公尺（超過視為資料錯誤，當定點；台灣最長的區間約 13 km）
+  static const maxSectionM = 20000.0;
+
+  bool get isSection => type == 2 && sectionLenM > 0 && sectionLenM <= maxSectionM;
 
   static SpeedCamera? fromJson(Object? o) {
     if (o is! Map) return null;
@@ -85,8 +95,13 @@ class SpeedCamera {
 
 /// 前方測速點
 class CameraAhead {
-  const CameraAhead(this.cam, this.d, this.off, this.way, {this.fast = false});
+  CameraAhead(this.cam, this.d, this.off, this.way, {this.fast = false, int? limitKph})
+      : limitKph = limitKph ?? cam.limitKph;
   final SpeedCamera cam;
+  /// 用來判斷的速限（km/h）：測速點的 limit_kph；資料沒有（0）時用所在道路的 OSM maxspeed
+  final int limitKph;
+  /// 速限取自道路 maxspeed（測速點資料沒有速限）
+  bool get limitFromRoad => cam.limitKph <= 0;
   /// 沿道路到測速點的距離（m，從比對位置）
   final double d;
   /// 測速點在國道 / 快速道路（motorway / trunk 含 _link，或資料標 freeway）——決定提前距離上限
@@ -107,6 +122,9 @@ class OsmCameras {
   final List<SpeedCamera> cameras;
   final String generatedAt;
   final _grid = <int, List<int>>{};
+  /// 每支測速點附近有沒有 motorway / trunk、平面 / 地下道路（算一次記下來；換道路資料要用新的 OsmCameras）
+  final _nearFast = <int, bool>{}, _nearGround = <int, bool>{};
+  OsmRoads? _nearRoads;
 
   /// 格子約 220 m（0.002°）
   static const _cellDeg = 0.002;
@@ -156,10 +174,14 @@ class OsmCameras {
   /// 從比對位置 [m] 沿道路往前 [maxM] 內最近的測速點（規則見檔頭）；[fastOnly] = 只找國道 / 快速道路上的
   CameraAhead? ahead(OsmRoads roads, RoadMatch m, {double maxM = searchM, bool fastOnly = false, int maxHops = 10}) {
     CameraAhead? best;
+    if (!identical(_nearRoads, roads)) {
+      _nearRoads = roads;
+      _nearFast.clear();
+      _nearGround.clear();
+    }
     roads.walkAhead(m, maxM, maxHops, (w, seg, dr, d0, len) {
       if (best != null && d0 > best!.d) return true;
       final fast = _fastClasses.contains(roads.wayClass(w));
-      if (fastOnly && !fast) return false;
       // 高架 / 橋（高度層 > 0）上只算標 freeway 的測速點（底下平面道路的測速點離高架常只有幾公尺）
       final up = roads.level(w) > 0;
       final la1 = roads.ptLat(seg), lo1 = roads.ptLon(seg), la2 = roads.ptLat(seg + 1), lo2 = roads.ptLon(seg + 1);
@@ -176,9 +198,11 @@ class OsmCameras {
         for (var cx = cx0; cx <= cx1; cx++) {
           for (final i in _grid[cy * 100000 + cx] ?? const <int>[]) {
             final c = cameras[i];
-            if (c.limitKph <= 0) continue;
-            if (c.freeway && !fast) continue;
-            if (up && !c.freeway) continue;
+            if (fastOnly && !fast && !c.freeway) continue;
+            final lim = c.limitKph > 0 ? c.limitKph : roads.wayMaxspeed(w);
+            if (lim <= 0) continue;
+            if (c.freeway && !fast && _hasNear(i, roads, true)) continue;
+            if (up && !c.freeway && _hasNear(i, roads, false)) continue;
             if (c.bearingDeg >= 0 && _angDiff(c.bearingDeg, travel) > headingTolDeg) continue;
             final px = (c.lon - lo1) * kx, py = (c.lat - la1) * ky;
             final t = l2 == 0 ? 0.0 : ((px * vx + py * vy) / l2).clamp(0.0, 1.0).toDouble();
@@ -187,13 +211,38 @@ class OsmCameras {
             if (off > nearM) continue;
             final d = d0 + (dr > 0 ? t : 1 - t) * len;
             if (d < 0 || d > maxM) continue; // 已經在後面（剛通過的由服務端保留到通過 10 m）
-            if (best == null || d < best!.d) best = CameraAhead(c, d, off, w, fast: fast || c.freeway);
+            if (best == null || d < best!.d) best = CameraAhead(c, d, off, w, fast: fast || c.freeway, limitKph: lim);
           }
         }
       }
       return false;
     });
     return best;
+  }
+
+  /// 測速點 [i] 的 [nearM] 內有沒有 motorway / trunk（[fastRoad]）或平面 / 地下道路（!fastRoad）
+  bool _hasNear(int i, OsmRoads roads, bool fastRoad) {
+    final cache = fastRoad ? _nearFast : _nearGround;
+    final hit = cache[i];
+    if (hit != null) return hit;
+    final c = cameras[i];
+    var found = false;
+    final kx = 111320.0 * math.cos(c.lat * math.pi / 180);
+    const ky = 110540.0;
+    for (final s in roads.segsNear(c.lat, c.lon)) {
+      final w = roads.wayOf(s);
+      if (fastRoad ? !_fastClasses.contains(roads.wayClass(w)) : roads.level(w) > 0) continue;
+      final la1 = roads.ptLat(s), lo1 = roads.ptLon(s), la2 = roads.ptLat(s + 1), lo2 = roads.ptLon(s + 1);
+      final vx = (lo2 - lo1) * kx, vy = (la2 - la1) * ky, l2 = vx * vx + vy * vy;
+      final px = (c.lon - lo1) * kx, py = (c.lat - la1) * ky;
+      final t = l2 == 0 ? 0.0 : ((px * vx + py * vy) / l2).clamp(0.0, 1.0).toDouble();
+      final ex = vx * t - px, ey = vy * t - py;
+      if (ex * ex + ey * ey <= nearM * nearM) {
+        found = true;
+        break;
+      }
+    }
+    return cache[i] = found;
   }
 }
 

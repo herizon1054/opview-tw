@@ -218,5 +218,35 @@ void main() {
     test('超過搜尋距離不算', () {
       expect(c.ahead(r, at(100, 0, 90, prevWay: 0), maxM: 200), isNull);
     });
+    // 2026-12-16 用 opview-osm 實際發佈的資料驗證後放寬（見 osm_cameras.dart 檔頭）
+    test('速限未知：用所在道路的 maxspeed；道路也沒標才不算', () {
+      final c2 = OsmCameras.parse(gz([
+        cam('nolim_up', 500, 6, 0, bearing: 90, freeway: true), // 市民高架道路 maxspeed 70
+        cam('nolim_flat', 250, 0, 0), // 中山路沒標 maxspeed
+      ]))!;
+      final a = c2.ahead(r, at(300, 6, 90, prevWay: 6))!;
+      expect([a.cam.id, a.limitKph, a.limitFromRoad], ['nolim_up', 70, true]);
+      expect(c2.ahead(r, at(100, 0, 90, prevWay: 0)), isNull);
+      expect(c.ahead(r, at(150, -2, 90, prevWay: 0))!.limitFromRoad, isFalse);
+    });
+    test('標 freeway 的測速點在非國道 / 快速道路上：附近沒有國道 / 快速道路才算（台 61 線在 OSM 標 primary 的路段）', () {
+      final c2 = OsmCameras.parse(gz([
+        cam('t61', 1300, -8, 90, bearing: 90, freeway: true), // 仁愛路（primary、平面，附近沒有高架）
+        cam('local', 1600, -8, 50, bearing: 90), // 仁愛路，一般測速點
+      ]))!;
+      final m = at(1150, -8, 90, prevWay: 7);
+      expect(r.wayName(m.way), '仁愛路');
+      final a = c2.ahead(r, m)!;
+      expect([a.cam.id, a.d.round(), a.fast], ['t61', 150, true]);
+      // 只找國道 / 快速道路：標 freeway 的照找，一般測速點不找
+      expect(c2.ahead(r, m, fastOnly: true)?.cam.id, 't61');
+      expect(c2.ahead(r, at(1400, -8, 90, prevWay: 7), fastOnly: true), isNull);
+      expect(c2.ahead(r, at(1400, -8, 90, prevWay: 7))?.cam.id, 'local');
+    });
+    test('區間長度超過 20 km 視為資料錯誤，當定點', () {
+      const ok = SpeedCamera('a', 25, 121, 90, 0, 2, 8900, true, '');
+      const bad = SpeedCamera('b', 25, 121, 90, 0, 2, 148100, true, '台61線177至168.1公里');
+      expect([ok.isSection, bad.isSection], [true, false]);
+    });
   });
 }

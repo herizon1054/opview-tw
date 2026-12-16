@@ -124,7 +124,7 @@ comma（serverd）→ /dev/shm/opview_exp_cmd.json → longitudinal_planner：�
 
 ## 7. 記錄（osm_exp_log.dart）
 
-`Android/data/org.dragonpilot.opview/files/osm_logs/<時間>/exp.jsonl`，保留 30 次；功能開著就一律記錄（設定頁不提供開關與匯出，用檔案管理員或 USB 取出）。
+`Android/data/org.dragonpilot.opview/files/osm_logs/<時間>/<時間>.jsonl`（2026-12-16 前叫 exp.jsonl），只保留 3 天（2026-12-16 前是 30 次）；功能開著就一律記錄（設定頁不提供開關與匯出，用檔案管理員或 USB 取出）。
 
 | type | 內容 |
 |---|---|
@@ -201,7 +201,7 @@ workflow `build.yml`：每月 2 日 19:17 UTC 下載 Geofabrik taiwan-latest →
 
 ## 分享記錄（2026-12-10）
 
-顯示設定 → 帳號與工具 →「OSM 判定記錄」→「分享 OSM 記錄」：列出 `osm_logs/` 所有記錄（新的在前、顯示時間與大小、記錄中標示），勾選後打包成一個 zip（內含 `<開始時間>/exp.jsonl`）。
+顯示設定 → 帳號與工具 →「OSM 判定記錄」→「分享 OSM 記錄」：列出 `osm_logs/` 所有記錄（新的在前、顯示時間與大小、記錄中標示），勾選後打包成一個 zip（2026-12-16 起內含 `<開始時間>.jsonl`，不分資料夾、每趟檔名不同；舊的 exp.jsonl 也會改名放進去）。
 
 - Android 10 以上：存到「下載/opview/opview-osm-<時間>.zip」再開分享選單（MediaStore，不需權限；`opview-osm-*` 只留 3 天內）。
 - Android 9 以下：存到 App 外部資料夾，畫面顯示路徑。
@@ -554,3 +554,22 @@ debug log 的 EKF 行多「車速比例 1.012（GPS 車速採用 N 筆）」。
 - 我沒有確認 comma 端怎麼使用 `reason` 欄位；新的值 `spdcam` 如果 comma 有白名單，可能只會影響顯示或記錄。
 - OSM 來源的測速點（沒有 freeway 標記）在橋上 / 高架上不會觸發。
 - 地面高程門檻（5 m / 2.5 m / 3 票）是依一般高架高度定的，沒有用實車記錄調過。
+
+## 記錄檔改名、只保留 3 天（2026-12-16，依使用者）
+
+- **檔名**：`osm_logs/<開始時間>/exp.jsonl` 改成 `osm_logs/<開始時間>/<開始時間>.jsonl`（例 `20261216-113000/20261216-113000.jsonl`），每趟檔名不同，直接貼給 AI 才分得出來。舊的 exp.jsonl 照樣列在分享清單、照樣能分享。
+- **分享 zip**：裡面不再分資料夾，每趟一個 `<開始時間>.jsonl`；舊的 exp.jsonl 打包時也改成這個名字。
+- **保留**：原本保留最近 30 次，改成只保留 3 天：資料夾名稱（開始時間）比現在早超過 72 小時就整個刪掉；名稱不是時間格式的看資料夾修改時間；正在記錄的那一次不刪。
+- **何時清**：開 App 時、每次開始記錄時、打開「分享 OSM 記錄」清單時。「下載/opview/」裡分享過的 zip 原本就只留 3 天（不變）。
+
+## 用 opview-osm 實際發佈的資料驗證（2026-12-16）
+
+- **已發佈**：號誌 / 道路 `osm-20261214-1856`（tw_signals.json、tw_roads.bin.gz）、測速照相 `cameras`（tw_cameras.json.gz 2483 筆、summary）、DTM 原始檔 `dtm-2026`（21 個縣市 zip）。
+- **沒發佈**：地面高程 `tw_roads_ground.bin.gz`（tw_signals.json 沒有 ground 欄位）。2026-12-15 的建置在第二個檔就失敗：內政部 zip 每幅有 .grd（E N H）＋ .hdr（圖幅說明），.hdr 的數字被當成坐標。已在 opview-osm 修好（見 opview-osm 的修改說明），本機用 21 個 DTM 檔跑出來 99.1% 道路點有地面高（武嶺 3267.7 m、台北 101 旁 8.4 m、金門 9.7 m），opview 的下載檢查（大小、SHA-256、roads_sha32、點數）和 OsmGround.parse 都通過。
+- **測速照相**：格式、欄位、SHA-256 都和 opview 相容。模擬每支測速點從所在線段起點往前找：原本 1714 支找得到；放寬三條過嚴的條件後約 1960 支（見 osm_cameras.dart 檔頭）：
+  - 沒速限（394 支，全是 OSM 來源）改用道路 maxspeed，約 230 支補得到
+  - 標 freeway 但 OSM 是 primary 的路段（台 61 / 68 / 82 線，42 支）：附近 30 m 沒有 motorway / trunk 才算
+  - 一般橋上的（73 支）：附近 30 m 沒有平面道路才算
+  - 區間長度超過 20 km 當資料錯誤（台 61 線一支被算成 148.1 km，opview-osm 也修了）
+- **沒改的**：離道路 30～50 m 的有 52 支（座標偏），沒放寬 [OsmCameras.nearM]，避免平行側車道誤觸發。
+- opview-osm 的 `dtm_penghu.zip` 裝的是中部山區的圖幅，不是澎湖，建置時會跳過；澎湖要重新上傳正確的檔才會有地面高。
