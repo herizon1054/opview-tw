@@ -32,6 +32,22 @@
 //   d. 選定後保持：採用一層之後，只要那條路（或接續它的同層道路）還在候選裡、[holdS] 秒內，
 //      中間值 / 垂直精度差 / 沒有高度 / 反向票還沒連續 [needVotes] 票都不放掉（why = hold）。
 //      原本一票不確定就回到「每層都找」，測速照相會在兩層之間來回換。
+//
+// 2026-12-16 第三輪（依使用者「讀的到就拿來用在高度跟導航判定 也一併紀錄」「可以加入gps自動學習補償嗎?」選 2）：
+//   e. 氣壓計（baro.dart）：手機有氣壓計時，可信平面路段另外累積「氣壓高度 − 地面高」當氣壓偏差（天氣 / 海平面氣壓差 / 感測器偏差），
+//      取最新一筆往前 [baroBiasAge]（10 分鐘）的中位數，至少 [baroBiasMinN] 筆、MAD <= [baroBiasMaxMad]；
+//      氣壓漂移自動校正：樣本跨 5 分鐘以上時，用最近 30 分鐘「新的一半 − 舊的一半」的中位數差估漂移速度
+//      （上限 ±[baroMaxDriftMps]，約 ±7 m/h），長高架上沒有新樣本時偏差照漂移速度往後推；
+//      最新一筆超過 [baroStaleS]（20 分鐘）就不用氣壓絕對高度（推太久不可靠）。
+//      投票順序（每筆定位只投一票，前面的投不出來才換下一個）：
+//        ① 氣壓絕對高度：比地面高 > [baroUpM]（4 m）高架、< [baroDownM]（2 m）平面、< −[underM] 地下（氣壓相對精度約 0.3 m，
+//           誤差主要來自 DTM 與偏差，門檻比 GPS 窄）
+//        ② GPS 高度（原本的做法，5 / 2.5 m；偏差過期 8 / 2 m）
+//        ③ 氣壓 15 秒變化：前兩種都在灰色地帶 / 沒有時，15 秒內爬升 > [baroD15M]（3.5 m）投高架、下降 > 3.5 m 投平面
+//           （上下匝道那幾秒；之後由「選定後保持」維持）
+//      沒有氣壓計 → 只有 ②，和原本完全一樣。HeightInfo.src 記錄是哪一種投的（baro / gps / gps_learn / d15）
+//   f. GPS 高度偏差的跨行程學習（osm_learn.dart）：這趟樣本不夠時，用呼叫端給的 learnedBias（0.1° 格子保存的值），
+//      門檻用「偏差過期」那組（8 / 2 m）；這趟自己的偏差可用後就不再用學習值。
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
@@ -111,8 +127,17 @@ class OsmGround {
 /// 高度判斷結果（log 用）
 class HeightInfo {
   const HeightInfo({this.ground, this.alt, this.vAcc, this.bias, this.biasN = 0, this.above, this.vote, this.streak = 0,
-      this.pick, this.why = '', this.stale = false, this.held = false});
+      this.pick, this.why = '', this.stale = false, this.held = false, this.src, this.learned = false,
+      this.baro, this.bBias, this.bBiasN = 0, this.bAbove, this.bDrift, this.bStale = false, this.d15});
   final double? ground, alt, vAcc, bias, above;
+  /// 這票是誰投的：baro（氣壓絕對高度）/ gps / gps_learn（GPS ＋ 學習偏差）/ d15（氣壓 15 秒變化）/ null
+  final String? src;
+  /// GPS 偏差用的是跨行程學習值
+  final bool learned;
+  /// 氣壓高度、氣壓偏差、筆數、比地面高多少、漂移（m/s）、偏差過期、15 秒變化
+  final double? baro, bBias, bAbove, bDrift, d15;
+  final int bBiasN;
+  final bool bStale;
   final int biasN, streak;
   /// 'up'（高架）/ 'down'（平面）/ 'under'（地下）/ null（不投）
   final String? vote;
@@ -128,7 +153,12 @@ class HeightInfo {
   Map<String, Object?> toLog() {
     double? r(double? x) => x == null || !x.isFinite ? null : (x * 10).roundToDouble() / 10;
     return {'gnd': r(ground), 'alt': r(alt), 'vacc': r(vAcc), 'bias': r(bias), 'bias_n': biasN, 'above': r(above),
-      'vote': vote, 'streak': streak, if (pick != null) 'pick': pick, 'why': why, if (stale) 'stale': true, if (held) 'held': true};
+      'vote': vote, 'streak': streak, if (pick != null) 'pick': pick, 'why': why, if (stale) 'stale': true, if (held) 'held': true,
+      if (src != null) 'src': src, if (learned) 'learn': true,
+      if (baro != null) ...{
+        'baro': r(baro), 'b_bias': r(bBias), 'b_n': bBiasN, 'b_above': r(bAbove),
+        if (bDrift != null) 'b_drift_mh': r(bDrift! * 3600), if (bStale) 'b_stale': true, 'd15': r(d15),
+      }};
   }
 }
 
@@ -152,7 +182,24 @@ class StackHeightResolver {
   static const voteResetS = 30.0;
   /// 選定一層後最多保持多久沒有確定票（s）：100 km/h 約 830 m；手機定位 1～5 秒一筆，至少有幾筆可以投
   static const holdS = 30.0;
+  // 氣壓計（2026-12-16 第三輪）
+  static const baroUpM = 4.0;
+  static const baroDownM = 2.0;
+  static const baroD15M = 3.5;
+  static const baroBiasAge = 600.0;
+  static const baroBiasMinN = 5;
+  static const baroBiasMaxMad = 1.5;
+  static const baroKeep = 600;
+  /// 漂移估計：樣本最少跨幾秒、用最近多久的樣本
+  static const baroDriftMinSpanS = 300.0;
+  static const baroDriftWindowS = 1800.0;
+  /// 漂移速度上限（m/s；約 7 m/h ≈ 0.85 hPa/h，鋒面過境的量級）
+  static const baroMaxDriftMps = 0.002;
+  /// 氣壓偏差最新一筆超過這麼久就不用氣壓絕對高度
+  static const baroStaleS = 1200.0;
 
+  /// (時間 s, 氣壓高度 − 地面高)
+  final _bBias = <(double, double)>[];
   /// (時間 s, GPS 高度 − 地面高)
   final _bias = <(double, double)>[];
   String? _lastVote;
@@ -166,6 +213,7 @@ class StackHeightResolver {
 
   void reset() {
     _bias.clear();
+    _bBias.clear();
     _lastVote = null;
     _streak = 0;
     _lastVoteT = -1e9;
@@ -199,12 +247,52 @@ class StackHeightResolver {
     return (b, n);
   }
 
-  /// 可信的平面路段：累積偏差樣本。[m] 是這筆定位的比對結果（已確定不是 ambiguous 才呼叫）
-  void observe(OsmRoads roads, OsmGround g, RoadMatch m, double? alt, double? vAcc, double now) {
+  /// 氣壓偏差：(偏差 m（已照漂移推到 [now]）, 筆數, 過期, 漂移 m/s)。不夠 / 太散 / 太久 = (null, …)
+  (double?, int, bool, double?) baroBiasInfo(double now) {
+    _bBias.removeWhere((e) => now - e.$1 > biasKeepS);
+    if (_bBias.isEmpty) return (null, 0, false, null);
+    final newest = _bBias.last.$1;
+    final stale = now - newest > baroStaleS;
+    final recent = [for (final e in _bBias) if (newest - e.$1 <= baroBiasAge) e];
+    final n = recent.length;
+    if (n < baroBiasMinN) return (null, n, stale, null);
+    final v = [for (final e in recent) e.$2]..sort();
+    final med = v[n ~/ 2];
+    final dev = [for (final x in v) (x - med).abs()]..sort();
+    if (dev[n ~/ 2] > baroBiasMaxMad) return (null, n, stale, null);
+    // 漂移：最近 30 分鐘的樣本分新舊兩半，中位數差 ÷ 中位時間差
+    double? drift;
+    final win = [for (final e in _bBias) if (newest - e.$1 <= baroDriftWindowS) e];
+    if (win.length >= 2 * baroBiasMinN && win.last.$1 - win.first.$1 >= baroDriftMinSpanS) {
+      final half = win.length ~/ 2;
+      double medOf(List<(double, double)> xs, int i) {
+        final s = [for (final e in xs) i == 0 ? e.$1 : e.$2]..sort();
+        return s[s.length ~/ 2];
+      }
+      final a = win.sublist(0, half), b = win.sublist(half);
+      final dt = medOf(b, 0) - medOf(a, 0);
+      if (dt > 60) drift = ((medOf(b, 1) - medOf(a, 1)) / dt).clamp(-baroMaxDriftMps, baroMaxDriftMps).toDouble();
+    }
+    final tMed = ([for (final e in recent) e.$1]..sort())[n ~/ 2];
+    final ext = (now - tMed).clamp(0.0, baroStaleS);
+    final bias = med + (drift ?? 0) * ext;
+    if (stale) return (null, n, true, drift);
+    return (bias, n, false, drift);
+  }
+
+  /// 可信的平面路段：累積偏差樣本。[m] 是這筆定位的比對結果（已確定不是 ambiguous 才呼叫）；
+  /// [baroH] = 氣壓高度（沒有氣壓計 / 沒有新資料 = null）
+  void observe(OsmRoads roads, OsmGround g, RoadMatch m, double? alt, double? vAcc, double now, {double? baroH}) {
     if (m.ambiguous || m.stacked > 0 || roads.level(m.way) != 0 || roads.isBridgeOrTunnel(m.way)) return;
-    if (!_altOk(alt, vAcc)) return;
     final gr = g.on(m);
     if (gr == null) return;
+    if (baroH != null && baroH.isFinite) {
+      _bBias.add((now, baroH - gr));
+      while (_bBias.length > baroKeep) {
+        _bBias.removeAt(0);
+      }
+    }
+    if (!_altOk(alt, vAcc)) return;
     _bias.add((now, alt! - gr));
     while (_bias.length > biasKeep) {
       _bias.removeAt(0);
@@ -231,16 +319,64 @@ class StackHeightResolver {
   RoadMatch _out(RoadMatch pick, RoadMatch m) =>
       RoadMatch(pick.way, pick.seg, pick.t, pick.dir, pick.d, pick.score, m.margin, m.n, stacked: m.stacked, adjacent: m.adjacent);
 
+  /// 一種高度來源投一票：[h] 高度、[b] 偏差、[upM] / [downM] 門檻。回傳 (票, 選的候選, 比平面基準高多少)
+  (String?, RoadMatch?, double) _vote(OsmRoads roads, List<RoadMatch> cands, Map<int, double> gnd, double ref,
+      double h, double b, double upM, double downM) {
+    final above = h - ref - b;
+    String? vote;
+    RoadMatch? pick;
+    // 平面：高度層 0 的候選各自比對自己的地面高，取最接近的
+    double? bestA, minA;
+    for (final c in cands) {
+      final v = gnd[c.way];
+      if (v == null || roads.level(c.way) != 0) continue;
+      final a = h - v - b;
+      if (minA == null || a < minA) minA = a;
+      if (bestA == null || a.abs() < bestA.abs()) {
+        bestA = a;
+        pick = c;
+      }
+    }
+    if (bestA != null && bestA < downM && bestA > -underM) return ('down', pick, above);
+    pick = null;
+    // 高架：比每一條平面候選都高 downM 以上，而且（比每一條平面候選都高 upM 以上，或比高架自己底下的地面高 upM 以上）；
+    // 取高度層最高的。沒有平面候選的地面高 → 只看高架自己底下的
+    if (minA == null || minA >= downM) {
+      for (final c in cands) {
+        if (roads.level(c.way) <= 0 || _under(roads, c.way)) continue;
+        final a = h - (gnd[c.way] ?? ref) - b;
+        if ((a > upM || (minA != null && minA > upM)) && (pick == null || roads.level(c.way) > roads.level(pick.way))) pick = c;
+      }
+      if (pick != null) vote = 'up';
+    }
+    if (vote == null && above < -underM) {
+      for (final c in cands) {
+        if (_under(roads, c.way) && (pick == null || roads.level(c.way) < roads.level(pick.way))) pick = c;
+      }
+      if (pick != null) vote = 'under';
+    }
+    return (vote, vote == null ? null : pick, above);
+  }
+
   /// 上下重疊分不出來（[m].ambiguous）時投票；連續 [needVotes] 票同一種 → 回傳選定的候選（不是 ambiguous），否則 null。
-  /// 已經選定的層在沒有新的確定票時保持（[holdS]）
-  RoadMatch? resolve(OsmRoads roads, OsmGround g, RoadMatch m, double? alt, double? vAcc, double now) {
+  /// 已經選定的層在沒有新的確定票時保持（[holdS]）。
+  /// [baroH] / [baroD15]：氣壓高度與 15 秒變化（沒有氣壓計 = null）；[learnedBias]：跨行程學習的 GPS 偏差（這趟樣本不夠時用）
+  RoadMatch? resolve(OsmRoads roads, OsmGround g, RoadMatch m, double? alt, double? vAcc, double now,
+      {double? baroH, double? baroD15, double? learnedBias}) {
     if (!m.ambiguous) return null;
     if (now - _lastVoteT > voteResetS) {
       _lastVote = null;
       _streak = 0;
     }
     final cands = [m, ...m.alts];
-    final (b, bn, stale) = biasInfo(now);
+    var (b, bn, stale) = biasInfo(now);
+    var learned = false;
+    if (b == null && learnedBias != null && learnedBias.isFinite) {
+      b = learnedBias;
+      learned = true;
+    }
+    final hasBaro = baroH != null && baroH.isFinite;
+    final (bb, bbn, bStale, bDrift) = hasBaro ? baroBiasInfo(now) : (null, 0, false, null);
     // 各候選的地面高（隧道 / 地下的不算：DTM 取到的是上方地表）
     final gnd = <int, double>{};
     for (final c in cands) {
@@ -259,60 +395,77 @@ class StackHeightResolver {
       }
     }
     final held = _heldIn(roads, cands, now);
-    HeightInfo info(String? vote, String why, {double? above, int? pick, bool hold = false}) =>
+    double? above, bAbove;
+    String? src;
+    HeightInfo info(String? vote, String why, {int? pick, bool hold = false}) =>
         last = HeightInfo(ground: ref, alt: alt, vAcc: vAcc, bias: b, biasN: bn, above: above, vote: vote, streak: _streak,
-            pick: pick, why: why, stale: stale, held: hold);
-    RoadMatch? keep(String? vote, String why, {double? above}) {
+            pick: pick, why: why, stale: stale || learned, held: hold, src: src, learned: learned,
+            baro: hasBaro ? baroH : null, bBias: bb, bBiasN: bbn, bAbove: bAbove, bDrift: bDrift, bStale: bStale,
+            d15: hasBaro ? baroD15 : null);
+    RoadMatch? keep(String? vote, String why) {
       if (held != null) {
-        info(vote, 'hold', above: above, pick: held.way, hold: true);
+        info(vote, 'hold', pick: held.way, hold: true);
         _holdWay = held.way;
         return _out(held, m);
       }
-      info(vote, why, above: above);
+      info(vote, why);
       return null;
     }
     if (ref == null) return keep(null, 'no_ground');
-    if (alt == null || !alt.isFinite || alt == 0) return keep(null, 'no_alt');
-    if (vAcc != null && vAcc > maxVAccM) return keep(null, 'vacc');
-    if (b == null) return keep(null, 'bias');
-    final upM = stale ? elevatedStaleM : elevatedM, downM = stale ? surfaceStaleM : surfaceM;
-    final above = alt - ref - b;
     String? vote;
     RoadMatch? pick;
-    // 平面：高度層 0 的候選各自比對自己的地面高，取最接近的
-    double? bestA, minA;
-    for (final c in cands) {
-      final v = gnd[c.way];
-      if (v == null || roads.level(c.way) != 0) continue;
-      final a = alt - v - b;
-      if (minA == null || a < minA) minA = a;
-      if (bestA == null || a.abs() < bestA.abs()) {
-        bestA = a;
-        pick = c;
+    // ① 氣壓絕對高度
+    if (hasBaro && bb != null) {
+      final r = _vote(roads, cands, gnd, ref, baroH, bb, baroUpM, baroDownM);
+      bAbove = r.$3;
+      if (r.$1 != null) {
+        (vote, pick) = (r.$1, r.$2);
+        src = 'baro';
       }
     }
-    if (bestA != null && bestA < downM && bestA > -underM) {
-      vote = 'down';
-    } else {
-      pick = null;
-      // 高架：比每一條平面候選都高 downM 以上，而且（比每一條平面候選都高 upM 以上，或比高架自己底下的地面高 upM 以上）；
-      // 取高度層最高的。沒有平面候選的地面高 → 只看高架自己底下的
-      if (minA == null || minA >= downM) {
-        for (final c in cands) {
-          if (roads.level(c.way) <= 0 || _under(roads, c.way)) continue;
-          final a = alt - (gnd[c.way] ?? ref) - b;
-          if ((a > upM || (minA != null && minA > upM)) && (pick == null || roads.level(c.way) > roads.level(pick.way))) pick = c;
+    // ② GPS 高度（學習偏差 → 門檻放寬）
+    String gpsWhy = '';
+    if (vote == null) {
+      if (alt == null || !alt.isFinite || alt == 0) {
+        gpsWhy = 'no_alt';
+      } else if (vAcc != null && vAcc > maxVAccM) {
+        gpsWhy = 'vacc';
+      } else if (b == null) {
+        gpsWhy = 'bias';
+      } else {
+        final loose = stale || learned;
+        final r = _vote(roads, cands, gnd, ref, alt, b, loose ? elevatedStaleM : elevatedM, loose ? surfaceStaleM : surfaceM);
+        above = r.$3;
+        gpsWhy = 'mid';
+        if (r.$1 != null) {
+          (vote, pick) = (r.$1, r.$2);
+          src = learned ? 'gps_learn' : 'gps';
         }
-        if (pick != null) vote = 'up';
-      }
-      if (vote == null && above < -underM) {
-        for (final c in cands) {
-          if (_under(roads, c.way) && (pick == null || roads.level(c.way) < roads.level(pick.way))) pick = c;
-        }
-        if (pick != null) vote = 'under';
       }
     }
-    if (vote == null) return keep(null, 'mid', above: above);
+    // ③ 氣壓 15 秒變化（上下匝道那幾秒）：要同時有平面與高架候選
+    if (vote == null && hasBaro && baroD15 != null && baroD15.isFinite && baroD15.abs() > baroD15M) {
+      RoadMatch? up, down;
+      for (final c in cands) {
+        final lv = roads.level(c.way);
+        if (lv > 0 && !_under(roads, c.way) && (up == null || lv > roads.level(up.way))) up = c;
+        if (lv == 0 && !_under(roads, c.way)) {
+          final gv = gnd[c.way];
+          // 平面候選有多條時取地面高最高的那條（離高架最近的那層平面）
+          if (down == null || (gv != null && (gnd[down.way] == null || gv > gnd[down.way]!))) down = c;
+        }
+      }
+      if (up != null && down != null) {
+        vote = baroD15 > 0 ? 'up' : 'down';
+        pick = baroD15 > 0 ? up : down;
+        src = 'd15';
+      }
+    }
+    if (vote == null) {
+      // 沒有任何一種投得出來：原因照 GPS 那條（氣壓在灰色地帶也算 mid）
+      final why = bAbove != null && (gpsWhy == '' || gpsWhy == 'no_alt' || gpsWhy == 'vacc' || gpsWhy == 'bias') ? 'mid' : gpsWhy;
+      return keep(null, why.isEmpty ? 'mid' : why);
+    }
     _lastVoteT = now;
     if (vote == _lastVote) {
       _streak++;
@@ -320,19 +473,19 @@ class StackHeightResolver {
       _lastVote = vote;
       _streak = 1;
     }
-    if (pick == null) return keep(vote, 'no_layer', above: above);
+    if (pick == null) return keep(vote, 'no_layer');
     // 保持中的層和這票同一種 → 直接更新（不必再等三票）
     if (held != null && vote == _holdVote) {
       _holdWay = pick.way;
       _holdT = now;
-      info(vote, 'ok', above: above, pick: pick.way);
+      info(vote, 'ok', pick: pick.way);
       return _out(pick, m);
     }
-    if (_streak < needVotes) return keep(vote, 'streak', above: above);
+    if (_streak < needVotes) return keep(vote, 'streak');
     _holdWay = pick.way;
     _holdVote = vote;
     _holdT = now;
-    info(vote, 'ok', above: above, pick: pick.way);
+    info(vote, 'ok', pick: pick.way);
     return _out(pick, m);
   }
 }

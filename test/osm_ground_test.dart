@@ -222,4 +222,108 @@ void main() {
       expect(h.bias(12).$1, isNull);
     });
   });
+
+  // 2026-12-16 第三輪：氣壓計、學習偏差
+  group('氣壓計與學習偏差', () {
+    final g = OsmGround.parse(groundFile(r.nPts, sha, (_) => 10), roadsSha32: r.sha32, roadsPoints: r.nPts).$1!;
+    RoadMatch at(double x, double y, double hd) {
+      final (la, lo) = ll(x, y);
+      return r.match(la, lo, hd, 12)!;
+    }
+    final surface = at(1300, -8, 90);
+    final amb = at(300, 3, 90);
+    // 氣壓高度在平面路段 = 地面 10 m + 天氣偏移 35 m；GPS 偏差 +20 m
+    StackHeightResolver warmed({double baroOff = 35, int n = 12, double t0 = 0, double step = 1}) {
+      final h = StackHeightResolver();
+      for (var i = 0; i < n; i++) {
+        h.observe(r, g, surface, 30, 5, t0 + i * step, baroH: 10 + baroOff + (i % 3 - 1) * 0.2);
+      }
+      return h;
+    }
+
+    test('氣壓高 4.5 m（GPS 在灰色地帶 3 m）→ 氣壓投高架', () {
+      final h = warmed();
+      expect(h.baroBiasInfo(12).$1, closeTo(35, 0.01));
+      RoadMatch? m;
+      for (var t = 13; t < 16; t++) {
+        m = h.resolve(r, g, amb, 33, 5, t.toDouble(), baroH: 49.5);
+      }
+      expect([r.wayName(m!.way), h.last.src, h.last.vote], ['市民高架道路', 'baro', 'up']);
+      expect(h.last.bAbove, closeTo(4.5, 0.01));
+    });
+    test('氣壓高 1.5 m → 平面（GPS 說 7 m 也以氣壓為準）', () {
+      final h = warmed();
+      RoadMatch? m;
+      for (var t = 13; t < 16; t++) {
+        m = h.resolve(r, g, amb, 37, 5, t.toDouble(), baroH: 46.5);
+      }
+      expect([r.wayName(m!.way), h.last.src], ['中山路', 'baro']);
+    });
+    test('氣壓在灰色地帶（3 m）→ 換 GPS 投（GPS 7 m）', () {
+      final h = warmed();
+      RoadMatch? m;
+      for (var t = 13; t < 16; t++) {
+        m = h.resolve(r, g, amb, 37, 5, t.toDouble(), baroH: 48);
+      }
+      expect([r.wayName(m!.way), h.last.src], ['市民高架道路', 'gps']);
+    });
+    test('兩個都在灰色地帶 → 15 秒內爬升 > 3.5 m 投高架；都沒有就 mid', () {
+      final h = warmed();
+      RoadMatch? m;
+      for (var t = 13; t < 16; t++) {
+        m = h.resolve(r, g, amb, 34, 5, t.toDouble(), baroH: 48, baroD15: 4.2);
+      }
+      expect([r.wayName(m!.way), h.last.src], ['市民高架道路', 'd15']);
+      final h2 = warmed();
+      expect(h2.resolve(r, g, amb, 34, 5, 13, baroH: 48, baroD15: 1), isNull);
+      expect(h2.last.why, 'mid');
+    });
+    test('沒有氣壓計：完全照原本（GPS）', () {
+      final h = warmed();
+      RoadMatch? m;
+      for (var t = 13; t < 16; t++) {
+        m = h.resolve(r, g, amb, 37, 5, t.toDouble());
+      }
+      expect([r.wayName(m!.way), h.last.src, h.last.baro], ['市民高架道路', 'gps', null]);
+    });
+    test('氣壓漂移：用 DTM 校正，長高架上照漂移速度推；超過 20 分鐘不用', () {
+      // 0～600 秒平面路段，氣壓偏差從 35 漂到 36.2（每秒 0.002 m = 7.2 m/h）
+      final h = StackHeightResolver();
+      for (var i = 0; i <= 60; i++) {
+        final t = i * 10.0;
+        h.observe(r, g, surface, 30, 5, t, baroH: 10 + 35 + t * 0.002);
+      }
+      final (b, n, stale, drift) = h.baroBiasInfo(600);
+      expect(drift, closeTo(0.002, 0.0002));
+      expect(b, closeTo(36.2, 0.2));
+      // 上高架 10 分鐘後：偏差照漂移推到 ≈ 37.4
+      expect(h.baroBiasInfo(1200).$1, closeTo(37.4, 0.3));
+      expect([stale, n > 0], [false, true]);
+      expect(h.baroBiasInfo(600 + StackHeightResolver.baroStaleS + 1).$1, isNull);
+      expect(h.baroBiasInfo(600 + StackHeightResolver.baroStaleS + 1).$3, isTrue);
+    });
+    test('學習偏差：這趟樣本不夠時用，門檻放寬（8 / 2 m）', () {
+      final h = StackHeightResolver();
+      expect(h.resolve(r, g, amb, 37, 5, 1, learnedBias: 20), isNull); // 高 7 m：放寬後不夠
+      expect([h.last.why, h.last.learned], ['mid', true]);
+      RoadMatch? m;
+      for (var t = 2; t < 5; t++) {
+        m = h.resolve(r, g, amb, 39, 5, t.toDouble(), learnedBias: 20);
+      }
+      expect([r.wayName(m!.way), h.last.src], ['市民高架道路', 'gps_learn']);
+      // 這趟樣本夠了 → 不再用學習值
+      final h2 = StackHeightResolver();
+      for (var i = 0; i < 12; i++) {
+        h2.observe(r, g, surface, 30, 5, i.toDouble());
+      }
+      h2.resolve(r, g, amb, 37, 5, 13, learnedBias: 0);
+      expect([h2.last.learned, h2.last.bias], [false, 20]);
+    });
+    test('記錄欄位', () {
+      final h = warmed();
+      h.resolve(r, g, amb, 33, 5, 13, baroH: 49.5, baroD15: 0.3);
+      final j = h.last.toLog();
+      expect([j['src'], j['baro'], j['b_bias'], j['b_above'], j['d15']], ['baro', 49.5, 35.0, 4.5, 0.3]);
+    });
+  });
 }

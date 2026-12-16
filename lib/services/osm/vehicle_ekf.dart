@@ -34,6 +34,8 @@
 //     另可加 [EkfParams.extraLagSec]。實車 log 的定位延遲中位數只有 0.0～0.1 秒，但那是 Android 定位時間戳算的，
 //     可能偏低；影子模式另外用 [estimateGpsLag] 比對 comma vEgo 與 GPS 車速的時間序列，反推真正的延遲
 //     （等速直線時 GPS 延遲和位置偏移分不開，看「沿航向差」反推不出來；加減速時車速曲線才看得出落後幾秒）
+//     2026-12-16：學習補償（osm_learn.dart）——連續 3 次可信估計才把額外延遲套到 [VehicleEkf.extraLagSec]（上限 1 秒），
+//     推算紀錄保留時間 2.5 → 3.5 秒（定位延遲上限 2 秒 ＋ 額外 1 秒）；車速比例可以從上一趟保存的值開始（[VehicleEkf.initScale]）
 // 靜止（v < 0.3 m/s）：位置與航向都不推算；位置已收斂（標準差 < 5 m）時也不採用 GPS 位置（停等紅燈時 GPS 飄移不會讓位置亂跑、車頭亂轉）
 // GPS 斷訊：只靠推算，P 有上限（位置標準差 100 m、航向 180°），不會發散
 // 執行緒：Dart 單一 isolate，GPS callback 與計時器不會同時執行，不需要規格裡的鎖（和規格不同）
@@ -99,7 +101,7 @@ class EkfParams {
     this.maxDt = 0.5,
     this.maxPosStdM = 100.0,
     this.originResetM = 10000.0,
-    this.historySec = 2.5,
+    this.historySec = 3.5,
     this.maxGpsAgeSec = 2.0,
     this.extraLagSec = 0.0,
     this.estimateScale = true,
@@ -226,12 +228,19 @@ class VehicleEkf {
   bool get headingValid => _headingValid;
   /// 車速比例（實際車速 ≈ s × vEgo）
   double get speedScale => _s;
+
+  // 2026-12-16 學習補償（osm_learn.dart）：跨行程保存的值，執行中可改
+  /// 額外 GPS 延遲（秒）；預設 = [EkfParams.extraLagSec]。學習到的值在這裡套用（上限由呼叫端控制）
+  late double extraLagSec = params.extraLagSec;
+  /// 初始化（第一筆 GPS / reset 後）時車速比例的起始值與標準差；null 標準差 = [EkfParams.scaleInitStd]
+  double initScale = 1.0;
+  double? initScaleStd;
   double get speedScaleSigma => math.sqrt(_p[15]);
 
   void reset() {
     _geo = null;
     _x = _y = _th = 0;
-    _s = 1;
+    _s = initScale.clamp(params.scaleMin, params.scaleMax).toDouble();
     _p = List.filled(16, 0);
     _init = false;
     _headingValid = false;
@@ -321,7 +330,7 @@ class VehicleEkf {
       _initAt(lat, lon, sigma, acc, bearing, headingAccuracy, speedMs ?? _lastV, nowSec);
       return const EkfGpsResult(accepted: true, reset: false, init: true);
     }
-    final lag = (ageSec.isFinite ? ageSec : 0).clamp(0.0, params.maxGpsAgeSec).toDouble() + params.extraLagSec;
+    final lag = (ageSec.isFinite ? ageSec : 0).clamp(0.0, params.maxGpsAgeSec).toDouble() + extraLagSec;
     // 延遲補償：回到「現在 − 延遲」那一步的狀態
     final tm = nowSec - lag;
     var k = _hist.length; // 之後要重新推算的第一步
@@ -463,7 +472,8 @@ class VehicleEkf {
     _p = List.filled(16, 0);
     _p[0] = _p[5] = sigma * sigma;
     _p[10] = pth;
-    _p[15] = params.estimateScale ? params.scaleInitStd * params.scaleInitStd : 0;
+    final sis = initScaleStd ?? params.scaleInitStd;
+    _p[15] = params.estimateScale ? sis * sis : 0;
     _init = true;
     _rejects = 0;
     _lastT ??= nowSec;

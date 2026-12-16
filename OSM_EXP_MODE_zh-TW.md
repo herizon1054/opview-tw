@@ -611,3 +611,86 @@ debug log 的 EKF 行多「車速比例 1.012（GPS 車速採用 N 筆）」。
 同一筆定位在兩次記錄之間不會變，看 `gps.age_ms` 就知道是不是新的定位。沒有地面高程資料（`height.ground` 有原因）或還沒比對到道路時不會有 `elev`。
 
 建議錄的路段：平面路連續開約 10 分鐘、紅燈靜止 1～2 分鐘、上下高架匝道各一次、高架正下方的平面路。
+
+## 氣壓計 ＋ GPS 自動學習補償（2026-12-16 第三輪，依使用者）
+
+基準：herizon1054/opview `newmain` @ e6e3aeb（第二輪 DTM × 測速照相＋高度記錄）
+
+依 Merlin：
+- 「先確認讀不讀的到資料 讀的到就拿來用在高度跟導航判定 也一併紀錄」
+- 「可以加入gps自動學習補償嗎?」→ 選 2（三項都做）
+- 「改完直接推送」
+
+### 一、氣壓計
+
+#### 讀不讀得到：App 自己確認並記錄
+- 新增 `android/.../OpviewBarometer.kt`（EventChannel `org.dragonpilot.opview/baro`），讀 Android `Sensor.TYPE_PRESSURE`，**不需要任何權限**。
+- 開始動態E2E-OSM 時先回報感測器資訊，記錄檔多一行 `baro_info {has, name, vendor, res}`：
+  - `has: true` = 讀得到（型號 / 廠商 / 解析度一起記）
+  - `has: false` = 這支手機沒有氣壓計 → 全部照原本的 GPS 高度邏輯，什麼都不變
+- 我這邊沒有實機可測，**讀不讀得到要看第一趟記錄的 `baro_info`**。
+
+#### 處理（`lib/services/osm/baro.dart`）
+| 步驟 | 內容 |
+|---|---|
+| 換算 | 氣壓 → 標準大氣高度 h = 44330 × (1 − (p/1013.25)^0.190263)（每 hPa 約 8.3 m） |
+| 1 秒中位數 | 單筆雜訊約 ±1 m，開關車窗 / 冷氣尖峰被濾掉 |
+| 擾動扣除 | 相鄰兩秒差 > 3 m/s（國道匝道爬升約 1.5 m/s）→ 當車內氣壓擾動，跳動扣掉，曲線保持連續 |
+| 斷訊 | 超過 5 秒沒資料 → 沒有高度，之後換一段重新累積 |
+| 15 秒變化 | d15 = 現在 − 15 秒前（同一段才算） |
+
+#### 用在高度與導航判定（`osm_ground.dart`）
+上下重疊分不出哪一層時，每筆定位依序投一票（前面投不出來才換下一個）：
+
+1. **氣壓絕對高度**：比地面高 > 4 m → 高架、< 2 m → 平面、< −4 m → 地下
+2. **GPS 高度**（原本的做法）：> 5 m 高架、< 2.5 m 平面（偏差過期或用學習值時 8 / 2 m）
+3. **氣壓 15 秒變化**：前兩種都在灰色地帶時，15 秒內爬升 > 3.5 m → 高架、下降 > 3.5 m → 平面（要同時有平面與高架候選）
+
+一樣要連續 3 票、選定後保持 30 秒。選出來的那一層決定往哪一層找號誌與測速照相（＝導航判定），和第二輪相同。
+
+#### 氣壓漂移用 DTM 自動校正
+- 可信平面路段（和 GPS 偏差同樣條件）累積「氣壓高度 − DTM 地面高」＝氣壓偏差（吸收天氣、海平面氣壓差、感測器偏差）。
+- 取最新一筆往前 10 分鐘的中位數，至少 5 筆、MAD ≤ 1.5 m 才用。
+- **漂移速度**：最近 30 分鐘樣本跨 5 分鐘以上時，用「新的一半 − 舊的一半」中位數差 ÷ 時間差估漂移（上限 ±0.002 m/s ≈ ±7 m/h）。長高架上沒有新樣本時，偏差照漂移速度往後推。
+- 最新一筆超過 20 分鐘 → 不用氣壓絕對高度（只剩 GPS 與 15 秒變化）。
+
+### 二、GPS 自動學習補償（跨行程保存）
+
+存在手機 `SharedPreferences`（`osm_learn_v1`），每次開始動態E2E-OSM 讀回來，執行中每 60 秒、停止時寫回。新檔 `lib/services/osm/osm_learn.dart`。
+
+| 項目 | 怎麼學 | 怎麼用 | 安全條件 |
+|---|---|---|---|
+| 高度偏差（GPS 高度 − DTM） | 這趟偏差可用（≥10 筆、MAD ≤ 4、沒過期）時，每 60 秒寫入目前所在 0.1° 格子（約 11 × 10 km），和舊值加權平均（權重 1/(n+1)，至少 0.2） | 這趟平面樣本還不夠時，用這格（沒有就用相鄰 8 格平均）的值當偏差 | 門檻放寬為 8 / 2 m，這趟樣本夠了就改用這趟的；鄰格差 > 4 m 不平均；180 天沒更新不用 |
+| 車速比例 s（實際車速 ≈ s × vEgo） | EKF 收斂（標準差 < 0.01）時保存 | 下一趟 EKF 從這個值開始，初始標準差 0.015（原本 1.0 / 0.03），一樣繼續估 | 只收 0.90～1.10；60 天沒更新從 1.0 開始 |
+| GPS 延遲（EKF 額外延遲） | 每 30 秒 estimateGpsLag（vEgo 與 GPS 車速曲線比對）；額外延遲 = 估到的延遲 − 定位時間戳已補的延遲 | 套用到 EKF（`extraLagSec`），保存後下一趟一開始就用 | **連續 3 次可信**（相關 ≥ 0.9、≥ 15 筆、車速有變化）且三次差 ≤ 0.3 秒才套用（取中位數）；中間一次不可信就重新數；估不出來不算中斷；**上限 1 秒**；差 < 0.05 秒不改 |
+
+EKF 推算紀錄保留 2.5 → 3.5 秒（定位延遲上限 2 秒 ＋ 額外延遲 1 秒）。
+
+### 三、記錄（`osm_logs/<時間>/<時間>.jsonl`）
+| 位置 | 新欄位 |
+|---|---|
+| session 開始 | `learn {scale, lag, cells}` |
+| `baro_info` | `has, name, vendor, res`（讀不讀得到） |
+| 每筆 `exp.baro` | `has, p（hPa）, h, d15, n, jumps, fresh` |
+| `exp.elev` | `b_h`（氣壓比地面高多少）、`b_bias_n` |
+| `exp.height` | `src`（baro / gps / gps_learn / d15）、`learn`、`baro, b_bias, b_n, b_above, b_drift_mh, b_stale, d15` |
+| `ekf_stats` | `lag_applied, lag_why（none/untrusted/trusted/spread/same/applied）, lag_extra, lag_chain, age_med` |
+| `learn_upd` | `{kind: lag, v}`、`{kind: elev, cell, bias, n, v}` |
+
+### 四、改動檔案
+- 新增：`android/app/src/main/kotlin/org/dragonpilot/opview/OpviewBarometer.kt`
+- 修改：`android/app/src/main/kotlin/org/dragonpilot/opview/MainActivity.kt`（註冊一行通道）
+- 新增：`lib/services/osm/baro.dart`、`lib/services/osm/osm_learn.dart`
+- 修改：`lib/services/osm/osm_ground.dart`、`lib/services/osm/osm_exp_service.dart`、`lib/services/osm/vehicle_ekf.dart`
+- 測試：新增 `test/baro_test.dart`、`test/osm_learn_test.dart`；`test/osm_ground_test.dart` 加 8 個
+- 文件：`OSM_EXP_MODE_zh-TW.md` 加一節
+
+### 五、驗證
+- `flutter analyze --no-fatal-infos`：無問題
+- `flutter test --exclude-tags golden`：703 全過（第二輪 681 ＋ 22）
+- 氣壓計原生碼只能在 CI 的 Android 建置與實機驗證；這裡沒有實機。
+
+### 六、刻意的取捨（和你原本的描述不同或要注意的地方）
+- 氣壓絕對高度門檻 4 / 2 m 比 GPS 的 5 / 2.5 m 窄：氣壓相對精度約 0.3 m，誤差主要在 DTM 與偏差。若實車記錄顯示誤判，先看 `b_above` 分布再調。
+- 學習資料只有一組，不分車；換車後車速比例幾分鐘內會重新學到。沒有做「清除學習資料」的設定，需要的話再加。
+- 15 秒變化只在前兩種都投不出來時用，而且要同時有平面與高架候選；爬山路段不在上下重疊時不會用到。

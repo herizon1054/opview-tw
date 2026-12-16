@@ -84,6 +84,14 @@
 //     記錄 spdcam 多 layer_src（road / height / stacked / tunnel）、brg_loose（方向不可信、當雙向）；height 多 stale、held
 //     每筆記錄多 gps.alt / gps.vacc（手機 GPS 高度、垂直精度）與 elev {gnd, lv, bt, bias, bias_n, bias_stale, h}，
 //       用來量手機高度雜訊、訂「15 秒高度變化」門檻；只記錄，不影響任何判斷
+//   2026-12-16 第三輪（依使用者「先確認讀不讀的到資料 讀的到就拿來用在高度跟導航判定 也一併紀錄」、
+//     「可以加入gps自動學習補償嗎?」選 2）：
+//     氣壓計（baro.dart、OpviewBarometer.kt）：開始時先確認手機有沒有氣壓計（記錄 baro_info {has, name, vendor, res}），
+//       有就用在上下重疊選層（osm_ground.dart：氣壓絕對高度優先、GPS 高度其次、氣壓 15 秒變化補灰色地帶），
+//       選出來的層照樣決定往哪一層找號誌 / 測速照相；氣壓偏差在可信平面路段用 DTM 自動校正（含漂移速度）。
+//       沒有氣壓計 → 完全照原本。記錄：exp.baro {has, p, h, d15, n, jumps}、exp.elev.b_h、exp.height 的 src / baro / b_* / d15
+//     學習補償（osm_learn.dart，跨行程保存）：高度偏差（0.1° 格子）、車速比例、GPS 延遲（連續 3 次可信估計才套用，上限 1 秒）。
+//       記錄：session 開始的 learn {scale, lag, cells}、ekf_stats 的 lag_applied / lag_why / lag_extra、learn_upd
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -97,7 +105,9 @@ import 'package:opview/services/comma_models_api.dart' show commaSettingsPort;
 import 'package:opview/services/detector_perf.dart' show detectorModelLabel;
 import 'package:opview/services/object_detection.dart';
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
+import 'package:opview/services/osm/baro.dart';
 import 'package:opview/services/osm/osm_cameras.dart';
+import 'package:opview/services/osm/osm_learn.dart';
 import 'package:opview/services/osm/osm_ground.dart';
 import 'package:opview/services/osm/osm_roads.dart';
 import 'package:opview/services/osm/tunnel_dr.dart';
@@ -210,6 +220,15 @@ class OsmExpService {
   /// 這次比對的道路是靠高度從上下重疊選出來的
   bool _heightPicked = false;
   double? _alt, _vAcc;
+  // 2026-12-16 第三輪：氣壓計、學習補償
+  BaroService get _baro => BaroService.instance;
+  OsmLearned _learned = OsmLearned();
+  final _lagLearn = LagLearner();
+  DateTime? _learnElevAt, _learnSaveAt;
+  static const learnElevEvery = Duration(seconds: 60);
+  static const learnSaveEvery = Duration(seconds: 60);
+  /// 學習到的車速比例當 EKF 起始值時的標準差（原本 0.03）
+  static const learnedScaleStd = 0.015;
   /// 送出的指令是誰要的：signal / spdcam / null
   String? _cmdSrc;
   StreamSubscription<Position>? _gpsSub;
@@ -398,6 +417,8 @@ class OsmExpService {
     } catch (e) {
       _problem = '無法使用手機定位（$e）';
     }
+    // 學習補償（跨行程）：每次開始都重讀，車速比例 / GPS 延遲在 EKF 重設前設定
+    _learned = await OsmLearned.load();
     if (gen != _gen) return;
     _client = http.Client();
     _decider.reset();
@@ -407,6 +428,14 @@ class OsmExpService {
     ObjectDetectionService.instance.onSignals = _onCamFrame;
     _odo = 0;
     _lastTick = DateTime.now();
+    final today = learnDay(DateTime.now());
+    final ls = _learned.scaleFor(today), ll = _learned.lagFor(today);
+    _ekf.initScale = ls ?? 1.0;
+    _ekf.initScaleStd = ls == null ? null : learnedScaleStd;
+    _ekf.extraLagSec = ll ?? 0.0;
+    _lagLearn.applied = ll ?? 0.0;
+    _lagLearn.chain.clear();
+    _learnElevAt = _learnSaveAt = null;
     _ekf.reset();
     _ekfMatch = null;
     _pos.reset();
@@ -420,12 +449,20 @@ class OsmExpService {
         'signals': _signals?.length, 'junctions': junctions, 'collect_only': collectOnly,
         'cameras': _spdCams?.length, 'cameras_at': _spdCams?.generatedAt, 'cam_mode': _spdMode, 'cam_tol': _spdTol,
         'ground': _ground == null ? _groundWhy : 'ok', 'ground_known': _ground?.known, 'ground_points': _ground?.points,
+        'learn': {'scale': ls, 'lag': ll, 'cells': _learned.elev.cells.length},
         'enter_cam': {'latency_s': CameraDecider.latencyS, 'decel': CameraDecider.decelMps2, 'buffer_s': CameraDecider.bufferS,
           'cap_fast_m': CameraDecider.capFastM, 'cap_m': CameraDecider.capM, 'exit_s': CameraDecider.exitS},
       }));
     }
+    // 氣壓計：先確認讀不讀得到（第一筆是感測器資訊，記錄 baro_info）
+    _baro.onInfo = (info) {
+      if (_logOpen) OsmExpLog.instance.write('baro_info', info);
+    };
+    _baro.start();
     _timer = Timer.periodic(tick, (_) => _onTick(gen));
-    debugPrint('[opview] 動態E2E模式-OSM判定 開始');
+    debugPrint('[opview] 動態E2E模式-OSM判定 開始'
+        '（學習補償：車速比例 ${ls?.toStringAsFixed(3) ?? '-'}、GPS 額外延遲 ${ll?.toStringAsFixed(2) ?? '-'} 秒、'
+        '高度偏差 ${_learned.elev.cells.length} 格）');
   }
 
   void _stop() {
@@ -467,6 +504,10 @@ class OsmExpService {
     _height.reset();
     _heightPicked = false;
     _alt = _vAcc = null;
+    _baro.stop();
+    _baro.onInfo = null;
+    _learnScale();
+    unawaited(_learned.save());
     _cmdSrc = null;
     ObjectDetectionService.instance.signalPaused = false;
     _adjacent = 0;
@@ -572,14 +613,17 @@ class OsmExpService {
       final g = _ground;
       if (m != null && g != null && fromFix) {
         final ts = now.millisecondsSinceEpoch / 1000;
+        // 2026-12-16 第三輪：氣壓高度 / 15 秒變化（沒有氣壓計 = null）、跨行程學習的 GPS 偏差（這趟樣本不夠時用）
+        final bh = _baro.track.h(ts), bd = _baro.track.d15(ts);
         if (m.ambiguous) {
-          final r = _height.resolve(roads, g, m, _alt, _vAcc, ts);
+          final r = _height.resolve(roads, g, m, _alt, _vAcc, ts, baroH: bh, baroD15: bd,
+              learnedBias: _learned.elev.get(lat, lon, learnDay(now)));
           if (r != null) {
             m = r;
             _heightPicked = true;
           }
         } else {
-          _height.observe(roads, g, m, _alt, _vAcc, ts);
+          _height.observe(roads, g, m, _alt, _vAcc, ts, baroH: bh);
         }
       }
       _stacked = false;
@@ -697,12 +741,20 @@ class OsmExpService {
   }
 
   /// 每 30 秒一行 EKF 統計（和 GPS 統計同一時間）
-  void _ekfStats(int secs) {
+  void _ekfStats(int secs, {double ageMed = double.nan}) {
     String f(double v) => v.isFinite ? v.toStringAsFixed(1) : '-';
     final along = _median(_ekfAlong), lag = _median(_ekfLag), cross = _median(_ekfCross);
     final loc = _ekf.current(_mono());
     // GPS 延遲（車速曲線比對）：只在這段時間有加減速時估得出來
     final est = estimateGpsLag(_lagEgo, _lagGps);
+    // 2026-12-16 學習補償：連續 3 次可信估計才套用額外延遲（osm_learn.dart LagLearner）
+    final newLag = _lagLearn.onEstimate(est, ageMed);
+    if (newLag != null) {
+      _ekf.extraLagSec = newLag;
+      _learned.putLag(newLag, learnDay(DateTime.now()));
+      debugPrint('[opview] 動態E2E-OSM 學習補償：GPS 額外延遲改為 ${newLag.toStringAsFixed(2)} 秒');
+      if (_logOpen) OsmExpLog.instance.write('learn_upd', {'kind': 'lag', 'v': _r(newLag)});
+    }
     final estTxt = est == null
         ? '車速變化不夠，估不出 GPS 延遲'
         : 'GPS 延遲估計 ${est.lagSec.toStringAsFixed(2)} 秒（相關 ${est.corr.toStringAsFixed(2)}、${est.n} 筆'
@@ -722,7 +774,9 @@ class OsmExpService {
         'lag_est': _r(est?.lagSec), 'lag_corr': _r(est?.corr), 'lag_n': est?.n, 'lag_ego_std': _r(est?.egoStd),
         'scale': _r3(loc?.speedScale), 'scale_std': _r3(_ekf.initialized ? _ekf.speedScaleSigma : null), 'spd_n': _ekfSpd,
         'src_ekf': _srcEkfN, 'src_gps': _srcGpsN, 'gated': _ekfGated, 'stale_fix': _ekfStale,
-        'old_fix': _pos.oldFixes});
+        'old_fix': _pos.oldFixes,
+        'lag_applied': _r(_ekf.extraLagSec), 'lag_why': _lagLearn.lastWhy, 'lag_extra': _r(_lagLearn.lastExtra),
+        'lag_chain': _lagLearn.chain.length, 'age_med': _r(ageMed.isFinite ? ageMed : null)});
     }
     _ekfUpd = _ekfRej = _ekfReset = _ekfSpd = 0;
     _srcEkfN = _srcGpsN = _ekfStale = _ekfGated = 0;
@@ -730,6 +784,34 @@ class OsmExpService {
     _ekfAlong.clear();
     _ekfLag.clear();
     _ekfCross.clear();
+  }
+
+  /// 學習補償（每 30 秒，和 GPS 統計同時）：車速比例、目前所在格子的高度偏差（每 60 秒）、保存（每 60 秒）
+  void _learnTick(DateTime now) {
+    final today = learnDay(now);
+    _learnScale();
+    final f = _fix;
+    if (f != null && (_learnElevAt == null || now.difference(_learnElevAt!) >= learnElevEvery)) {
+      final (b, bn, stale) = _height.biasInfo(now.millisecondsSinceEpoch / 1000);
+      if (b != null && !stale) {
+        _learnElevAt = now;
+        final v = _learned.putElev(f.latitude, f.longitude, b, today);
+        if (_logOpen) {
+          final (ca, cb) = ElevBiasCells.cellOf(f.latitude, f.longitude);
+          OsmExpLog.instance.write('learn_upd', {'kind': 'elev', 'cell': ElevBiasCells.keyOf(ca, cb), 'bias': _r(b), 'n': bn, 'v': _r(v)});
+        }
+      }
+    }
+    if (_learned.dirty && (_learnSaveAt == null || now.difference(_learnSaveAt!) >= learnSaveEvery)) {
+      _learnSaveAt = now;
+      unawaited(_learned.save());
+    }
+  }
+
+  /// EKF 車速比例收斂（標準差 < 0.01）就記下來
+  void _learnScale() {
+    if (!_ekf.initialized) return;
+    _learned.putScale(_ekf.speedScale, _ekf.speedScaleSigma, learnDay(DateTime.now()));
   }
 
   static bool _motorway(OsmRoads roads, RoadMatch m) {
@@ -869,7 +951,8 @@ class OsmExpService {
       OsmExpLog.instance.write('gps_stats', {'s': secs, 'n': _gpsN, 'bad_acc': _gpsBadAcc,
         'gap_med': _r(_median(_gpsGaps)), 'gap_max': _r(maxGap), 'age_med': _r(_median(_gpsAges))});
     }
-    _ekfStats(secs);
+    _ekfStats(secs, ageMed: _median(_gpsAges));
+    _learnTick(now);
     _gpsStatsAt = now;
     _gpsN = _gpsBadAcc = 0;
     _gpsGaps.clear();
@@ -1213,9 +1296,14 @@ class OsmExpService {
   /// 記錄用：目前比對到的那條路的地面高、所在層、橋 / 隧道、偏差，以及「GPS 高度 − 地面高 − 偏差」。只記錄，不影響判斷
   Map<String, Object?> _elevLog(OsmGround g, OsmRoads roads, RoadMatch m) {
     final gnd = g.on(m);
-    final (b, bn, stale) = _height.biasInfo(DateTime.now().millisecondsSinceEpoch / 1000);
+    final ts = DateTime.now().millisecondsSinceEpoch / 1000;
+    final (b, bn, stale) = _height.biasInfo(ts);
     final a = _alt;
+    final bh = _baro.track.h(ts);
+    final (bb, bbn, _, _) = bh == null ? (null, 0, false, null) : _height.baroBiasInfo(ts);
     return {
+      if (bh != null) 'b_h': bb == null || gnd == null ? null : _r(bh - gnd - bb),
+      if (bh != null) 'b_bias_n': bbn,
       'gnd': _r(gnd), 'lv': roads.level(m.way),
       'bt': roads.isTunnel(m.way) ? 'tunnel' : roads.isBridgeOrTunnel(m.way) ? 'bridge' : null,
       'bias': _r(b), 'bias_n': bn, if (stale) 'bias_stale': true,
@@ -1247,6 +1335,14 @@ class OsmExpService {
         // 2026-12-16：每筆都記手機 GPS 高度（橢球高）與垂直精度，用來量雜訊、訂「15 秒高度變化」門檻；只記錄，不影響判斷
         'alt': _r(_alt), 'vacc': _r(_vAcc),
       },
+      // 2026-12-16：氣壓計（has = null 還不知道 / false 沒有；h = 標準大氣高度 1 秒中位數，扣擾動後）
+      'baro': () {
+        final ts = DateTime.now().millisecondsSinceEpoch / 1000;
+        return {'has': _baro.has, if (_baro.has == true) ...{
+          'p': _baro.track.lastP == null ? null : (_baro.track.lastP! * 100).roundToDouble() / 100,
+          'h': _r(_baro.track.h(ts)), 'd15': _r(_baro.track.d15(ts)), 'n': _baro.samples, 'jumps': _baro.track.jumps,
+          'fresh': _baro.track.fresh(ts)}};
+      }(),
       if (_ground != null && m != null && roads != null) 'elev': _elevLog(_ground!, roads, m),
       'pos_src': _tun.active ? 'tunnel' : _ekfDr ? 'ekf_dr' : _src.useEkf ? 'ekf' : 'gps', 'pos_why': _src.why,
       'heading': _r(_heading), 'v': _r(v), 'v_src': ui != null && ui.isConnected ? 'vEgo' : 'gps',

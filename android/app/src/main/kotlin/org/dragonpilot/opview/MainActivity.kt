@@ -1302,6 +1302,10 @@ class MainActivity: FlutterActivity() {
                 }
             })
 
+        // 手機氣壓計（2026-12-16，OpviewBarometer.kt；動態E2E-OSM 高度判斷用）
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "org.dragonpilot.opview/baro")
+            .setStreamHandler(OpviewBarometer(applicationContext))
+
         val system = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SYSTEM_CHANNEL)
         systemChannel = system
         system.setMethodCallHandler { call, result ->
