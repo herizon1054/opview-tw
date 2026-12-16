@@ -92,6 +92,14 @@
 //       沒有氣壓計 → 完全照原本。記錄：exp.baro {has, p, h, d15, n, jumps}、exp.elev.b_h、exp.height 的 src / baro / b_* / d15
 //     學習補償（osm_learn.dart，跨行程保存）：高度偏差（0.1° 格子）、車速比例、GPS 延遲（連續 3 次可信估計才套用，上限 1 秒）。
 //       記錄：session 開始的 learn {scale, lag, cells}、ekf_stats 的 lag_applied / lag_why / lag_extra、learn_upd
+// 2026-12-17（依使用者「移植 osm_mapd 四項」，Candy0707/osm_mapd main 304bfe4）：
+//   ① 定位跳動時不投票選層：GPS 和 EKF 預測差 > 25 m（連上 comma 時才算）→ 這筆不投票（osm_ground.dart maxPosErrM）
+//   ② 路段交接遲滯：已經在路尾端點上不再加連續分（osm_roads.dart match pastEnd）
+//   ③ 彎道建議車速與急彎前切 E2E（osm_curve.dart）：設定「彎道提前 E2E」（預設開）。號誌 > 測速照相 > 彎道，
+//      任一個要 E2E 就送 'blended'（reason 只有彎道時是 'curve'；payload 多 curve_m、curve_kph）。
+//      記錄：exp.curve {cur_k, max_k, max_d, r, tsl_kph, crit_d, crit_r, crit_kph, enter_m, active, why, ...}（設定關也照記）、
+//      exp_cmd.src = curve
+//   ④ 道路接續支援接在另一條路的中間點（osm_roads.dart _nextWay、touches）
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -107,6 +115,7 @@ import 'package:opview/services/object_detection.dart';
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
 import 'package:opview/services/osm/baro.dart';
 import 'package:opview/services/osm/osm_cameras.dart';
+import 'package:opview/services/osm/osm_curve.dart';
 import 'package:opview/services/osm/osm_learn.dart';
 import 'package:opview/services/osm/osm_ground.dart';
 import 'package:opview/services/osm/osm_roads.dart';
@@ -220,6 +229,8 @@ class OsmExpService {
   /// 這次比對的道路是靠高度從上下重疊選出來的
   bool _heightPicked = false;
   double? _alt, _vAcc;
+  /// 最近一筆定位 GPS 和 EKF 預測的距離（m；沒連 comma / 沒資料 = null）
+  double? _posErr;
   // 2026-12-16 第三輪：氣壓計、學習補償
   BaroService get _baro => BaroService.instance;
   OsmLearned _learned = OsmLearned();
@@ -343,8 +354,9 @@ class OsmExpService {
 
   /// 道路畫面每次 build 呼叫；啟停延到下一個 microtask（不在 build 中改 ValueNotifier）
   void ensure(bool want, {String? host, UIState? ui, bool? junctions, bool? log, String? osmRepo, String? enterProfile,
-      String? cameraMode, int? cameraTolKph, bool? cameraVoice}) {
+      String? cameraMode, int? cameraTolKph, bool? cameraVoice, bool? curveE2E}) {
     _host = host;
+    if (curveE2E != null) _curveE2E = curveE2E; // 彎道提前 E2E（2026-12-17）
     if (cameraVoice != null) _spdVoice = cameraVoice; // 超速語音：false = 靜音
     if (cameraTolKph != null && camTolOptions.contains(cameraTolKph)) _spdTol = cameraTolKph; // 超速容許值
     if (cameraMode != null && camModes.contains(cameraMode)) {
@@ -423,6 +435,10 @@ class OsmExpService {
     _client = http.Client();
     _decider.reset();
     _spdDecider.reset();
+    _curveDecider.reset();
+    _curve = null;
+    _curvePts = const [];
+    _curveBlock = 'no_road';
     _height.reset();
     ObjectDetectionService.instance.resetSignalOnly(); // 背景號誌偵測從 Lite1 重試
     ObjectDetectionService.instance.onSignals = _onCamFrame;
@@ -501,9 +517,13 @@ class OsmExpService {
     _spdLeft = false;
     _spdStkSkip = null;
     _spdDecider.reset();
+    _curveDecider.reset();
+    _curve = null;
+    _curvePts = const [];
+    _curveBlock = 'no_road';
     _height.reset();
     _heightPicked = false;
-    _alt = _vAcc = null;
+    _alt = _vAcc = _posErr = null;
     _baro.stop();
     _baro.onInfo = null;
     _learnScale();
@@ -545,6 +565,10 @@ class OsmExpService {
     if (!_pos.acceptTimestamp(p.timestamp)) return;
     _gpsAges.add(arrive.difference(p.timestamp).inMilliseconds / 1000);
     final gr = _ekfGps(p, arrive);
+    // 2026-12-17（移植 osm_mapd PositionError）：GPS 和 EKF 預測差多少；只在連上 comma（有 vEgo 與角速度推算）時算，
+    // 只有手機 GPS 時 EKF 轉彎沒有角速度，預測本來就會差，不拿來擋選層
+    final ui0 = _ui;
+    _posErr = ui0 != null && ui0.isConnected && !gr.init && !gr.stale && gr.dist.isFinite ? gr.dist : null;
     if (!p.accuracy.isFinite || p.accuracy > gpsMaxAcc) {
       _gpsBadAcc++;
       return;
@@ -617,7 +641,7 @@ class OsmExpService {
         final bh = _baro.track.h(ts), bd = _baro.track.d15(ts);
         if (m.ambiguous) {
           final r = _height.resolve(roads, g, m, _alt, _vAcc, ts, baroH: bh, baroD15: bd,
-              learnedBias: _learned.elev.get(lat, lon, learnDay(now)));
+              learnedBias: _learned.elev.get(lat, lon, learnDay(now)), posErr: _posErr);
           if (r != null) {
             m = r;
             _heightPicked = true;
@@ -683,6 +707,7 @@ class OsmExpService {
         }
       }
       _spdFind(roads, m, odoAtFix, src: _heightPicked ? 'height' : 'road');
+      _curveFind(roads, m, odoAtFix);
     }
     _match = m;
     final sigs = _signals;
@@ -916,6 +941,29 @@ class OsmExpService {
   String? _spdSpokenId;
   /// 超速語音開關（第六版；false = 靜音，E2E 照切）
   bool _spdVoice = true;
+  // 2026-12-17：彎道（osm_curve.dart）
+  final _curveDecider = CurveDecider();
+  bool _curveE2E = true;
+  CurveInfo? _curve;
+  double _curveOdo = 0;
+  List<CurvePt> _curvePts = const [];
+  /// 不判斷彎道的原因（null = 照常）：no_road / stacked / gps
+  String? _curveBlock = 'no_road';
+
+  /// 前方曲率與急彎點（每次比對道路後）
+  void _curveFind(OsmRoads roads, RoadMatch? m, double odo) {
+    if (m == null || m.ambiguous) {
+      _curve = null;
+      _curvePts = const [];
+      _curveBlock = m == null ? 'no_road' : 'stacked';
+      return;
+    }
+    final c = OsmCurve.analyze(roads, m);
+    _curve = c;
+    _curveOdo = odo;
+    _curvePts = c == null ? const [] : CurveDecider.sharpPoints(c, odo);
+    _curveBlock = null;
+  }
 
   double _spdNow(_SpdTarget t) => t.d - (_odo - t.odo);
 
@@ -992,6 +1040,12 @@ class OsmExpService {
         // 測速照相：正在為它切 E2E 而且還沒通過 → 照 comma 里程繼續推算，通過後才交回（第四版）
         final sp = _spd;
         if (sp == null || !_spdHolding(sp)) _spd = null;
+        // 彎道：切了就照 comma 里程推算到通過；還沒切 → 不再判斷新的
+        if (!_curveDecider.active) {
+          _curve = null;
+          _curvePts = const [];
+          _curveBlock = 'gps';
+        }
       }
       _known = false;
       _unknownWhy = 'gps';
@@ -1066,17 +1120,24 @@ class OsmExpService {
       }
     }
     if (sp == null) _spdSpokenId = null;
-    final cmd = _decider.command ?? _spdDecider.command;
-    _cmdSrc = _decider.command != null ? 'signal' : _spdDecider.command != null ? 'spdcam' : null;
+    // 2026-12-17：彎道（急彎前、車速比建議過彎車速高 → E2E；osm_curve.dart CurveDecider）
+    _curveDecider.update(dt, _odo, v, _curvePts, enabled: _curveE2E, block: _curveBlock);
+    final cc = _curveDecider.crit;
+    final cmd = _decider.command ?? _spdDecider.command ?? _curveDecider.command;
+    _cmdSrc = _decider.command != null ? 'signal' : _spdDecider.command != null ? 'spdcam'
+        : _curveDecider.command != null ? 'curve' : null;
     final changed = cmd != _lastCmd;
     if (changed) {
       if (_logOpen) {
         OsmExpLog.instance.write('exp_cmd', {'mode': cmd, 'prev': _lastCmd, 'd': _r(d), 'v': _r(v), 'why': _decider.why,
           'src': _cmdSrc, 'cam_d': _r(_spdD), 'cam_limit': sp?.limitKph, 'cam_tol': _spdTol,
-          'cam_why': _spdDecider.why});
+          'cam_why': _spdDecider.why,
+          'curve_d': cc == null ? null : _r(cc.odo - _odo), 'curve_kph': cc == null ? null : _r(cc.vt * 3.6),
+          'curve_why': _curveDecider.why});
       }
       debugPrint('[opview] 動態E2E-OSM指令：${cmd ?? '不要求'}（${_cmdSrc == 'spdcam' ? '測速照相 ${sp?.limitKph} km/h '
-          '${_spdD?.round()} m' : d == null ? '-' : '${d.round()} m'}，${(v * 3.6).round()} km/h）');
+          '${_spdD?.round()} m' : _cmdSrc == 'curve' && cc != null ? '彎道 建議 ${(cc.vt * 3.6).round()} km/h '
+          '${(cc.odo - _odo).round()} m' : d == null ? '-' : '${d.round()} m'}，${(v * 3.6).round()} km/h）');
       _lastCmd = cmd;
     }
     if (changed || _lastSend == null || now.difference(_lastSend!) >= sendEvery) {
@@ -1257,8 +1318,11 @@ class OsmExpService {
       _sending = true;
       final body = jsonEncode({
         'seq': ++_seq, 'mode': cmd, 'ttl_ms': cmdTtlMs,
-        'reason': _cmdSrc == 'spdcam' ? 'spdcam' : _decider.command == null && !_known ? _unknownWhy : _decider.why,
+        'reason': _cmdSrc == 'spdcam' ? 'spdcam' : _cmdSrc == 'curve' ? 'curve'
+            : _decider.command == null && !_known ? _unknownWhy : _decider.why,
         'cam_m': _r(_spdD), 'cam_limit': _spd?.limitKph, 'cam_tol': _spdTol,
+        'curve_m': _curveDecider.crit == null ? null : _r(_curveDecider.crit!.odo - _odo),
+        'curve_kph': _curveDecider.crit == null ? null : _r(_curveDecider.crit!.vt * 3.6),
         'sig_m': _r(d), 'center_m': t?.centerD == null || d == null ? null : _r(d + (t!.centerD! - t.d)),
         'kind': t == null ? null : kindName(t.kind), 'road': t?.road ?? '', 'src': t?.src,
       });
@@ -1378,6 +1442,7 @@ class OsmExpService {
         'why': _spdDecider.why,
       },
       'cmd_src': _cmdSrc,
+      'curve': _curveLog(v),
       if (_tun.active && roads != null) 'tunnel': () {
         final (la, lo, _) = roads.positionOf(_tun.current!);
         return {'src': _tun.source, 'd': _r(_tun.distance), 'way': _tun.current!.way, 'in': roads.isTunnel(_tun.current!.way),
@@ -1403,6 +1468,28 @@ class OsmExpService {
   }
 
   _Target? _lastT;
+
+  /// 記錄：前方曲率、建議過彎車速（osm_mapd 同樣的算法）、急彎判斷（設定關也照記）
+  Map<String, Object?> _curveLog(double v) {
+    final c = _curve, cc = _curveDecider.crit;
+    double? r1(double? x) => x == null || !x.isFinite ? null : (x * 10).roundToDouble() / 10;
+    double? k6(double x) => (x * 1e6).roundToDouble() / 1e6;
+    return {
+      'on': _curveE2E, 'why': _curveDecider.why, 'active': _curveDecider.active,
+      if (_curveBlock != null) 'block': _curveBlock,
+      if (c != null) ...{
+        'cur_k': k6(c.curK), 'max_k': k6(c.maxK), 'max_d': r1(c.maxD - (_odo - _curveOdo)),
+        'r': c.maxK == 0 ? null : r1(1 / c.maxK.abs()), 'sign': c.maxK > 0 ? 1 : c.maxK < 0 ? -1 : 0,
+        'tsl_kph': c.tslMps == null ? null : r1(c.tslMps! * 3.6), 'lim': c.limitKph, 'path_m': r1(c.pathM),
+        'sharp_n': _curvePts.length,
+      },
+      if (cc != null) ...{
+        'crit_d': r1(cc.odo - _odo), 'crit_r': r1(1 / cc.k.abs()), 'crit_kph': r1(cc.vt * 3.6),
+        'enter_m': r1(CurveDecider.enterM(v, cc.vt)),
+      },
+      if (_curveDecider.holdOdo != null) 'hold_d': r1(_curveDecider.holdOdo! - _odo),
+    };
+  }
 
   /// 每張相機辨識結果（收集資料）
   /// 某個時間點（epoch ms）的里程（線性內插；超出記錄範圍用最近的）

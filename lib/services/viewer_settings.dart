@@ -61,6 +61,8 @@ class ViewerSettings extends ChangeNotifier {
   int osmCameraTol = 0;
   /// 測速照相超速語音（2026-12-16 第六版，依使用者「語音部分要可選靜音」）：true 播（預設）、false 靜音（E2E 照切）
   bool osmCameraVoice = true;
+  /// 彎道提前 E2E（2026-12-17，移植 osm_mapd 彎道建議車速）：true 開（預設）；見 osm_curve.dart CurveDecider
+  bool osmCurve = true;
   /// 速度單位固定公制 km/h（2026-12-01 依使用者取消「公制 km/h」開關）
   bool get metric => true;
   bool pictureInPicture = false;
@@ -141,6 +143,7 @@ class ViewerSettings extends ChangeNotifier {
     osmCameraTol = prefs.getInt('viewer_osm_camera_tol') ?? 0;
     if (!const {-10, -5, 0, 5, 10}.contains(osmCameraTol)) osmCameraTol = 0;
     osmCameraVoice = prefs.getBool('viewer_osm_camera_voice') ?? true;
+    osmCurve = prefs.getBool('viewer_osm_curve') ?? true;
     prefs.remove('viewer_metric'); // 舊版的單位設定（mph）不再使用
     // v23：取消子母畫面（PiP）功能，一律關閉（舊設定忽略）
     pictureInPicture = false;
@@ -227,6 +230,10 @@ class ViewerSettings extends ChangeNotifier {
   void setOsmCameraVoice(bool value) {
     if (value == osmCameraVoice) return;
     osmCameraVoice = value; _prefs?.setBool('viewer_osm_camera_voice', value); notifyListeners();
+  }
+  void setOsmCurve(bool value) {
+    if (value == osmCurve) return;
+    osmCurve = value; _prefs?.setBool('viewer_osm_curve', value); notifyListeners();
   }
   void setDetectorModel(String value) {
     detectorModel = value; _prefs?.setString('viewer_detector_model', value); notifyListeners();

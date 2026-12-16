@@ -126,6 +126,27 @@ void main() {
       expect(h.resolve(r, g2, amb, 37, 5, 13), isNull);
       expect(h.last.why, 'no_ground');
     });
+    // 2026-12-17（移植 osm_mapd height.go MaxPosErrM）
+    test('定位跳動（GPS 和 EKF 差 > 25 m）：不投票、不累加票數；記錄 pos_err', () {
+      final h = warmed();
+      expect(h.resolve(r, g, amb, 37, 5, 13), isNull);
+      expect(h.resolve(r, g, amb, 37, 5, 14, posErr: 30), isNull);
+      expect([h.last.why, h.last.vote, h.last.streak], ['pos_err', null, 1]);
+      expect(h.last.toLog()['pos_err'], 30.0);
+      expect(h.resolve(r, g, amb, 37, 5, 15, posErr: 25), isNull); // 剛好 25 m 照常投（第 2 票）
+      expect(h.last.streak, 2);
+      final m = h.resolve(r, g, amb, 37, 5, 16, posErr: 3)!;
+      expect([r.wayName(m.way), h.last.why, h.last.toLog()['pos_err']], ['市民高架道路', 'ok', 3.0]);
+    });
+    test('定位跳動：已經選定的層照常保持；沒有資料（null / NaN）不擋', () {
+      final h = warmed();
+      for (var t = 13; t < 16; t++) {
+        h.resolve(r, g, amb, 31, 5, t.toDouble(), posErr: double.nan);
+      }
+      expect(h.last.why, 'ok');
+      final m = h.resolve(r, g, amb, 37, 5, 16, posErr: 80)!; // 跳動中的高架票不算
+      expect([r.wayName(m.way), h.last.why, h.last.held, h.last.vote], ['中山路', 'hold', true, null]);
+    });
     test('已經靠連續性選定（不是 ambiguous）：不動', () {
       final h = warmed();
       expect(h.resolve(r, g, surface, 37, 5, 13), isNull);

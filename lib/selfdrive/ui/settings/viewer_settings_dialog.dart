@@ -315,6 +315,13 @@ const _helpOsmCameraVoice = '因為超速提前切到 E2E 的那一刻，語音�
     '・車速比速限高超過 40 km/h 時不播\n'
     '・關閉 = 靜音：E2E 照樣提前切，只是不播語音';
 
+const _helpOsmCurve = '前方有急彎、車速比建議過彎車速快時，提前切到 E2E（讓模型自己減速過彎）。\n\n'
+    '・急彎：前方 500 m 內半徑 200 m 以下，而且連續 15 m 以上都這麼彎\n'
+    '・建議過彎車速 = √(2.0 ÷ 曲率)，側向加速度 2.0 m/s²（半徑 200 m 約 72 km/h、100 m 約 51 km/h）\n'
+    '・車速比建議車速快 5 km/h 以上，而且距離小於提前距離（車速 × 2 秒 ＋ 以 0.8 m/s² 減到建議車速的距離，最多 400 m）才切\n'
+    '・切了之後維持到通過彎道最急處 10 m；上下重疊分不出哪一層時不切\n'
+    '・號誌、測速照相照舊，任一個要 E2E 就切';
+
 const _helpOsmData = 'OSM 號誌與道路資料，打開 App 自動更新。\n\n'
     '【自動更新】\n'
     '・每月由 GitHub 產生（來源可按「更新來源」修改）\n'
@@ -1470,6 +1477,8 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
               _switch(indent: true, title: '測速照相超速語音', help: _helpOsmCameraVoice,
                 status: settings.osmCameraVoice ? null : '靜音',
                 value: settings.osmCameraVoice, onChanged: settings.setOsmCameraVoice),
+            _switch(indent: true, title: '彎道提前 E2E', help: _helpOsmCurve,
+              value: settings.osmCurve, onChanged: settings.setOsmCurve),
             _Opt(indent: true, title: 'OSM 資料', help: _helpOsmData,
               status: _osmStatus(),
               below: Wrap(spacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [

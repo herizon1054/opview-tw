@@ -13,11 +13,13 @@
   目前位置 35 m 內、航向差 50° 內（雙向道兩個方向都試，單行道只試允許的方向）的線段，分數越低越好：
     距離 / 10 + 航向差 / 25
     ＋ 車速 > 80 km/h 卻不是國道 / 快速道路等級（motorway / trunk / 其 link）：+1.5
-    ＋ 和上一次同一條路、同方向：−1.2；接在上一條路的端點上：−0.5
+    ＋ 和上一次同一條路、同方向：−1.2（2026-12-17：已經在路尾端點上不加，osm_mapd pastEnd）；
+      和上一條路共用任何一點（含接在中間點，osm_mapd connectedToLast）：−0.5
     ＋ TDX 對到國道（Freeway）：國道 / 快速道路等級 −1.0，其他 +1.0；TDX 對到非國道路段：motorway +1.0
     ＋ TDX 路名和 OSM 路名 / 編號相同：−0.8
 沿路找號誌（ahead）：從比對位置沿行進方向走，經過的點有號誌（路口號誌、行人穿越號誌；設定開啟時含路口）就回傳距離；
   走到道路端點時接下一條：同名（或同編號）且轉角 < 60° 優先，否則轉角最小且 < 45°；最多 4 次、MAX_AHEAD_M。
+  2026-12-17：接點可以是下一條路的起點、終點或中間點（osm_mapd findNextConnectedWay；中間點兩個方向都試，照單行道）。
   號誌只管某個方向（forward / backward）時，方向不同不算。
 判斷（Decider）：同 AEM「接近停止線」的作法，只是在手機上算：
   進入距離 = clamp(車速 × 8 s, 60, 160)；距離 <= 進入距離 → 實驗模式；> 進入距離 + 30 m 或通過號誌 15 m → 解除；
@@ -83,10 +85,11 @@ class Roads:
     for wi, w in enumerate(self.ways):
       for k in range(w[0], w[0] + w[1]):
         self.way_of[k] = wi
-    self.ends = {}
+    # 2026-12-17：每個點座標 → (道路, 點)（接點可以在另一條路的中間）
+    self.at = {}
     for wi, w in enumerate(self.ways):
-      self.ends.setdefault(self.e7[w[0]], []).append((wi, True))
-      self.ends.setdefault(self.e7[w[0] + w[1] - 1], []).append((wi, False))
+      for k in range(w[0], w[0] + w[1]):
+        self.at.setdefault(self.e7[k], []).append((wi, k))
 
   def name(self, wi):
     w = self.ways[wi]
@@ -128,6 +131,14 @@ class Roads:
     ea = {self.e7[a[0]], self.e7[a[0] + a[1] - 1]}
     return self.e7[b[0]] in ea or self.e7[b[0] + b[1] - 1] in ea
 
+  def touches(self, wa, wb):
+    """兩條路共用任何一點（osm_mapd connectedToLast；只用在比對連續性）"""
+    if wa == wb:
+      return True
+    a, b = self.ways[wa], self.ways[wb]
+    pa = {self.e7[k] for k in range(a[0], a[0] + a[1])}
+    return any(self.e7[k] in pa for k in range(b[0], b[0] + b[1]))
+
   def level(self, wi):
     """高度層：layer 有標用 layer，否則 橋 1 / 隧道 −1 / 平面 0"""
     w = self.ways[wi]
@@ -165,8 +176,10 @@ class Roads:
         sc += 1.5
       if prev is not None:
         if prev['way'] == wi and prev['dir'] == dr:
-          sc -= 1.2
-        elif self.connected(prev['way'], wi):
+          past_end = (dr > 0 and s == w[0] + w[1] - 2 and t >= .999) or (dr < 0 and s == w[0] and t <= .001)
+          if not past_end:
+            sc -= 1.2
+        elif self.touches(prev['way'], wi):
           sc -= .5
       if tdx_auth == 'Freeway':
         sc += -1. if cls in FAST_CLASSES else 1.
@@ -189,7 +202,7 @@ class Roads:
     ambiguous = False
     if stacked and best[5] <= STACK_RADIUS_M:
       cont = [c for c in [best] + stacked if prev is not None and prev_trusted and
-              (c[1] == prev['way'] or self.connected(prev['way'], c[1]))]
+              (c[1] == prev['way'] or self.touches(prev['way'], c[1]))]
       if cont:
         best = min(cont)
       else:
@@ -235,12 +248,10 @@ class Roads:
       nb = self._next_way(wi, i, prev_h, visited)
       if nb is None:
         return None
-      wi, at_start = nb
+      wi, dr, i = nb                       # 接點本身已經檢查過，下一步從下一點開始
       visited.add(wi)
       w = self.ways[wi]
       first, last = w[0], w[0] + w[1] - 1
-      dr = 1 if at_start else -1
-      i = first if at_start else last      # 端點本身已經檢查過，下一步從第二點開始
       nxt = i + dr
       dist += self.seg_len(min(i, nxt))
       prev_h = self.seg_heading(i) if dr > 0 else (self.seg_heading(nxt) + 180.) % 360.
@@ -271,26 +282,31 @@ class Roads:
     return 0
 
   def _next_way(self, wi, i, prev_h, visited):
+    """→ (道路, 方向 1 / −1, 接點) 或 None"""
     me = self.ident(wi)
     best = None
-    for wj, at_start in self.ends.get(self.e7[i], ()):
+    for wj, j in self.at.get(self.e7[i], ()):
       if wj in visited:
         continue
       w = self.ways[wj]
-      if at_start and w[3] & W_ONEWAY_REV or not at_start and w[3] & W_ONEWAY:
-        continue
-      h = self.seg_heading(w[0]) if at_start else (self.seg_heading(w[0] + w[1] - 2) + 180.) % 360.
-      turn = angdiff(h, prev_h)
+      f0, f1 = w[0], w[0] + w[1] - 1
       same = self.ident(wj) == me and not me.startswith('_')
-      if same and turn < 60.:
-        key = (0, turn)
-      elif turn < 45.:
-        key = (1, turn)
-      else:
-        continue
-      if best is None or key < best[0]:
-        best = (key, wj, at_start)
-    return None if best is None else (best[1], best[2])
+      for dr in (1, -1):
+        if dr > 0 and (j >= f1 or w[3] & W_ONEWAY_REV):
+          continue
+        if dr < 0 and (j <= f0 or w[3] & W_ONEWAY):
+          continue
+        h = self.seg_heading(j) if dr > 0 else (self.seg_heading(j - 1) + 180.) % 360.
+        turn = angdiff(h, prev_h)
+        if same and turn < 60.:
+          key = (0, turn)
+        elif turn < 45.:
+          key = (1, turn)
+        else:
+          continue
+        if best is None or key < best[0]:
+          best = (key, wj, dr, j)
+    return None if best is None else (best[1], best[2], best[3])
 
 
 class Decider:

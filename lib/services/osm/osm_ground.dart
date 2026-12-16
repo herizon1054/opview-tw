@@ -128,8 +128,10 @@ class OsmGround {
 class HeightInfo {
   const HeightInfo({this.ground, this.alt, this.vAcc, this.bias, this.biasN = 0, this.above, this.vote, this.streak = 0,
       this.pick, this.why = '', this.stale = false, this.held = false, this.src, this.learned = false,
-      this.baro, this.bBias, this.bBiasN = 0, this.bAbove, this.bDrift, this.bStale = false, this.d15});
+      this.baro, this.bBias, this.bBiasN = 0, this.bAbove, this.bDrift, this.bStale = false, this.d15, this.posErr});
   final double? ground, alt, vAcc, bias, above;
+  /// GPS 和 EKF 預測位置差多少（m；沒有資料 = null）。超過 [StackHeightResolver.maxPosErrM] 不投票
+  final double? posErr;
   /// 這票是誰投的：baro（氣壓絕對高度）/ gps / gps_learn（GPS ＋ 學習偏差）/ d15（氣壓 15 秒變化）/ null
   final String? src;
   /// GPS 偏差用的是跨行程學習值
@@ -143,7 +145,7 @@ class HeightInfo {
   final String? vote;
   /// 採用的道路（沒採用 = null）
   final int? pick;
-  /// 為什麼沒投票 / 沒採用：no_ground / no_alt / vacc / bias / mid / streak / no_layer / ok / hold
+  /// 為什麼沒投票 / 沒採用：pos_err / no_ground / no_alt / vacc / bias / mid / streak / no_layer / ok / hold
   final String why;
   /// 偏差最新一筆已經超過 [StackHeightResolver.biasMaxAge]（門檻放寬）
   final bool stale;
@@ -154,7 +156,7 @@ class HeightInfo {
     double? r(double? x) => x == null || !x.isFinite ? null : (x * 10).roundToDouble() / 10;
     return {'gnd': r(ground), 'alt': r(alt), 'vacc': r(vAcc), 'bias': r(bias), 'bias_n': biasN, 'above': r(above),
       'vote': vote, 'streak': streak, if (pick != null) 'pick': pick, 'why': why, if (stale) 'stale': true, if (held) 'held': true,
-      if (src != null) 'src': src, if (learned) 'learn': true,
+      if (src != null) 'src': src, if (learned) 'learn': true, if (posErr != null) 'pos_err': r(posErr),
       if (baro != null) ...{
         'baro': r(baro), 'b_bias': r(bBias), 'b_n': bBiasN, 'b_above': r(bAbove),
         if (bDrift != null) 'b_drift_mh': r(bDrift! * 3600), if (bStale) 'b_stale': true, 'd15': r(d15),
@@ -182,6 +184,9 @@ class StackHeightResolver {
   static const voteResetS = 30.0;
   /// 選定一層後最多保持多久沒有確定票（s）：100 km/h 約 830 m；手機定位 1～5 秒一筆，至少有幾筆可以投
   static const holdS = 30.0;
+  /// 2026-12-17（移植 osm_mapd height.go MaxPosErrM）：GPS 和 EKF 預測差超過這麼多 = 定位在跳，這筆不投票選層
+  /// （已經選定的層照常保持；連續票數不歸零也不累加）
+  static const maxPosErrM = 25.0;
   // 氣壓計（2026-12-16 第三輪）
   static const baroUpM = 4.0;
   static const baroDownM = 2.0;
@@ -361,8 +366,9 @@ class StackHeightResolver {
   /// 上下重疊分不出來（[m].ambiguous）時投票；連續 [needVotes] 票同一種 → 回傳選定的候選（不是 ambiguous），否則 null。
   /// 已經選定的層在沒有新的確定票時保持（[holdS]）。
   /// [baroH] / [baroD15]：氣壓高度與 15 秒變化（沒有氣壓計 = null）；[learnedBias]：跨行程學習的 GPS 偏差（這趟樣本不夠時用）
+  /// [posErr]：GPS 和 EKF 預測位置的距離（m；沒有 = null，不擋）
   RoadMatch? resolve(OsmRoads roads, OsmGround g, RoadMatch m, double? alt, double? vAcc, double now,
-      {double? baroH, double? baroD15, double? learnedBias}) {
+      {double? baroH, double? baroD15, double? learnedBias, double? posErr}) {
     if (!m.ambiguous) return null;
     if (now - _lastVoteT > voteResetS) {
       _lastVote = null;
@@ -401,7 +407,7 @@ class StackHeightResolver {
         last = HeightInfo(ground: ref, alt: alt, vAcc: vAcc, bias: b, biasN: bn, above: above, vote: vote, streak: _streak,
             pick: pick, why: why, stale: stale || learned, held: hold, src: src, learned: learned,
             baro: hasBaro ? baroH : null, bBias: bb, bBiasN: bbn, bAbove: bAbove, bDrift: bDrift, bStale: bStale,
-            d15: hasBaro ? baroD15 : null);
+            d15: hasBaro ? baroD15 : null, posErr: posErr != null && posErr.isFinite ? posErr : null);
     RoadMatch? keep(String? vote, String why) {
       if (held != null) {
         info(vote, 'hold', pick: held.way, hold: true);
@@ -411,6 +417,8 @@ class StackHeightResolver {
       info(vote, why);
       return null;
     }
+    // 定位在跳（osm_mapd decideUpper：PositionError > MaxPosErrM → 不判斷）：這筆不投票，保持中的層照舊
+    if (posErr != null && posErr.isFinite && posErr > maxPosErrM) return keep(null, 'pos_err');
     if (ref == null) return keep(null, 'no_ground');
     String? vote;
     RoadMatch? pick;

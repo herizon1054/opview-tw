@@ -7,16 +7,21 @@
 //
 // 演算法與 tools/osm_signals/roads_ref.py 相同（常數相同；合成地圖測試 test_roads.py）：
 //   比對：35 m 內、航向差 50° 內的線段（雙向道兩個方向都試），分數 = 距離/10 + 航向差/25
-//         ＋車速 > 80 km/h 卻不是國道 / 快速道路等級 +1.5；同一條路同方向 −1.2、接在上一條路端點 −0.5；
+//         ＋車速 > 80 km/h 卻不是國道 / 快速道路等級 +1.5；同一條路同方向 −1.2（已經在路尾端點上不加）、
+//         和上一條路共用任何一點（含接在中間點）−0.5；
 //         TDX 對到國道：國道 / 快速道路等級 −1.0、其他 +1.0；TDX 對到非國道：motorway +1.0；TDX 路名相同 −0.8
 //   上下重疊（高架 / 國道在上、一般道路在下）：30 m 內、行進方向差 < 30°、高度層（layer / 橋 / 隧道）不同的候選，
-//         只靠位置分不出來 → 只信連續性：上一次比對可信且候選是同一條或端點相連（高架和底下的路只在匝道相連）就選它；
+//         只靠位置分不出來 → 只信連續性：上一次比對可信且候選是同一條或相連（共用任何一點；高架和底下的路只在匝道相連）就選它；
 //         否則標記 ambiguous，並把每一層的候選放在 alts（服務改用「任一層前方有號誌＋車速 < 80 km/h，或相機看到號誌」判斷）。
 //         TDX 也是平面比對，一樣分不出上下，不拿來解這個問題。
 //   相鄰平行道路（2026-12-08）：30 m 內、行進方向差 < 30°、同高度層、和比對結果不相連的其他道路（側車道、平行的另一條路），
 //         放在 adjacent——比對可能選錯的情況，服務在這種地方（和上下重疊）才開相機偵測號誌
 //   往前：沿行進方向走，遇到號誌點（有方向的只認同方向）就回傳「到號誌」和「到路口中心」距離；
 //         道路端點接下一條：同名且轉角 < 60° 優先，否則轉角最小且 < 45°；最多接 4 次、300 m。
+//         2026-12-17：接點可以是下一條路的起點、終點或中間點（T 字路口、匝道接到高架中間；中間點兩個方向都試，照單行道）
+// 2026-12-17（移植 Candy0707/osm_mapd main 304bfe4）：路尾端點不加連續分（matcher.go pastEnd）、
+//   比對連續性改用 [touches]（共用任何一點，matcher.go connectedToLast）、接路支援中間點（upcoming.go findNextConnectedWay）。
+//   [connected]（端點相接）在相鄰平行道路、測速照相、選層保持照舊
 // 2026-12-16：載入時記下 tw_roads.bin.gz（gzip 檔本身）SHA-256 前 4 bytes（[sha32]），地面高程檔 tw_roads_ground.bin.gz
 //   的 roads_sha32 要和它相同才採用（osm_ground.dart）；公開 [walkAhead] 給測速照相沿路找（osm_cameras.dart）
 import 'dart:convert';
@@ -263,9 +268,34 @@ class OsmRoads {
 
   bool _samePt(int a, int b) => _latE7(a) == _latE7(b) && _lonE7(a) == _lonE7(b);
 
+  /// 兩條路的端點相接（相鄰平行道路判斷、測速照相、選層保持用這個）
   bool connected(int wa, int wb) {
     final a0 = wayFirst(wa), a1 = a0 + wayN(wa) - 1, b0 = wayFirst(wb), b1 = b0 + wayN(wb) - 1;
     return _samePt(a0, b0) || _samePt(a0, b1) || _samePt(a1, b0) || _samePt(a1, b1);
+  }
+
+  /// 2026-12-17（移植 osm_mapd matcher.go connectedToLast）：兩條路共用任何一點（含 T 字路口接在另一條路的中間點）。
+  /// 只用在比對連續性（上一次的路 → 這次的候選）；[connected] 其他用途不變
+  bool touches(int wa, int wb) {
+    if (wa == wb) return true;
+    final pts = _ptSet(wa);
+    final b0 = wayFirst(wb), n = wayN(wb);
+    for (var i = b0; i < b0 + n; i++) {
+      if (pts.contains(_ptKey(i))) return true;
+    }
+    return false;
+  }
+
+  (int, int) _ptKey(int i) => (_latE7(i), _lonE7(i));
+  int _ptSetWay = -1;
+  Set<(int, int)> _ptSetCache = const {};
+  Set<(int, int)> _ptSet(int w) {
+    if (w != _ptSetWay) {
+      final f = wayFirst(w);
+      _ptSetCache = {for (var i = f; i < f + wayN(w); i++) _ptKey(i)};
+      _ptSetWay = w;
+    }
+    return _ptSetCache;
   }
 
   // ------------------------------------------------------------------ 比對
@@ -309,8 +339,12 @@ class OsmRoads {
       if (speed > 22.2 && !_fastClasses.contains(cls)) sc += 1.5;
       if (prev != null) {
         if (prev.way == wi && prev.dir == dr) {
-          sc -= 1.2;
-        } else if (prev.way < nWays && connected(prev.way, wi)) {
+          // 2026-12-17（移植 osm_mapd matcher.go pastEnd）：已經在路尾端點上（往前走到最後一段的終點 / 往回走到第一段的起點）
+          // 不再加連續分，交接到下一條路不會被上一條路黏住
+          final f0 = wayFirst(wi), lastSeg = f0 + wayN(wi) - 2;
+          final pastEnd = (dr > 0 && s == lastSeg && t >= .999) || (dr < 0 && s == f0 && t <= .001);
+          if (!pastEnd) sc -= 1.2;
+        } else if (prev.way < nWays && touches(prev.way, wi)) {
           sc -= .5;
         }
       }
@@ -337,7 +371,7 @@ class OsmRoads {
     if (stacked.isNotEmpty && best.$6 <= stackRadiusM) {
       final cont = [
         for (final c in [best, ...stacked])
-          if (prev != null && prevTrusted && prev.way < nWays && (c.$2 == prev.way || connected(prev.way, c.$2))) c,
+          if (prev != null && prevTrusted && prev.way < nWays && (c.$2 == prev.way || touches(prev.way, c.$2))) c,
       ];
       if (cont.isNotEmpty) {
         cont.sort((a, b) => a.$1.compareTo(b.$1));
@@ -395,8 +429,8 @@ class OsmRoads {
       visited.add(wi);
       first = wayFirst(wi);
       last = first + wayN(wi) - 1;
-      dr = nb.$2 ? 1 : -1;
-      i = nb.$2 ? first : last; // 端點本身已經檢查過
+      dr = nb.$2;
+      i = nb.$3; // 接點本身已經檢查過（2026-12-17：接點可能在那條路的中間）
       final n2 = i + dr;
       dist += segLen(math.min(i, n2));
       prevH = dr > 0 ? segHeading(i) : (segHeading(n2) + 180) % 360;
@@ -445,8 +479,8 @@ class OsmRoads {
       visited.add(wi);
       first = wayFirst(wi);
       last = first + wayN(wi) - 1;
-      dr = nb.$2 ? 1 : -1;
-      i = nb.$2 ? first : last;
+      dr = nb.$2;
+      i = nb.$3;
     }
   }
 
@@ -542,34 +576,39 @@ class OsmRoads {
     return dist + (cx - x) * math.sin(hr) + (cy - y) * math.cos(hr);
   }
 
-  /// 道路端點 [i] 接下一條路 → (道路, 是否從它的起點進入)
-  (int, bool)? _nextWay(int wi, int i, double prevH, Set<int> visited) {
+  /// 道路端點 [i] 接下一條路 → (道路, 方向 1 / −1, 接點)
+  /// 2026-12-17（移植 osm_mapd upcoming.go findNextConnectedWay）：接點可以是那條路的起點、終點或中間點
+  /// （T 字路口、匝道接到高架中間）；中間點兩個方向都試，照單行道限制。接路規則（同名 < 60° 優先、其他 < 45°）照舊
+  (int, int, int)? _nextWay(int wi, int i, double prevH, Set<int> visited) {
     final me = _ident(wi);
     (int, double)? bestKey;
-    (int, bool)? best;
+    (int, int, int)? best;
     final seen = <int>{};
     for (final s in segsNear(ptLat(i), ptLon(i))) {
       final wj = wayOf(s);
-      if (visited.contains(wj) || !seen.add(wj)) continue;
+      if (visited.contains(wj)) continue;
       final f0 = wayFirst(wj), f1 = f0 + wayN(wj) - 1;
-      for (final atStart in [true, false]) {
-        if (!_samePt(atStart ? f0 : f1, i)) continue;
+      for (final j in [s, s + 1]) {
+        if (j < f0 || j > f1 || !_samePt(j, i) || !seen.add(j)) continue;
         final fl = wayFlags(wj);
-        if ((atStart && fl & _wOnewayRev != 0) || (!atStart && fl & _wOneway != 0)) continue;
-        final h = atStart ? segHeading(f0) : (segHeading(f1 - 1) + 180) % 360;
-        final turn = _angDiff(h, prevH);
         final same = _ident(wj) == me && !me.startsWith('_');
-        final (int, double) key;
-        if (same && turn < 60) {
-          key = (0, turn);
-        } else if (turn < 45) {
-          key = (1, turn);
-        } else {
-          continue;
-        }
-        if (bestKey == null || key.$1 < bestKey.$1 || (key.$1 == bestKey.$1 && key.$2 < bestKey.$2)) {
-          bestKey = key;
-          best = (wj, atStart);
+        for (final dr in const [1, -1]) {
+          if (dr > 0 && (j >= f1 || fl & _wOnewayRev != 0)) continue;
+          if (dr < 0 && (j <= f0 || fl & _wOneway != 0)) continue;
+          final h = dr > 0 ? segHeading(j) : (segHeading(j - 1) + 180) % 360;
+          final turn = _angDiff(h, prevH);
+          final (int, double) key;
+          if (same && turn < 60) {
+            key = (0, turn);
+          } else if (turn < 45) {
+            key = (1, turn);
+          } else {
+            continue;
+          }
+          if (bestKey == null || key.$1 < bestKey.$1 || (key.$1 == bestKey.$1 && key.$2 < bestKey.$2)) {
+            bestKey = key;
+            best = (wj, dr, j);
+          }
         }
       }
     }
