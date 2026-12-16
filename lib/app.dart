@@ -32,6 +32,7 @@ import 'package:opview/services/assistant/voice_assistant.dart';
 import 'package:opview/selfdrive/ui/tdx_voice_synth_banner.dart';
 import 'package:opview/selfdrive/ui/update_notice_banner.dart';
 import 'package:opview/services/app_update.dart';
+import 'package:opview/services/osm/osm_exp_service.dart' show OsmExpService;
 import 'package:opview/services/osm/osm_update.dart';
 import 'package:opview/selfdrive/ui/settings/op_settings_link.dart'
     show opSettingsGuardState;
@@ -55,6 +56,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   StreamSubscription<void>? _parkSub; // 尋找愛車：打 P 檔記錄停車位置
   StreamSubscription<ProximityTarget>? _proximitySub;
   StreamSubscription<String>? _tdxDropSub;
+  StreamSubscription<int>? _spdcamVoiceSub;
   StreamSubscription<void>? _tdxVoiceSub;
   /// TDX 語音播報排程（v2.0.11）
   final _tdxVoice = TdxVoiceAnnouncer();
@@ -279,6 +281,12 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
         playTdxDropBeep();
       }
     });
+    // 測速照相超速語音（2026-12-16 第五版）：為某支測速點切到 E2E 時播一次（OsmExpService 已避免同一支重播）
+    _spdcamVoiceSub = OsmExpService.instance.spdcamAlerts.listen((limit) {
+      _markOtherSound();
+      _tdxVoice.spokeElsewhere(DateTime.now()); // 算進 TDX 語音播報的間隔
+      playSpeedCameraVoice(limit);
+    });
     // TDX 語音播報（v2.0.11）：每次 TDX 更新（約每秒）排程一次；開關在顯示設定，要連上 comma
     _tdxVoiceSub = _uiState.tdxUpdates.listen((_) => _onTdxUpdate());
     // 巡航解除：滴滴兩聲（開關在顯示設定；關閉時畫面也不顯示，見 UIState.disengageAlert）
@@ -312,6 +320,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _autoUpdateTimer = Timer(const Duration(seconds: 10), () {
       unawaited(AppUpdater.instance.autoCheck());
       // OSM 號誌 / 道路資料（2026-12-08）：功能開著時打開 App 自動下載更新
+      OsmUpdater.instance.camerasWanted = _settings.osmCamera != 'off';
       unawaited(OsmUpdater.instance.appOpenCheck(enabled: _settings.osmExp, repo: _settings.osmRepo));
     });
   }
@@ -322,6 +331,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _parkSub?.cancel();
     _proximitySub?.cancel();
     _tdxDropSub?.cancel();
+    _spdcamVoiceSub?.cancel();
     _tdxVoiceSub?.cancel();
     _disengageSub?.cancel();
     _autoHoldSoundSub?.cancel();
@@ -362,6 +372,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
       unawaited(FloatWindow.instance.refreshPermission());
       if (_autoUpdateTimer?.isActive != true) {
         unawaited(AppUpdater.instance.autoCheck());
+        OsmUpdater.instance.camerasWanted = _settings.osmCamera != 'off';
         unawaited(OsmUpdater.instance.appOpenCheck(enabled: _settings.osmExp, repo: _settings.osmRepo));
       }
     } else if (state == AppLifecycleState.paused ||

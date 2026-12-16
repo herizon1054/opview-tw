@@ -1,5 +1,5 @@
 import 'package:flutter/foundation.dart';
-import 'package:opview/services/osm/osm_update.dart' show tlOsmRepoDefault;
+import 'package:opview/services/osm/osm_update.dart' show tlOsmRepoDefault, OsmUpdater;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'viewer_system.dart' as system;
 import 'alert_sound.dart';
@@ -55,6 +55,12 @@ class ViewerSettings extends ChangeNotifier {
   /// 路口號誌 E2E 切換距離（2026-12-09）：short 短（40 km/h 30 m ～ 90 km/h 150 m）、mid 中（40 ～ 160 m，預設）、
   /// long 長（50 ～ 170 m）；見 ExpDecider.enterProfiles
   String osmEnterDist = 'mid';
+  /// 測速照相提前 E2E（2026-12-16）：off 關、fast 只在國道 / 快速道路（預設）、all 所有道路；見 osm_cameras.dart
+  String osmCamera = 'fast';
+  /// 測速照相超速容許值（km/h，2026-12-16）：−10 / −5 / 0（預設）/ +5 / +10；觸發速度 = 測速點速限 ＋ 這個值
+  int osmCameraTol = 0;
+  /// 測速照相超速語音（2026-12-16 第六版，依使用者「語音部分要可選靜音」）：true 播（預設）、false 靜音（E2E 照切）
+  bool osmCameraVoice = true;
   /// 速度單位固定公制 km/h（2026-12-01 依使用者取消「公制 km/h」開關）
   bool get metric => true;
   bool pictureInPicture = false;
@@ -130,6 +136,11 @@ class ViewerSettings extends ChangeNotifier {
     osmRepo = prefs.getString('viewer_osm_repo') ?? tlOsmRepoDefault;
     osmEnterDist = prefs.getString('viewer_osm_enter_dist') ?? 'mid';
     if (!const {'short', 'mid', 'long'}.contains(osmEnterDist)) osmEnterDist = 'mid';
+    osmCamera = prefs.getString('viewer_osm_camera') ?? 'fast';
+    if (!const {'off', 'fast', 'all'}.contains(osmCamera)) osmCamera = 'fast';
+    osmCameraTol = prefs.getInt('viewer_osm_camera_tol') ?? 0;
+    if (!const {-10, -5, 0, 5, 10}.contains(osmCameraTol)) osmCameraTol = 0;
+    osmCameraVoice = prefs.getBool('viewer_osm_camera_voice') ?? true;
     prefs.remove('viewer_metric'); // 舊版的單位設定（mph）不再使用
     // v23：取消子母畫面（PiP）功能，一律關閉（舊設定忽略）
     pictureInPicture = false;
@@ -203,6 +214,19 @@ class ViewerSettings extends ChangeNotifier {
   void setOsmEnterDist(String value) {
     if (value == osmEnterDist) return;
     osmEnterDist = value; _prefs?.setString('viewer_osm_enter_dist', value); notifyListeners();
+  }
+  void setOsmCamera(String value) {
+    if (value == osmCamera) return;
+    osmCamera = value; _prefs?.setString('viewer_osm_camera', value); notifyListeners();
+    OsmUpdater.instance.camerasWanted = value != 'off';
+  }
+  void setOsmCameraTol(int value) {
+    if (value == osmCameraTol || !const {-10, -5, 0, 5, 10}.contains(value)) return;
+    osmCameraTol = value; _prefs?.setInt('viewer_osm_camera_tol', value); notifyListeners();
+  }
+  void setOsmCameraVoice(bool value) {
+    if (value == osmCameraVoice) return;
+    osmCameraVoice = value; _prefs?.setBool('viewer_osm_camera_voice', value); notifyListeners();
   }
   void setDetectorModel(String value) {
     detectorModel = value; _prefs?.setString('viewer_detector_model', value); notifyListeners();

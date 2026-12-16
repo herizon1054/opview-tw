@@ -17,11 +17,14 @@
 //         放在 adjacent——比對可能選錯的情況，服務在這種地方（和上下重疊）才開相機偵測號誌
 //   往前：沿行進方向走，遇到號誌點（有方向的只認同方向）就回傳「到號誌」和「到路口中心」距離；
 //         道路端點接下一條：同名且轉角 < 60° 優先，否則轉角最小且 < 45°；最多接 4 次、300 m。
+// 2026-12-16：載入時記下 tw_roads.bin.gz（gzip 檔本身）SHA-256 前 4 bytes（[sha32]），地面高程檔 tw_roads_ground.bin.gz
+//   的 roads_sha32 要和它相同才採用（osm_ground.dart）；公開 [walkAhead] 給測速照相沿路找（osm_cameras.dart）
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:path_provider/path_provider.dart';
@@ -91,13 +94,15 @@ class RoadsInfo {
 
 class OsmRoads {
   OsmRoads._(this._b, this._bd, this.nWays, this.nPts, this.nStr, this.nGrid, this.nCenters, this.nLinks,
-      this._oWays, this._oPts, this._oStrOff, this._oStr, this._oGrid, this._oCtr, this._oLink, this.info);
+      this._oWays, this._oPts, this._oStrOff, this._oStr, this._oGrid, this._oCtr, this._oLink, this.info, {this.sha32});
 
   final Uint8List _b;
   final ByteData _bd;
   final int nWays, nPts, nStr, nGrid, nCenters, nLinks;
   final int _oWays, _oPts, _oStrOff, _oStr, _oGrid, _oCtr, _oLink;
   final RoadsInfo info;
+  /// 2026-12-16：tw_roads.bin.gz（壓縮檔本身）SHA-256 前 4 bytes 的 hex（8 字元）；[parseRaw] 直接給解壓資料時 = null
+  final String? sha32;
   final _strCache = <int, String>{};
 
   static const matchRadiusM = 35.0;
@@ -139,10 +144,12 @@ class OsmRoads {
     } catch (_) {
       return null;
     }
-    return parseRaw(b, source: source);
+    final h = sha256.convert(gz).bytes;
+    final sha32 = [for (final x in h.take(4)) x.toRadixString(16).padLeft(2, '0')].join();
+    return parseRaw(b, source: source, sha32: sha32);
   }
 
-  static OsmRoads? parseRaw(Uint8List b, {String source = ''}) {
+  static OsmRoads? parseRaw(Uint8List b, {String source = '', String? sha32}) {
     if (b.length < _headerSize || b[0] != 0x54 || b[1] != 0x57 || b[2] != 0x52 || b[3] != 0x44) return null; // 'TWRD'
     final bd = ByteData.sublistView(b);
     int u32(int o) => bd.getUint32(o, Endian.little);
@@ -153,7 +160,7 @@ class OsmRoads {
     if (oLink + nl * _linkSize != b.length) return null;
     DateTime t(int o) => DateTime.fromMillisecondsSinceEpoch(u32(o) * 1000);
     return OsmRoads._(b, bd, nw, npt, ns, ng, nc, nl, oWays, oPts, oStrOff, oStr, oGrid, oCtr, oLink,
-        RoadsInfo(t(36), t(40), nw, npt, nc, source));
+        RoadsInfo(t(36), t(40), nw, npt, nc, source), sha32: sha32);
   }
 
   // ------------------------------------------------------------------ 原始欄位
@@ -402,6 +409,9 @@ class OsmRoads {
   /// OSM tunnel=*（建檔時 way flags bit3）
   bool isTunnel(int w) => wayFlags(w) & _wTunnel != 0;
 
+  /// 2026-12-16：OSM bridge=* 或 tunnel=*（地面高程偏差只在平面路段累積，osm_ground.dart）
+  bool isBridgeOrTunnel(int w) => wayFlags(w) & (_wBridge | _wTunnel) != 0;
+
   /// 從 [m] 沿道路往前逐段走（接路規則和 [ahead] 相同：同名道路優先、轉角小的優先）。每一段呼叫
   /// [visit](道路, 線段, 方向, 段起點離 [m] 的距離, 段長)；visit 回傳 true 就停。
   /// 超過 [maxM]、接不上、接超過 [maxHops] 條路就停。第一段的起點距離是負的（[m] 在段中間）
@@ -439,6 +449,11 @@ class OsmRoads {
       i = nb.$2 ? first : last;
     }
   }
+
+  /// 2026-12-16：[_walk] 的公開版（測速照相沿路找，osm_cameras.dart）。visit(道路, 線段, 方向, 段起點距離, 段長) 回傳 true 就停
+  void walkAhead(RoadMatch m, double maxM, int maxHops,
+          bool Function(int w, int seg, int dr, double d0, double len) visit) =>
+      _walk(m, maxM, maxHops, visit);
 
   /// 沿道路往前 [meters] 公尺的位置（隧道內沒有 GPS 時照車速推算）；走到盡頭 / 接不上 → null
   RoadMatch? advance(RoadMatch m, double meters, {int maxHops = 60}) {

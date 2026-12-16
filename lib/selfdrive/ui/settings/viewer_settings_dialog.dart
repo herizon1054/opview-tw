@@ -280,6 +280,38 @@ const _helpOsmEnterDist = '離有號誌的路口多遠開始切到 E2E，依車�
     '・40 以下、90 以上用兩端的距離\n'
     '・要連續 0.5 秒才切，實際會晚一點';
 
+const _helpOsmCamera = '前方有測速照相、而且車速超過它的速限時，提前切到 E2E，通過測速點 3 秒後交回。\n\n'
+    '【提前距離（依車速和速限動態計算）】\n'
+    '車速 × 2 秒（opview 和 comma 的反應延遲）＋ 減到速限的距離（舒適減速 0.8 m/s²）＋ 速限車速 × 1 秒\n'
+    '・國道速限 100：105 km/h 約 136 m、110 約 190 m、120 約 307 m、130 約 433 m\n'
+    '・一般道路速限 60：70 km/h 約 118 m、80 約 196 m\n'
+    '・上限：國道 / 快速道路 600 m、一般道路 300 m（測速告示牌的距離）\n\n'
+    '【離開距離】\n'
+    '・通過測速點後車速 × 3 秒（100 km/h 約 83 m，至少 10 m）\n\n'
+    '【規則】\n'
+    '・沒超速不切；切了之後一定要通過測速點才交回（減速到速限以下、停下來都維持）\n'
+    '・切的時候語音提示「前方測速照相，限速 X 公里，您已超速，請調整巡航車速」，同一支只播一次；比速限高超過 40 km/h 時不播\n'
+    '・區間測速：區間內超速就切，降到速限 −3 以下交回，區間終點後 3 秒交回\n'
+    '・和路口號誌一起運作，任一個要 E2E 就切\n'
+    '・測速資料每天更新（約數百 KB），關閉時不下載\n\n'
+    '【注意】\n'
+    '・E2E 不會照測速速限減速，實際怎麼減速看模型\n'
+    '・車速用 comma 的實際車速，儀表通常顯示高 2–5%';
+
+const _helpOsmCameraTol = '車速超過「測速點速限 ＋ 容許值」才提前切到 E2E。\n\n'
+    '・+5：可以比速限高 5 km/h（速限 100 時，105 以上才切）\n'
+    '・+10：可以比速限高 10 km/h（速限 100 時，110 以上才切）\n'
+    '・0：超過速限就切（預設）\n'
+    '・−5 / −10：還沒到速限就先切（速限 100 時，95 / 90 以上就切）\n\n'
+    '提前距離也改成「減到速限 ＋ 容許值」所需的距離，所以容許值越大，切得越晚、越近。\n'
+    '車速用 comma 的實際車速，儀表通常顯示高 2–5%。';
+
+const _helpOsmCameraVoice = '因為超速提前切到 E2E 的那一刻，語音提示一次：\n'
+    '「前方測速照相，限速 X 公里，您已超速，請調整巡航車速」（X 是測速點的速限）。\n\n'
+    '・同一支測速點只播一次\n'
+    '・車速比速限高超過 40 km/h 時不播\n'
+    '・關閉 = 靜音：E2E 照樣提前切，只是不播語音';
+
 const _helpOsmData = 'OSM 號誌與道路資料，打開 App 自動更新。\n\n'
     '【自動更新】\n'
     '・每月由 GitHub 產生（來源可按「更新來源」修改）\n'
@@ -1130,6 +1162,11 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
     ('auto', '自動（最佳配置）'), ('npu', 'NPU'), ('gpu', 'GPU'), ('cpu', 'CPU')];
   static const _osmDistOptions = <(String, String)>[
     ('short', '短（30～150 m）'), ('mid', '中（40～160 m，預設）'), ('long', '長（50～170 m）')];
+  static const _osmCameraOptions = <(String, String)>[
+    ('off', '關'), ('fast', '國道 / 快速道路（預設）'), ('all', '所有道路')];
+  static const _osmCameraTolOptions = <(int, String)>[
+    (-10, '−10 km/h（速限 −10 就切）'), (-5, '−5 km/h'), (0, '0（超過速限就切，預設）'), (5, '+5 km/h'),
+    (10, '+10 km/h（超過速限 10 才切）')];
 
   // ───────────── 主頁 ─────────────
 
@@ -1416,6 +1453,19 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
               value: settings.osmEnterDist, options: _osmDistOptions,
               short: (v) => switch (v) { 'short' => '短 30～150 m', 'long' => '長 50～170 m', _ => '中 40～160 m' },
               onChanged: settings.setOsmEnterDist),
+            _choice<String>(context, indent: true, title: '測速照相提前 E2E', help: _helpOsmCamera,
+              value: settings.osmCamera, options: _osmCameraOptions,
+              short: (v) => switch (v) { 'off' => '關', 'all' => '所有道路', _ => '國道 / 快速道路' },
+              onChanged: settings.setOsmCamera),
+            if (settings.osmCamera != 'off')
+              _choice<int>(context, indent: true, title: '測速照相超速容許值', help: _helpOsmCameraTol,
+                value: settings.osmCameraTol, options: _osmCameraTolOptions,
+                short: (v) => v == 0 ? '0 km/h' : '${v > 0 ? '+' : '−'}${v.abs()} km/h',
+                onChanged: settings.setOsmCameraTol),
+            if (settings.osmCamera != 'off')
+              _switch(indent: true, title: '測速照相超速語音', help: _helpOsmCameraVoice,
+                status: settings.osmCameraVoice ? null : '靜音',
+                value: settings.osmCameraVoice, onChanged: settings.setOsmCameraVoice),
             _Opt(indent: true, title: 'OSM 資料', help: _helpOsmData,
               status: _osmStatus(),
               below: Wrap(spacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [

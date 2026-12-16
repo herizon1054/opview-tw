@@ -32,6 +32,9 @@ String stopGoSpeech(StopGoKind k) => switch (k) {
 /// 近距離警示低速（1–19 km/h）的語音（2026-12-01）
 const collisionSpeech = '注意碰撞';
 
+/// 測速照相超速提示（2026-12-16 第五版，依使用者：「追加語音提示前方測速照相限速（看參數是多少）您已超速，請調整巡航車速」）
+String speedCameraSpeech(int limitKph) => '前方測速照相，限速$limitKph公里，您已超速，請調整巡航車速';
+
 /// 最近一次播放的結果（顯示設定的試聽按鈕下方顯示；也寫入 log）
 final lastAlertSoundStatus = ValueNotifier<String?>(null);
 
@@ -191,6 +194,21 @@ Future<void> playProximityBeep() async {
     return; // 測試 / 非 Android
   }
   debugPrint('[opview] 近距離警示聲：$status');
+}
+
+/// 測速照相超速提示：用起步提醒的同一個語音引擎即時合成（和「注意碰撞」相同的播放路徑，不看起步提醒的聲音設定）
+Future<void> playSpeedCameraVoice(int limitKph) async {
+  final text = speedCameraSpeech(limitKph);
+  String status;
+  try {
+    final r = await _channel.invokeMethod<Object?>('alertSound', {'mode': 'voice', 'text': text});
+    status = r is String ? r : '已送出';
+  } on PlatformException catch (e) {
+    status = '播放失敗：${e.message}';
+  } on MissingPluginException {
+    return; // 測試 / 非 Android
+  }
+  debugPrint('[opview] 測速照相語音「$text」：$status');
 }
 
 /// 近距離警示（低速 1–19 km/h）：Google 語音「注意碰撞」。開了近距離警示就一定播，不看起步提醒的聲音設定；

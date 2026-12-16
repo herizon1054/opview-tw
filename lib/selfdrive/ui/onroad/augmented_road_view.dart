@@ -449,7 +449,8 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     svc.monitor3d(model3d); // 3D 畫面顯示中：監看每格繪製時間
     // 動態E2E模式-OSM判定（2026-12-08）：連上 comma 就執行（不需要道路畫面）
     OsmExpService.instance.ensure((s?.osmExp ?? false) && widget.uiState.isConnected, host: widget.opHost?.call(),
-        ui: widget.uiState, osmRepo: s?.osmRepo, enterProfile: s?.osmEnterDist);
+        ui: widget.uiState, osmRepo: s?.osmRepo, enterProfile: s?.osmEnterDist, cameraMode: s?.osmCamera,
+        cameraTolKph: s?.osmCameraTol, cameraVoice: s?.osmCameraVoice);
   }
 
   MediaStreamTrack? _videoTrack() {

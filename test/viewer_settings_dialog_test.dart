@@ -153,6 +153,8 @@ void main() {
     settings.setAutoHoldSupported(false);
     settings.setTestMode(true);
     await open(tester, const Size(390, 844), page: SettingsPage.assist, use: settings);
+    // 測試模式會顯示全部 OSM 選項（2026-12-16 多了測速照相超速容許值），按鈕可能在畫面下方：先捲過去
+    await tester.scrollUntilVisible(find.text('自動煞車維持按鈕'), 200, scrollable: find.byType(Scrollable).last);
     expect(find.text('自動煞車維持按鈕'), findsOneWidget);
     await open(tester, const Size(390, 844), page: SettingsPage.traffic, use: settings);
     expect(find.text('國道車速驟降提醒'), findsOneWidget);

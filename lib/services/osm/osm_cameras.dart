@@ -1,0 +1,293 @@
+// 測速照相提前切 E2E（2026-12-16，依使用者：「高速上遇到測速照相，如果車速超過測速照相值，根據車速 110 公里提前 300 公尺、
+// 中間插值、50 公里 50 公尺處切換到實驗模式」；同日第二版依使用者：「提前切換的距離請依照台灣駕駛習慣以及 opview 延遲
+// 重新計算動態距離，離開的距離也請重新計算，應該要用秒判定，比如 2 秒或 3 秒車速距離」→ 改成下面的動態公式）
+//
+// 資料：opview-osm 每天發佈到固定 Release「cameras」（scripts/cameras/build_tw_cameras.py）：
+//   tw_cameras_summary.json（sha256、size、筆數）→ sha256 和手機上的不同才下載 tw_cameras.json.gz（osm_update.dart）
+//   tw_cameras.json.gz：{"schema":1, "cameras":[{id, lat, lon, limit_kph（0 = 未知）, bearing_deg（受拍攝車流的行進方位角，
+//     -1 = 雙向 / 未知）, type（1 定點、2 區間）, section_len_m, freeway（國道 / 快速道路）, redlight, road, source, dest_text}]}
+// 找前方測速點：比對到的道路（osm_roads.dart RoadMatch）沿行進方向往前走 [OsmCameras.searchM]，
+//   每一段線段找 [OsmCameras.nearM] 內的測速點（投影在線段上）：
+//   - 有方向（bearing_deg >= 0）：和這段的行進方向差 <= [OsmCameras.headingTolDeg] 才算（對向車道的不算）
+//   - 雙向 / 未知方向：都算
+//   - 測速點標 freeway（國道 / 快速道路）但這段不是 motorway / trunk（含 _link）→ 不算（高架上的測速不讓底下平面道路觸發）
+//   - 這段是高架 / 橋（高度層 > 0）但測速點沒標 freeway → 不算（底下平面道路的測速不讓高架觸發；
+//     代價：OSM 來源的測速點（freeway 一律 false）在橋上不會觸發）
+//   - limit_kph = 0（不知道速限）不算
+// 判斷（CameraDecider）：
+//   超速容許值（同日第三版依使用者：「測速照相設定加入車速超速誤差值 +10～−10，以 5 為單位，+5 就是可以容許車速高於測速 +5 km」）：
+//     觸發速度 = 測速點速限 ＋ 容許值（−10 / −5 / 0 / +5 / +10，預設 0），提前距離公式裡「減到速限」也改成減到觸發速度
+//   進入：車速 > 觸發速度，而且距離 <= 提前距離 [CameraDecider.enterM]：
+//     提前距離 = 車速 × 延遲 2.0 s ＋ 減到速限的距離（v² − v限²）/（2 × 0.8 m/s²）＋ 速限車速 × 1.0 s（到測速點前已在速限）
+//       延遲 2.0 s：GPS 位置未補償的延遲約 0.6 s（OSM_EXP_MODE 實測）＋ tick 0.1 s ＋ 防彈跳 0.5 s ＋ 送出 / HTTP 約 0.1 s
+//                   ＋ comma 切實驗模式到開始減速約 0.7 s（估計，未實測）
+//       0.8 m/s²：放油門加輕踩煞車的舒適減速（台灣駕駛看到測速告示牌後的習慣：提早慢慢降，不在測速點前急煞）
+//     上限：國道 / 快速道路 600 m、一般道路 300 m（道路交通管理處罰條例第 7 條之 2：告示牌在測速點前
+//           高速公路 / 快速公路 300～1000 m、一般道路 100～300 m——一般道路超過 300 m 時駕駛還看不到告示牌）
+//   維持：進入後維持到通過測速點 [CameraDecider.exitM]（車速 × 3 s，至少 10 m）——中途降到速限以下也不解除。
+//     第四版依使用者：「交回是過測速點才交回」→ 通過測速點之前不會因為任何車速條件交回
+//     （避免在測速點前來回切換；3 s：部分測速照相通過後才拍車尾、GPS 位置誤差，依使用者「2 秒或 3 秒車速距離」取 3 秒）
+//   區間測速（type 2、section_len_m > 0）：起點前照定點判斷；通過起點後，區間內「超過觸發速度就切、
+//     降到觸發速度 − 3 km/h 以下就交回」，區間終點後再 [CameraDecider.exitM] 解除
+//     （第四版曾改成區間內切了就維持到終點；第五版依使用者「區間測試改回降速交回」改回來）
+//   防彈跳：進入 / 解除都要連續 0.5 s（和號誌的 ExpDecider 相同）
+//   車速用 comma 的 vEgo（實際車速；儀表顯示通常高 2～5%）
+// 和號誌 E2E 共存（osm_exp_service.dart）：任一個要 E2E 就送 'blended'；兩個都不要才交回 comma（null）。
+//   測速照相沒有車速上限（號誌 80 / 90 km/h 以上不介入，測速照相照常）
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
+
+import 'package:opview/services/osm/osm_roads.dart';
+
+const tlCamerasFile = 'tw_cameras.json.gz';
+/// 手機上的資料資訊（下載時寫入：sha256、size、筆數、產生時間）
+const tlCamerasInfoFile = 'tw_cameras.json';
+
+/// 設定「測速照相提前 E2E」：off 關閉、fast 只在國道 / 快速道路（motorway / trunk 含 _link，預設：依「高速上」）、all 所有道路
+const camModes = ['off', 'fast', 'all'];
+const camModeDefault = 'fast';
+/// 設定「超速容許值」（km/h）：觸發速度 = 測速點速限 ＋ 這個值；+5 = 車速比速限高 5 km/h 以上才切
+const camTolOptions = [-10, -5, 0, 5, 10];
+const camTolDefault = 0;
+
+class SpeedCamera {
+  const SpeedCamera(this.id, this.lat, this.lon, this.limitKph, this.bearingDeg, this.type, this.sectionLenM,
+      this.freeway, this.road);
+  final String id;
+  final double lat, lon;
+  final int limitKph;
+  /// 受拍攝車流的行進方位角（度）；< 0 = 雙向 / 未知
+  final double bearingDeg;
+  /// 1 定點、2 區間
+  final int type;
+  final double sectionLenM;
+  final bool freeway;
+  final String road;
+
+  bool get isSection => type == 2 && sectionLenM > 0;
+
+  static SpeedCamera? fromJson(Object? o) {
+    if (o is! Map) return null;
+    final lat = (o['lat'] as num?)?.toDouble(), lon = (o['lon'] as num?)?.toDouble();
+    final id = o['id'];
+    if (lat == null || lon == null || !lat.isFinite || !lon.isFinite || id is! String) return null;
+    if (lat < 20 || lat > 27.5 || lon < 117.5 || lon > 123) return null;
+    return SpeedCamera(id, lat, lon, (o['limit_kph'] as num?)?.toInt() ?? 0, (o['bearing_deg'] as num?)?.toDouble() ?? -1,
+        (o['type'] as num?)?.toInt() ?? 1, (o['section_len_m'] as num?)?.toDouble() ?? 0, o['freeway'] == true,
+        o['road'] is String ? o['road'] as String : '');
+  }
+}
+
+/// 前方測速點
+class CameraAhead {
+  const CameraAhead(this.cam, this.d, this.off, this.way, {this.fast = false});
+  final SpeedCamera cam;
+  /// 沿道路到測速點的距離（m，從比對位置）
+  final double d;
+  /// 測速點在國道 / 快速道路（motorway / trunk 含 _link，或資料標 freeway）——決定提前距離上限
+  final bool fast;
+  /// 測速點離道路線形的橫向距離（m，log 用）
+  final double off;
+  /// 測速點所在的道路
+  final int way;
+}
+
+class OsmCameras {
+  OsmCameras(this.cameras, {this.generatedAt = ''}) {
+    for (var i = 0; i < cameras.length; i++) {
+      _grid.putIfAbsent(_cell(cameras[i].lat, cameras[i].lon), () => []).add(i);
+    }
+  }
+
+  final List<SpeedCamera> cameras;
+  final String generatedAt;
+  final _grid = <int, List<int>>{};
+
+  /// 格子約 220 m（0.002°）
+  static const _cellDeg = 0.002;
+  /// 往前找的距離：要大於提前距離上限（[CameraDecider.capFastM] 600 m），才不會晚發現
+  static const searchM = 700.0;
+  static const nearM = 30.0;
+  static const headingTolDeg = 45.0;
+  static const _fastClasses = {0, 1, 8, 9};
+
+  int get length => cameras.length;
+
+  static int _cell(double lat, double lon) => (lat / _cellDeg).floor() * 100000 + (lon / _cellDeg).floor();
+
+  /// gzip 的 JSON → 資料；格式不對 = null
+  static OsmCameras? parse(Uint8List gz) {
+    try {
+      final m = jsonDecode(utf8.decode(gzip.decode(gz)));
+      if (m is! Map || m['schema'] != 1 || m['cameras'] is! List) return null;
+      final out = <SpeedCamera>[];
+      for (final c in m['cameras'] as List) {
+        final s = SpeedCamera.fromJson(c);
+        if (s != null) out.add(s);
+      }
+      return OsmCameras(out, generatedAt: m['generated_at'] is String ? m['generated_at'] as String : '');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 外部檔案目錄的 tw_cameras.json.gz；沒有 / 格式不對 = null
+  static Future<OsmCameras?> load() async {
+    try {
+      final dir = await getExternalStorageDirectory();
+      if (dir == null) return null;
+      final f = File('${dir.path}/$tlCamerasFile');
+      if (!await f.exists()) return null;
+      final path = f.path;
+      return await Isolate.run(() => parse(File(path).readAsBytesSync()));
+    } catch (e) {
+      debugPrint('[opview] 測速照相資料讀取失敗：$e');
+      return null;
+    }
+  }
+
+  static double _angDiff(double a, double b) => ((a - b + 180) % 360 - 180).abs();
+
+  /// 從比對位置 [m] 沿道路往前 [maxM] 內最近的測速點（規則見檔頭）；[fastOnly] = 只找國道 / 快速道路上的
+  CameraAhead? ahead(OsmRoads roads, RoadMatch m, {double maxM = searchM, bool fastOnly = false, int maxHops = 10}) {
+    CameraAhead? best;
+    roads.walkAhead(m, maxM, maxHops, (w, seg, dr, d0, len) {
+      if (best != null && d0 > best!.d) return true;
+      final fast = _fastClasses.contains(roads.wayClass(w));
+      if (fastOnly && !fast) return false;
+      // 高架 / 橋（高度層 > 0）上只算標 freeway 的測速點（底下平面道路的測速點離高架常只有幾公尺）
+      final up = roads.level(w) > 0;
+      final la1 = roads.ptLat(seg), lo1 = roads.ptLon(seg), la2 = roads.ptLat(seg + 1), lo2 = roads.ptLon(seg + 1);
+      final kx = 111320.0 * math.cos(la1 * math.pi / 180);
+      const ky = 110540.0;
+      final vx = (lo2 - lo1) * kx, vy = (la2 - la1) * ky;
+      final l2 = vx * vx + vy * vy;
+      final travel = ((math.atan2(vx, vy) * 180 / math.pi) + (dr > 0 ? 0 : 180)) % 360;
+      // 線段外框（加 nearM）涵蓋的格子
+      final pad = nearM / ky;
+      final cy0 = ((math.min(la1, la2) - pad) / _cellDeg).floor(), cy1 = ((math.max(la1, la2) + pad) / _cellDeg).floor();
+      final cx0 = ((math.min(lo1, lo2) - pad * 1.1) / _cellDeg).floor(), cx1 = ((math.max(lo1, lo2) + pad * 1.1) / _cellDeg).floor();
+      for (var cy = cy0; cy <= cy1; cy++) {
+        for (var cx = cx0; cx <= cx1; cx++) {
+          for (final i in _grid[cy * 100000 + cx] ?? const <int>[]) {
+            final c = cameras[i];
+            if (c.limitKph <= 0) continue;
+            if (c.freeway && !fast) continue;
+            if (up && !c.freeway) continue;
+            if (c.bearingDeg >= 0 && _angDiff(c.bearingDeg, travel) > headingTolDeg) continue;
+            final px = (c.lon - lo1) * kx, py = (c.lat - la1) * ky;
+            final t = l2 == 0 ? 0.0 : ((px * vx + py * vy) / l2).clamp(0.0, 1.0).toDouble();
+            final ex = vx * t - px, ey = vy * t - py;
+            final off = math.sqrt(ex * ex + ey * ey);
+            if (off > nearM) continue;
+            final d = d0 + (dr > 0 ? t : 1 - t) * len;
+            if (d < 0 || d > maxM) continue; // 已經在後面（剛通過的由服務端保留到通過 10 m）
+            if (best == null || d < best!.d) best = CameraAhead(c, d, off, w, fast: fast || c.freeway);
+          }
+        }
+      }
+      return false;
+    });
+    return best;
+  }
+}
+
+/// 測速照相判斷（規則見檔頭）
+class CameraDecider {
+  /// opview 從「該切」到 comma 開始減速的延遲（s）：GPS 未補償 0.6 ＋ tick 0.1 ＋ 防彈跳 0.5 ＋ 送出 0.1 ＋ comma 切換到減速 0.7（估計）
+  static const latencyS = 2.0;
+  /// 舒適減速度（m/s²）：放油門加輕踩煞車
+  static const decelMps2 = 0.8;
+  /// 到測速點前已經在速限的時間（s）：用速限車速算
+  static const bufferS = 1.0;
+  /// 提前距離上限（m）：國道 / 快速道路、一般道路（告示牌距離，見檔頭）
+  static const capFastM = 600.0;
+  static const capM = 300.0;
+  /// 通過測速點（區間：區間終點）多少秒的車速距離才解除
+  static const exitS = 3.0;
+  /// 解除距離下限；另外「已經通過這麼遠」就不再新進入
+  static const passM = 10.0;
+  static const confirmS = 0.5;
+  /// 區間內：降到「觸發速度 − 這個」以下才交回
+  static const sectionHystKph = 3.0;
+
+  bool active = false;
+  bool _pending = false;
+  double _pendingT = 0;
+  /// 目前維持中的測速點 id
+  String? activeId;
+  /// log：over（超速）/ under（沒超速）/ far（還沒到提前距離）/ none（前方沒有）/ hold（維持中）/ section（區間內）/ off
+  String why = 'none';
+
+  /// 提前距離（m）：[v] m/s；[limitKph] 要減到的速度（觸發速度 = 速限 ＋ 容許值；0 = 不知道：只算延遲和緩衝）；[fast] 國道 / 快速道路（上限 600 m，否則 300 m）
+  static double enterM(double v, {int limitKph = 0, bool fast = true}) {
+    final vv = math.max(v, 0.0);
+    final vl = limitKph > 0 ? math.min(limitKph / 3.6, vv) : vv;
+    final d = vv * latencyS + (vv * vv - vl * vl) / (2 * decelMps2) + vl * bufferS;
+    return math.min(d, fast ? capFastM : capM);
+  }
+
+  /// 離開距離（m）：通過測速點（區間：區間終點）後 [exitS] 秒的車速距離，至少 [passM]
+  static double exitM(double v) => math.max(passM, math.max(v, 0.0) * exitS);
+
+  void reset() {
+    active = _pending = false;
+    activeId = null;
+    _pendingT = 0;
+    why = 'none';
+  }
+
+  /// [d]：到測速點的距離（推算到現在；通過後為負；沒有 = null）；[v]：m/s；[limitKph]：測速點速限；
+  /// [sectionLenM]：區間長度（定點 = 0）；[fast]：國道 / 快速道路；[tolKph]：超速容許值（觸發速度 = 速限 ＋ 這個值）；
+  /// [enabled]：設定開著
+  void update(double dt, double? d, double v,
+      {String? id, int limitKph = 0, double sectionLenM = 0, bool fast = true, int tolKph = 0, bool enabled = true}) {
+    final kph = v * 3.6;
+    final trig = limitKph <= 0 ? 0 : math.max(limitKph + tolKph, 1);
+    final out = exitM(v);
+    final same = active && id != null && id == activeId;
+    bool cand;
+    if (!enabled) {
+      cand = false;
+      why = 'off';
+    } else if (d == null || limitKph <= 0) {
+      cand = false;
+      why = 'none';
+    } else if (sectionLenM > 0 && d < 0) {
+      // 區間內（通過起點後）：超過觸發速度才要（維持中允許降到觸發速度 − 3 km/h；第五版改回）
+      cand = d >= -sectionLenM - (same ? out : 0) && kph > trig - (same ? sectionHystKph : 0);
+      why = cand ? 'section' : d < -sectionLenM - (same ? out : 0) ? 'passed' : 'under';
+    } else if (same) {
+      cand = d >= -out;
+      why = cand ? 'hold' : 'passed';
+    } else if (kph <= trig) {
+      cand = false;
+      why = 'under';
+    } else if (d > enterM(v, limitKph: trig, fast: fast)) {
+      cand = false;
+      why = 'far';
+    } else {
+      cand = d >= -passM;
+      why = 'over';
+    }
+    if (cand == _pending) {
+      _pendingT += dt;
+    } else {
+      _pending = cand;
+      _pendingT = 0;
+    }
+    if (_pending != active && _pendingT >= confirmS - 1e-6) active = _pending;
+    if (!active) {
+      activeId = null;
+    } else if (activeId == null || (cand && id != activeId)) {
+      activeId = id;
+    }
+  }
+
+  String? get command => active ? 'blended' : null;
+}

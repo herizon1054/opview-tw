@@ -56,6 +56,25 @@
 //   直到 EKF 位置標準差 > [ekfDrMaxStd] 或斷訊超過 [ekfDrMaxAge]（用紀錄模擬斷訊：20 秒誤差約多 15 m、40 秒約多 25 m）。
 //   推算中（隧道或 EKF）收到定位：離推算位置 > 30 m 先不採用，等下一筆一致才採用（DrExitGate，tunnel_dr.dart）。
 //   記錄：exp.dr {mode: tunnel / ekf, ...}、exp.pos_src = tunnel / ekf_dr、ekf_dr（on / off）、dr_wait（先不採用的定位）
+// 2026-12-16（依使用者）：
+//   測速照相提前 E2E（osm_cameras.dart）：比對到的道路往前 700 m 內有測速照相、車速 > 測速點速限、距離 <= 提前距離
+//     （同日第二版：車速 × 延遲 2 s ＋ 減到速限的距離（0.8 m/s²）＋ 速限車速 × 1 s；上限國道 / 快速道路 600 m、一般道路 300 m）
+//     → 要 E2E，維持到通過測速點「車速 × 3 s」（至少 10 m；區間測速：切了就維持到終點後同樣車速 × 3 s 才解除）。
+//     第四版依使用者「交回是過測速點才交回」：切了之後通過測速點之前一律不交回——減速到速限以下、
+//     比對暫時找不到測速點、定位逾時（照 comma 里程推算）都維持。
+//     第五版依使用者「區間測試改回降速交回」：區間內降到「速限 ＋ 容許值 − 3」以下交回（定點照第四版）；
+//     追加語音提示：為某支測速點切 E2E 時播「前方測速照相，限速 X 公里，您已超速，請調整巡航車速」（同一支只播一次）
+//       切的那一刻車速比速限高超過 40 km/h → 這支不播（E2E 照切）；記錄 exp.jsonl 的 spdcam_voice {id, limit, v, over_kph, skip, muted}
+//     第六版：設定「測速照相超速語音」可關（靜音，預設開）：E2E 照切，只是不播
+//     和號誌共存：號誌或測速照相任一個要 E2E 就送 'blended'（reason 只有測速照相時是 'spdcam'；payload 多 cam_m、cam_limit）。
+//     設定「測速照相提前 E2E」：off / fast（只在國道、快速道路，預設）/ all
+//     設定「測速照相超速容許值」（同日第三版）：−10 / −5 / 0（預設）/ +5 / +10 km/h；觸發速度 = 速限 ＋ 容許值，
+//       提前距離減到觸發速度（payload / 記錄多 cam_tol）
+//     記錄：exp.spdcam {id, d, limit, type, sec, fw, cam_fast, brg, off, enter_m, exit_m, active, active_id, why}、exp_cmd.src（signal / spdcam）
+//   地面高程（osm_ground.dart）：上下重疊分不出哪一層時，GPS 高度 −（地面高 + 偏差）> 5 m 連續 3 筆 → 高架那層、
+//     < 2.5 m 連續 3 筆 → 平面那層（偏差 = 可信平面路段上 GPS 高度 − 地面高的中位數，最近 10 分鐘至少 10 筆）。
+//     選出來的這層照一般道路處理（不算上下重疊），但不當成「可信比對」（下一筆照樣重新判斷）。
+//     沒有地面高程檔、或和道路資料版本不合（roads_sha32）→ 完全照舊。記錄：exp.height、exp.match.h_pick
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -69,6 +88,8 @@ import 'package:opview/services/comma_models_api.dart' show commaSettingsPort;
 import 'package:opview/services/detector_perf.dart' show detectorModelLabel;
 import 'package:opview/services/object_detection.dart';
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
+import 'package:opview/services/osm/osm_cameras.dart';
+import 'package:opview/services/osm/osm_ground.dart';
 import 'package:opview/services/osm/osm_roads.dart';
 import 'package:opview/services/osm/tunnel_dr.dart';
 import 'package:opview/services/osm/osm_signals.dart';
@@ -109,6 +130,15 @@ class _Target {
   final double odo;
 }
 
+/// 測速照相目標：[odo] = 算 [d] 時的里程（之後照車速推算）
+class _SpdTarget {
+  const _SpdTarget(this.cam, this.d, this.off, this.odo, {this.fast = false});
+  final SpeedCamera cam;
+  final double d, off, odo;
+  /// 測速點在國道 / 快速道路（提前距離上限 600 m，否則 300 m）
+  final bool fast;
+}
+
 class OsmExpService {
   OsmExpService._();
   static final instance = OsmExpService._();
@@ -146,6 +176,23 @@ class OsmExpService {
   OsmRoads? _roads;
   OsmSignals? _signals;
   bool _dataTried = false;
+  // 2026-12-16：測速照相 / 地面高程
+  OsmCameras? _spdCams;
+  bool _camsTried = false;
+  String _spdMode = camModeDefault;
+  /// 測速照相超速容許值（km/h）：觸發速度 = 速限 ＋ 這個值
+  int _spdTol = camTolDefault;
+  _SpdTarget? _spd;
+  double? _spdD;
+  final _spdDecider = CameraDecider();
+  OsmGround? _ground;
+  String _groundWhy = 'no_file';
+  final _height = StackHeightResolver();
+  /// 這次比對的道路是靠高度從上下重疊選出來的
+  bool _heightPicked = false;
+  double? _alt, _vAcc;
+  /// 送出的指令是誰要的：signal / spdcam / null
+  String? _cmdSrc;
   StreamSubscription<Position>? _gpsSub;
   Position? _fix;
   DateTime? _fixAt;
@@ -257,8 +304,15 @@ class OsmExpService {
   http.Client? _client;
 
   /// 道路畫面每次 build 呼叫；啟停延到下一個 microtask（不在 build 中改 ValueNotifier）
-  void ensure(bool want, {String? host, UIState? ui, bool? junctions, bool? log, String? osmRepo, String? enterProfile}) {
+  void ensure(bool want, {String? host, UIState? ui, bool? junctions, bool? log, String? osmRepo, String? enterProfile,
+      String? cameraMode, int? cameraTolKph, bool? cameraVoice}) {
     _host = host;
+    if (cameraVoice != null) _spdVoice = cameraVoice; // 超速語音：false = 靜音
+    if (cameraTolKph != null && camTolOptions.contains(cameraTolKph)) _spdTol = cameraTolKph; // 超速容許值
+    if (cameraMode != null && camModes.contains(cameraMode)) {
+      _spdMode = cameraMode; // 測速照相提前 E2E：off / fast / all
+      OsmUpdater.instance.camerasWanted = cameraMode != 'off';
+    }
     if (enterProfile != null) _decider.profile = enterProfile; // 路口號誌 E2E 切換距離（短 / 中 / 長）
     if (ui != null) _ui = ui;
     if (junctions != null) this.junctions = junctions;
@@ -282,12 +336,27 @@ class OsmExpService {
     unawaited(OsmUpdater.instance.refresh().then((_) => OsmUpdater.instance.maybeCheck(_osmRepo)));
     OsmUpdater.instance.onRoadsUpdated = () => _dataTried = false;
     OsmUpdater.instance.onUpdated = () => _dataTried = false;
+    OsmUpdater.instance.onCamerasUpdated = () => _camsTried = false;
     if (!_dataTried) {
       _dataTried = true;
       _roads = await OsmRoads.load();
       _signals = await OsmSignals.load();
+      if (_roads != null) {
+        final (g, why) = await OsmGround.load(_roads!);
+        _ground = g;
+        _groundWhy = why;
+      } else {
+        _ground = null;
+        _groundWhy = 'no_roads';
+      }
       debugPrint('[opview] 動態E2E-OSM：道路資料 ${_roads == null ? '沒有' : '${_roads!.nWays} 條（${_roads!.info.source}）'}，'
-          '號誌資料 ${_signals == null ? '沒有' : '${_signals!.length} 筆'}');
+          '號誌資料 ${_signals == null ? '沒有' : '${_signals!.length} 筆'}，'
+          '地面高程 ${_ground == null ? '不用（$_groundWhy）' : '${_ground!.known}/${_ground!.points} 點'}');
+    }
+    if (!_camsTried) {
+      _camsTried = true;
+      _spdCams = await OsmCameras.load();
+      debugPrint('[opview] 動態E2E-OSM：測速照相 ${_spdCams == null ? '沒有' : '${_spdCams!.length} 筆（${_spdCams!.generatedAt}）'}');
     }
     if (gen != _gen) return;
     if (_roads == null && _signals == null) {
@@ -313,6 +382,8 @@ class OsmExpService {
     if (gen != _gen) return;
     _client = http.Client();
     _decider.reset();
+    _spdDecider.reset();
+    _height.reset();
     ObjectDetectionService.instance.resetSignalOnly(); // 背景號誌偵測從 Lite1 重試
     ObjectDetectionService.instance.onSignals = _onCamFrame;
     _odo = 0;
@@ -328,6 +399,10 @@ class OsmExpService {
       unawaited(OsmExpLog.instance.start({
         'feature': 'osm_exp', 'roads': _roads?.nWays, 'roads_osm': _roads?.info.osmAt.toIso8601String(),
         'signals': _signals?.length, 'junctions': junctions, 'collect_only': collectOnly,
+        'cameras': _spdCams?.length, 'cameras_at': _spdCams?.generatedAt, 'cam_mode': _spdMode, 'cam_tol': _spdTol,
+        'ground': _ground == null ? _groundWhy : 'ok', 'ground_known': _ground?.known, 'ground_points': _ground?.points,
+        'enter_cam': {'latency_s': CameraDecider.latencyS, 'decel': CameraDecider.decelMps2, 'buffer_s': CameraDecider.bufferS,
+          'cap_fast_m': CameraDecider.capFastM, 'cap_m': CameraDecider.capM, 'exit_s': CameraDecider.exitS},
       }));
     }
     _timer = Timer.periodic(tick, (_) => _onTick(gen));
@@ -364,6 +439,13 @@ class OsmExpService {
     _camWantUntil = null;
     _camTarget = null;
     _camConf = _camConfAt = null;
+    _spd = null;
+    _spdD = null;
+    _spdDecider.reset();
+    _height.reset();
+    _heightPicked = false;
+    _alt = _vAcc = null;
+    _cmdSrc = null;
     ObjectDetectionService.instance.signalPaused = false;
     _adjacent = 0;
     _odoHist.clear();
@@ -420,6 +502,9 @@ class OsmExpService {
     }
     _fix = p;
     _fixAt = p.timestamp.isAfter(now) ? now : p.timestamp;
+    // 2026-12-16：高度（地面高程判斷上下重疊用）；Android 是橢球高（和地面高差的大地起伏由偏差吸收）
+    _alt = p.altitude.isFinite && p.altitude != 0 ? p.altitude : null;
+    _vAcc = p.altitudeAccuracy.isFinite && p.altitudeAccuracy > 0 ? p.altitudeAccuracy : null;
     _tunDone = false;
     _ekfDrDone = false;
     if (_tun.active) {
@@ -460,6 +545,21 @@ class OsmExpService {
       final trusted = _trusted != null && _trustedAt != null && now.difference(_trustedAt!) < trustKeep;
       m = roads.match(lat, lon, h, _speed(), prev: trusted ? _trusted : _match, prevTrusted: trusted,
           tdxAuth: hint?.$1, tdxRoad: hint?.$2);
+      // 2026-12-16：地面高程——可信的平面路段累積「GPS 高度 − 地面高」偏差；上下重疊分不出來時用高度投票選層
+      _heightPicked = false;
+      final g = _ground;
+      if (m != null && g != null && fromFix) {
+        final ts = now.millisecondsSinceEpoch / 1000;
+        if (m.ambiguous) {
+          final r = _height.resolve(roads, g, m, _alt, _vAcc, ts);
+          if (r != null) {
+            m = r;
+            _heightPicked = true;
+          }
+        } else {
+          _height.observe(roads, g, m, _alt, _vAcc, ts);
+        }
+      }
       _stacked = false;
       _camTarget = null;
       _adjacent = m?.adjacent.length ?? 0;
@@ -485,11 +585,12 @@ class OsmExpService {
         // 沒標號誌的路口不直接切 E2E，改成開號誌偵測（相機兩次看到號誌 → 當成有號誌的路口，照距離切換）
         _known = true;
         final layers = m.ambiguous ? [m, ...m.alts] : [m];
-        final src = m.ambiguous ? 'stacked' : 'road';
+        final src = m.ambiguous ? 'stacked' : _heightPicked ? 'height' : 'road';
         if (m.ambiguous) {
           _stacked = true; // 上下重疊分不出哪一層：每一層都往前找，取最近的
         } else {
-          if (fromFix) {
+          // 高度選出來的層不當成可信比對（連續性不會把可能選錯的層鎖住）
+          if (fromFix && !_heightPicked) {
             _trusted = m;
             _trustedAt = now;
             _trustOdo = odoAtFix;
@@ -515,6 +616,7 @@ class OsmExpService {
           _camTarget = _Target(c != null ? 'c$c' : 'p${jn.point}', jn.d, jn.centerD, jn.kind, jn.road, 'junction', odoAtFix);
         }
       }
+      _spdFind(roads, m, odoAtFix);
     }
     _match = m;
     final sigs = _signals;
@@ -613,6 +715,48 @@ class OsmExpService {
     return c == 0 || c == 8;
   }
 
+  /// 測速照相（2026-12-16）：比對結果往前找測速點（上下重疊分不出來：每一層都找、取最近的）
+  void _spdFind(OsmRoads roads, RoadMatch? m, double odo) {
+    final cams = _spdCams;
+    _SpdTarget? t;
+    if (cams != null && _spdMode != 'off' && m != null) {
+      CameraAhead? best;
+      for (final c in m.ambiguous ? [m, ...m.alts] : [m]) {
+        final a = cams.ahead(roads, c, fastOnly: _spdMode == 'fast');
+        if (a != null && (best == null || a.d < best.d)) best = a;
+      }
+      if (best != null) t = _SpdTarget(best.cam, best.d, best.off, odo, fast: best.fast);
+    }
+    _spdSet(t);
+  }
+
+  /// 換測速目標：舊的還沒通過離開距離（車速 × 3 s；區間：區間終點之後）而且（正在為它切 E2E，或就在眼前 25 m 內）
+  /// → 保留舊的。第四版依使用者「交回是過測速點才交回」：切了之後比對暫時找不到、找到別的，都不換掉
+  void _spdSet(_SpdTarget? t) {
+    final cur = _spd;
+    if (cur != null && t?.cam.id != cur.cam.id && _spdHolding(cur)) return;
+    _spd = t;
+  }
+
+  /// [t] 還沒通過離開距離，而且正在為它切 E2E、就在眼前 25 m 內、或在它的測速區間內（區間內降速交回後再超速要能再切）
+  bool _spdHolding(_SpdTarget t) {
+    final dc = _spdNow(t);
+    final end = -(t.cam.isSection ? t.cam.sectionLenM : 0) - CameraDecider.exitM(_speed());
+    return dc >= end && (dc < 25 || (t.cam.isSection && dc < 0) || (_spdDecider.active && _spdDecider.activeId == t.cam.id));
+  }
+
+  /// 超速語音提示（第五版）：為某支測速點切到 E2E 的那一刻送一次（值 = 測速點速限 km/h）；app.dart 播語音
+  final _spdcamAlerts = StreamController<int>.broadcast();
+  Stream<int> get spdcamAlerts => _spdcamAlerts.stream;
+  /// 車速比測速點速限高超過這個值（km/h）就不播語音（第五版，依使用者「超速超過 40 km 不播報語音」）
+  static const spdVoiceMaxOverKph = 40.0;
+  /// 已經播過的測速點 id（同一支只播一次；區間內降速交回後再切不重播）
+  String? _spdSpokenId;
+  /// 超速語音開關（第六版；false = 靜音，E2E 照切）
+  bool _spdVoice = true;
+
+  double _spdNow(_SpdTarget t) => t.d - (_odo - t.odo);
+
   void _setTarget(_Target? t) {
     final cur = _cur;
     if (cur != null && t?.id != cur.id && _dNow(cur) < holdWithinM) {
@@ -680,7 +824,12 @@ class OsmExpService {
     final stale = _fixAt == null || now.difference(_fixAt!) > fixStale;
     if (stale && !_tunnelTick(now) && !_ekfDrTick(now)) {
       // 定位太舊：狀態顯示「定位太舊」；目前目標先照 comma 車速推算，超過 targetKeep 才放掉
-      if (_fixAt == null || now.difference(_fixAt!) > targetKeep) _cur = null;
+      if (_fixAt == null || now.difference(_fixAt!) > targetKeep) {
+        _cur = null;
+        // 測速照相：正在為它切 E2E 而且還沒通過 → 照 comma 里程繼續推算，通過後才交回（第四版）
+        final sp = _spd;
+        if (sp == null || !_spdHolding(sp)) _spd = null;
+      }
       _known = false;
       _unknownWhy = 'gps';
     }
@@ -730,14 +879,41 @@ class OsmExpService {
     od.signalPaused = _camConf != null || camFast;
     // 重疊 / 相鄰道路：照 OSM 距離，>= 70 km/h 要相機確認過（ExpDecider.stackedOsmKph）
     _decider.update(dt, d, v, targetId: t?.id, stacked: (_stacked || _adjacent > 0) && _known, camera: _camera, limitKph: limit);
+    // 2026-12-16：測速照相（和號誌各自判斷；沒有車速上限）
+    final st = _spd;
+    if (st != null && _spdNow(st) < -(st.cam.isSection ? st.cam.sectionLenM : 0) - CameraDecider.exitM(v) - 30) _spd = null;
+    final sp = _spd;
+    _spdD = sp == null ? null : _spdNow(sp);
+    _spdDecider.update(dt, _spdD, v, id: sp?.cam.id, limitKph: sp?.cam.limitKph ?? 0,
+        sectionLenM: sp != null && sp.cam.isSection ? sp.cam.sectionLenM : 0, fast: sp?.fast ?? true,
+        tolKph: _spdTol, enabled: _spdMode != 'off');
     // 2026-12-08 第三版：只送 E2E（'blended'）或不介入（null）——遠離路口交回 comma 的 long_blend.py / AEM 判斷
-    final cmd = _decider.command;
+    // 2026-12-16：號誌或測速照相任一個要 E2E 就送 'blended'
+    // 第五版：為新的測速點切到 E2E → 語音提示一次
+    final spokeFor = _spdDecider.active ? _spdDecider.activeId : null;
+    if (spokeFor != null && spokeFor != _spdSpokenId && sp != null && sp.cam.id == spokeFor) {
+      _spdSpokenId = spokeFor;
+      // 依使用者「超速超過 40 km 不播報語音」：切的那一刻車速比速限高超過 40 km/h → 這支不播（E2E 照切）
+      final over = v * 3.6 - sp.cam.limitKph;
+      final skip = over > spdVoiceMaxOverKph;
+      if (!skip && _spdVoice) _spdcamAlerts.add(sp.cam.limitKph);
+      if (_logOpen) {
+        OsmExpLog.instance.write('spdcam_voice', {'id': spokeFor, 'limit': sp.cam.limitKph, 'd': _r(_spdD), 'v': _r(v),
+          'over_kph': _r(over), 'skip': skip, 'muted': !_spdVoice});
+      }
+    }
+    if (sp == null) _spdSpokenId = null;
+    final cmd = _decider.command ?? _spdDecider.command;
+    _cmdSrc = _decider.command != null ? 'signal' : _spdDecider.command != null ? 'spdcam' : null;
     final changed = cmd != _lastCmd;
     if (changed) {
       if (_logOpen) {
-        OsmExpLog.instance.write('exp_cmd', {'mode': cmd, 'prev': _lastCmd, 'd': _r(d), 'v': _r(v), 'why': _decider.why});
+        OsmExpLog.instance.write('exp_cmd', {'mode': cmd, 'prev': _lastCmd, 'd': _r(d), 'v': _r(v), 'why': _decider.why,
+          'src': _cmdSrc, 'cam_d': _r(_spdD), 'cam_limit': sp?.cam.limitKph, 'cam_tol': _spdTol,
+          'cam_why': _spdDecider.why});
       }
-      debugPrint('[opview] 動態E2E-OSM指令：${cmd ?? '不要求'}（${d == null ? '-' : '${d.round()} m'}，${(v * 3.6).round()} km/h）');
+      debugPrint('[opview] 動態E2E-OSM指令：${cmd ?? '不要求'}（${_cmdSrc == 'spdcam' ? '測速照相 ${sp?.cam.limitKph} km/h '
+          '${_spdD?.round()} m' : d == null ? '-' : '${d.round()} m'}，${(v * 3.6).round()} km/h）');
       _lastCmd = cmd;
     }
     if (changed || _lastSend == null || now.difference(_lastSend!) >= sendEvery) {
@@ -795,6 +971,8 @@ class OsmExpService {
     _stacked = false;
     _adjacent = 0;
     _camTarget = null;
+    _heightPicked = false;
+    _spdFind(roads, m, _odo);
     final a = roads.ahead(m);
     _Target? t;
     if (a != null) {
@@ -915,7 +1093,9 @@ class OsmExpService {
     } else if (!_sending) {
       _sending = true;
       final body = jsonEncode({
-        'seq': ++_seq, 'mode': cmd, 'ttl_ms': cmdTtlMs, 'reason': _decider.command == null && !_known ? _unknownWhy : _decider.why,
+        'seq': ++_seq, 'mode': cmd, 'ttl_ms': cmdTtlMs,
+        'reason': _cmdSrc == 'spdcam' ? 'spdcam' : _decider.command == null && !_known ? _unknownWhy : _decider.why,
+        'cam_m': _r(_spdD), 'cam_limit': _spd?.cam.limitKph, 'cam_tol': _spdTol,
         'sig_m': _r(d), 'center_m': t?.centerD == null || d == null ? null : _r(d + (t!.centerD! - t.d)),
         'kind': t == null ? null : kindName(t.kind), 'road': t?.road ?? '', 'src': t?.src,
       });
@@ -986,8 +1166,23 @@ class OsmExpService {
       if (m != null && roads != null) 'match': {
         'way': m.way, 'name': roads.wayName(m.way), 'cls': roads.wayClass(m.way), 'dir': m.dir,
         'd': _r(m.d), 'score': _r(m.score), 'margin': _r(m.margin), 'n': m.n,
-        'level': roads.level(m.way), 'stacked': m.stacked, 'ambiguous': m.ambiguous,
+        'level': roads.level(m.way), 'stacked': m.stacked, 'ambiguous': m.ambiguous, if (_heightPicked) 'h_pick': true,
       },
+      'height': _ground == null ? {'ground': _groundWhy} : _height.last.toLog(),
+      if (_spdMode != 'off') 'spdcam': {
+        'mode': _spdMode, 'n': _spdCams?.length,
+        if (_spd != null) ...{
+          'id': _spd!.cam.id, 'd': _r(_spdD), 'limit': _spd!.cam.limitKph, 'type': _spd!.cam.type,
+          'sec': _spd!.cam.isSection ? _r(_spd!.cam.sectionLenM) : null, 'fw': _spd!.cam.freeway, 'cam_fast': _spd!.fast,
+          'brg': _spd!.cam.bearingDeg, 'off': _r(_spd!.off), 'road': _spd!.cam.road,
+        },
+        'tol': _spdTol,
+        'enter_m': _r(CameraDecider.enterM(v,
+            limitKph: (_spd?.cam.limitKph ?? 0) <= 0 ? 0 : math.max(_spd!.cam.limitKph + _spdTol, 1), fast: _spd?.fast ?? true)),
+        'exit_m': _r(CameraDecider.exitM(v)), 'active': _spdDecider.active, 'active_id': _spdDecider.activeId,
+        'why': _spdDecider.why,
+      },
+      'cmd_src': _cmdSrc,
       if (_tun.active && roads != null) 'tunnel': () {
         final (la, lo, _) = roads.positionOf(_tun.current!);
         return {'src': _tun.source, 'd': _r(_tun.distance), 'way': _tun.current!.way, 'in': roads.isTunnel(_tun.current!.way),
@@ -1122,7 +1317,10 @@ class OsmExpService {
             : '前方${target?.kind == roadKindJunction ? '路口' : target?.kind == roadKindRail ? '平交道' : '號誌'} ${d.round()} m'
               '${collectOnly ? '｜收集資料（不送指令）' : _lastCmd == 'blended' ? '｜E2E' : ''}'
               '${!collectOnly && _commaOk == true ? '｜comma 已收到' : ''}')
-        + (_stacked ? '｜上下重疊' : _adjacent > 0 ? '｜相鄰平行道路' : '')
+        + (_spd != null && _spdD != null && _spdD! <= OsmCameras.searchM
+            ? '｜測速 ${_spd!.cam.limitKph} 前方 ${_spdD!.round()} m${_spdDecider.active ? '（E2E）' : ''}' : '')
+        + (_stacked ? '｜上下重疊' : _heightPicked ? '｜高度判斷${_roads != null && _match != null && _roads!.level(_match!.way) > 0 ? '高架' : '平面'}'
+            : _adjacent > 0 ? '｜相鄰平行道路' : '')
         + (wantsCamera ? '｜相機${_cameraNote()}' : '');
     state.value = OsmExpState(running: _running, sigM: d, centerM: target?.centerD == null || d == null ? null : d + target!.centerD! - target.d,
         kind: target == null ? null : kindName(target.kind), road: roadName, mode: collectOnly ? null : _lastCmd, status: s,
