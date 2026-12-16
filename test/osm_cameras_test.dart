@@ -18,10 +18,10 @@ final _kx = 111320 * math.cos(_lat0 * math.pi / 180);
 (double, double) ll(double x, double y) => (_lat0 + y / 110540, _lon0 + x / _kx);
 
 Map<String, Object?> cam(String id, double x, double y, int limit,
-    {double bearing = -1, int type = 1, double sec = 0, bool freeway = false}) {
+    {double bearing = -1, int type = 1, double sec = 0, bool freeway = false, String road = ''}) {
   final (la, lo) = ll(x, y);
   return {'id': id, 'lat': la, 'lon': lo, 'limit_kph': limit, 'bearing_deg': bearing, 'type': type,
-    'section_len_m': sec, 'freeway': freeway, 'road': '', 'source': 'test'};
+    'section_len_m': sec, 'freeway': freeway, 'road': road, 'source': 'test'};
 }
 
 Uint8List gz(List<Map<String, Object?>> cams, {int schema = 1}) =>
@@ -242,6 +242,60 @@ void main() {
       expect(c2.ahead(r, m, fastOnly: true)?.cam.id, 't61');
       expect(c2.ahead(r, at(1400, -8, 90, prevWay: 7), fastOnly: true), isNull);
       expect(c2.ahead(r, at(1400, -8, 90, prevWay: 7))?.cam.id, 'local');
+    });
+    // 2026-12-16 第二輪
+    test('方向不可信（附近 30 m 內沒有任何道路方向在 45° 內，例如警政署 8 方位 / 路線方向）→ 當雙向', () {
+      final c2 = OsmCameras.parse(gz([cam('n', 650, 3, 50, bearing: 0)]))!; // 中山路東西向，資料寫「北向」
+      final e = c2.ahead(r, at(450, -1, 90, prevWay: 1))!;
+      expect([e.cam.id, e.looseBearing], ['n', true]);
+      expect(c2.ahead(r, at(850, 1, 270, prevWay: 1))?.cam.id, 'n');
+      // 方向對得上道路的照舊只算行進方向
+      expect(c.ahead(r, at(850, 1, 270, prevWay: 1))!.looseBearing, isFalse);
+      expect(c.ahead(r, at(150, -2, 90, prevWay: 0))!.cam.id, 'east');
+    });
+    test('道路名稱寫高架 / 快速道路（沒標 freeway）：附近有高架或快速道路時，底下平面路不觸發；高架上觸發、算快速', () {
+      final c2 = OsmCameras.parse(gz([
+        cam('up', 500, 3, 70, bearing: 90, road: '市民高架道路往東'),
+        cam('under', 700, 3, 50, bearing: 90, road: '市民高架橋下中山路'),
+      ]))!;
+      expect(c2.cameras[0].upHint, isTrue);
+      expect(c2.cameras[1].upHint, isFalse); // 「橋下」不算
+      final m = at(400, -1, 90, prevWay: 1);
+      expect(r.wayName(m.way), '中山路');
+      expect(c2.ahead(r, m)?.cam.id, 'under');
+      final up = at(300, 6, 90, prevWay: 6);
+      final a = c2.ahead(r, up, fastOnly: true)!;
+      expect([a.cam.id, a.fast], ['up', true]);
+    });
+    test('高架上：附近有平面道路的一般測速點（沒標 freeway、名稱沒寫高架）不觸發', () {
+      final c2 = OsmCameras.parse(gz([cam('flat', 500, 4, 50, bearing: 90)]))!;
+      expect(c2.ahead(r, at(300, 6, 90, prevWay: 6)), isNull);
+      expect(c2.ahead(r, at(400, -1, 90, prevWay: 1))?.cam.id, 'flat');
+    });
+    test('區間測速離開道路：同名 / 同 ref 或 40 m 內有區間道路就還在；匝道不算離開', () {
+      final zs = at(400, -1, 90, prevWay: 1); // 中山路
+      expect(r.wayName(zs.way), '中山路');
+      expect(OsmCameras.sameRoad(r, 0, 1), isTrue);
+      expect(OsmCameras.leftSection(r, zs, 0), isFalse);
+      final ra = at(1150, -8, 90, prevWay: 7);
+      expect(r.wayName(ra.way), '仁愛路');
+      expect(OsmCameras.leftSection(r, ra, 0), isTrue);
+      final ms = at(400, -150, 0, prevWay: 2); // 民生路，離中山路 150 m
+      expect(r.wayName(ms.way), '民生路');
+      expect(OsmCameras.leftSection(r, ms, 1), isTrue);
+      final near = at(400, -30, 0, prevWay: 2); // 民生路，離中山路 30 m（路口附近）
+      expect(OsmCameras.leftSection(r, near, 1), isFalse);
+    });
+    test('上下重疊分不出哪一層：每層都有測速點才當目標（取速限最高的）；只有一層有 → 不切', () {
+      final (la, lo) = ll(300, 3);
+      final amb = r.match(la, lo, 90, 20)!;
+      expect(amb.ambiguous, isTrue);
+      final layers = [amb, ...amb.alts];
+      final both = c.aheadStacked(r, layers);
+      expect([both.best?.cam.id, both.miss], ['fw', 0]); // 中山路 east 50、高架 fw 70 → 取 70
+      final c2 = OsmCameras.parse(gz([cam('east', 350, -3, 50, bearing: 90)]))!;
+      final one = c2.aheadStacked(r, layers);
+      expect([one.best, one.miss, one.seen?.cam.id], [null, 1, 'east']);
     });
     test('區間長度超過 20 km 視為資料錯誤，當定點', () {
       const ok = SpeedCamera('a', 25, 121, 90, 0, 2, 8900, true, '');

@@ -1,4 +1,5 @@
 // 地面高程判斷上下重疊（2026-12-16）：檔頭驗證（版本 / 點數 / roads_sha32 不合就不用）、偏差、連續 3 票選層
+// 第二輪：各層各算地面高、選定後保持、偏差過期放寬門檻
 // 地圖：osm_roads_test.dart 的合成地圖（市民高架道路在中山路北邊 6 m、(300, 3) 分不出是哪一層）
 import 'dart:convert';
 import 'dart:io';
@@ -128,6 +129,88 @@ void main() {
     test('已經靠連續性選定（不是 ambiguous）：不動', () {
       final h = warmed();
       expect(h.resolve(r, g, surface, 37, 5, 13), isNull);
+    });
+    // 2026-12-16 第二輪
+    test('選定後保持：中間值、垂直精度差、沒有高度、反向票不到 3 票都不放掉', () {
+      final h = warmed();
+      for (var t = 13; t < 16; t++) {
+        h.resolve(r, g, amb, 37, 5, t.toDouble());
+      }
+      expect(h.last.why, 'ok');
+      var m = h.resolve(r, g, amb, 34, 5, 16)!; // 中間
+      expect([r.wayName(m.way), h.last.why, h.last.held], ['市民高架道路', 'hold', true]);
+      m = h.resolve(r, g, amb, 37, 20, 17)!; // 垂直精度差
+      expect([r.wayName(m.way), h.last.why], ['市民高架道路', 'hold']);
+      m = h.resolve(r, g, amb, null, 5, 18)!;
+      expect(r.wayName(m.way), '市民高架道路');
+      m = h.resolve(r, g, amb, 31, 5, 19)!; // 反向（平面）第 1 票
+      expect([r.wayName(m.way), h.last.vote, h.last.streak, h.last.why], ['市民高架道路', 'down', 1, 'hold']);
+      m = h.resolve(r, g, amb, 31, 5, 20)!;
+      expect(r.wayName(m.way), '市民高架道路');
+      m = h.resolve(r, g, amb, 31, 5, 21)!; // 第 3 票 → 換層
+      expect([r.wayName(m.way), h.last.why], ['中山路', 'ok']);
+    });
+    test('保持最多 30 秒沒有確定票', () {
+      final h = warmed();
+      for (var t = 13; t < 16; t++) {
+        h.resolve(r, g, amb, 37, 5, t.toDouble());
+      }
+      expect(h.resolve(r, g, amb, 34, 5, 44), isNotNull); // 最後確定票（15 s）後 29 s
+      expect(h.resolve(r, g, amb, 34, 5, 46), isNull); // 31 s
+      expect(h.last.why, 'mid');
+    });
+    test('同一種票延長保持（不必再等 3 票）', () {
+      final h = warmed();
+      for (var t = 13; t < 16; t++) {
+        h.resolve(r, g, amb, 37, 5, t.toDouble());
+      }
+      h.resolve(r, g, amb, 37, 5, 40);
+      expect(h.resolve(r, g, amb, 34, 5, 65), isNotNull); // 40 s 那票之後 25 s
+    });
+    test('各層各算地面高：高架跨過低窪處（底下地面 4 m、平面路 10 m），在平面路上不會被當成高架', () {
+      final hi = r.wayFirst(6), hn = r.wayN(6);
+      final g2 = OsmGround.parse(groundFile(r.nPts, sha, (i) => i >= hi && i < hi + hn ? 4 : 10),
+          roadsSha32: r.sha32, roadsPoints: r.nPts).$1!;
+      final h = warmed();
+      RoadMatch? m;
+      for (var t = 13; t < 16; t++) {
+        m = h.resolve(r, g2, amb, 31, 5, t.toDouble()); // 比平面路地面高 1 m（比高架底下高 7 m）
+      }
+      expect([r.wayName(m!.way), h.last.vote], ['中山路', 'down']);
+      final h2 = warmed();
+      for (var t = 13; t < 16; t++) {
+        m = h2.resolve(r, g2, amb, 37, 5, t.toDouble());
+      }
+      expect([r.wayName(m!.way), h2.last.vote], ['市民高架道路', 'up']);
+    });
+    test('各層各算地面高：高架在山坡側（底下地面 16 m、平面路 10 m），比平面路高 7 m 仍判高架', () {
+      final hi = r.wayFirst(6), hn = r.wayN(6);
+      final g2 = OsmGround.parse(groundFile(r.nPts, sha, (i) => i >= hi && i < hi + hn ? 16 : 10),
+          roadsSha32: r.sha32, roadsPoints: r.nPts).$1!;
+      final h = warmed();
+      RoadMatch? m;
+      for (var t = 13; t < 16; t++) {
+        m = h.resolve(r, g2, amb, 37, 5, t.toDouble());
+      }
+      expect([r.wayName(m!.way), h.last.vote], ['市民高架道路', 'up']);
+      expect(h.last.ground, 10); // log 的基準 = 平面候選的地面高
+    });
+    test('偏差保留 1 小時：超過 10 分鐘沒有新樣本 → stale、門檻放寬（高架 > 8 m、平面 < 2 m）', () {
+      final h = warmed(); // 樣本 0～11 s
+      expect(h.biasInfo(600).$3, isFalse);
+      expect(h.biasInfo(700).$3, isTrue);
+      expect(h.biasInfo(700).$1, 20);
+      expect(h.resolve(r, g, amb, 37, 5, 700), isNull); // 高 7 m：stale 時不夠
+      expect([h.last.why, h.last.stale], ['mid', true]);
+      RoadMatch? m;
+      for (var t = 701; t < 704; t++) {
+        m = h.resolve(r, g, amb, 39, 5, t.toDouble()); // 高 9 m
+      }
+      expect(r.wayName(m!.way), '市民高架道路');
+      final h2 = warmed();
+      expect(h2.resolve(r, g, amb, 32.2, 5, 700), isNull); // 高 2.2 m：stale 時不算平面
+      expect(h2.last.why, 'mid');
+      expect(h2.biasInfo(3700).$1, isNull); // 超過 1 小時：樣本丟掉
     });
     test('高架 / 橋上的比對不拿來算偏差', () {
       final h = StackHeightResolver();

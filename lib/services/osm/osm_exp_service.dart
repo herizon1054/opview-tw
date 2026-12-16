@@ -75,6 +75,15 @@
 //     < 2.5 m 連續 3 筆 → 平面那層（偏差 = 可信平面路段上 GPS 高度 − 地面高的中位數，最近 10 分鐘至少 10 筆）。
 //     選出來的這層照一般道路處理（不算上下重疊），但不當成「可信比對」（下一筆照樣重新判斷）。
 //     沒有地面高程檔、或和道路資料版本不合（roads_sha32）→ 完全照舊。記錄：exp.height、exp.match.h_pick
+//   2026-12-16 第二輪（依使用者「評估實際台灣環境使用狀況去修 全部都改」，DTM × 測速照相審查的 8 項）：
+//     上下重疊分不出哪一層：每一層都要找得到測速點才當目標，取速限最高的（OsmCameras.aheadStacked）；
+//       只有一層有 → 不切（記錄 spdcam.stk_skip {layers, miss, near_id, near_d}）
+//     高度選層：各層各算地面高、選定後保持 30 秒、偏差保留 1 小時（超過 10 分鐘沒新樣本 → 門檻放寬）、地下層（osm_ground.dart）
+//     區間測速：進了區間之後連續 3 次確定比對已經離開區間道路（名稱 / ref 不同、不是匝道、40 m 內沒有區間道路）→ 不再保留，
+//       照一般規則交回（記錄 spdcam_left、spdcam.sec_left）
+//     記錄 spdcam 多 layer_src（road / height / stacked / tunnel）、brg_loose（方向不可信、當雙向）；height 多 stale、held
+//     每筆記錄多 gps.alt / gps.vacc（手機 GPS 高度、垂直精度）與 elev {gnd, lv, bt, bias, bias_n, bias_stale, h}，
+//       用來量手機高度雜訊、訂「15 秒高度變化」門檻；只記錄，不影響任何判斷
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -132,9 +141,16 @@ class _Target {
 
 /// 測速照相目標：[odo] = 算 [d] 時的里程（之後照車速推算）
 class _SpdTarget {
-  const _SpdTarget(this.cam, this.d, this.off, this.odo, {this.fast = false, required this.limitKph});
+  const _SpdTarget(this.cam, this.d, this.off, this.odo,
+      {this.fast = false, required this.limitKph, this.way = -1, this.src = 'road', this.looseBearing = false});
   final SpeedCamera cam;
   final double d, off, odo;
+  /// 測速點所在的道路（區間測速離開道路判斷用）
+  final int way;
+  /// 選到這支時比對結果從哪來：road（一般比對）/ height（高度投票選層）/ stacked（上下重疊、每層都有）/ tunnel
+  final String src;
+  /// 測速點方向不可信、當雙向處理
+  final bool looseBearing;
   /// 測速點在國道 / 快速道路（提前距離上限 600 m，否則 300 m）
   final bool fast;
   /// 判斷用的速限：測速點的 limit_kph，沒有時用道路 maxspeed（osm_cameras.dart CameraAhead.limitKph）
@@ -444,6 +460,9 @@ class OsmExpService {
     _camConf = _camConfAt = null;
     _spd = null;
     _spdD = null;
+    _spdOffN = 0;
+    _spdLeft = false;
+    _spdStkSkip = null;
     _spdDecider.reset();
     _height.reset();
     _heightPicked = false;
@@ -619,7 +638,7 @@ class OsmExpService {
           _camTarget = _Target(c != null ? 'c$c' : 'p${jn.point}', jn.d, jn.centerD, jn.kind, jn.road, 'junction', odoAtFix);
         }
       }
-      _spdFind(roads, m, odoAtFix);
+      _spdFind(roads, m, odoAtFix, src: _heightPicked ? 'height' : 'road');
     }
     _match = m;
     final sigs = _signals;
@@ -718,19 +737,71 @@ class OsmExpService {
     return c == 0 || c == 8;
   }
 
-  /// 測速照相（2026-12-16）：比對結果往前找測速點（上下重疊分不出來：每一層都找、取最近的）
-  void _spdFind(OsmRoads roads, RoadMatch? m, double odo) {
+  /// 測速照相（2026-12-16）：比對結果往前找測速點。
+  /// 第二輪：上下重疊分不出來時，每一層都要找得到測速點才當目標（有一層沒有 → 不切，記 stk_skip）；
+  /// 每層都有 → 取速限最高的（同速限取最近的）。理由：台灣的上下層測速點多半只裝在其中一層
+  /// （五楊高架 / 國1、台61 高架 / 平面、市區高架 / 底下平面路），只有一層有時切換錯層的機率很高；
+  /// 每層都有時，不論在哪一層前方都真的有測速點，取最寬鬆的速限只會少切、不會多切
+  void _spdFind(OsmRoads roads, RoadMatch? m, double odo, {String src = 'road'}) {
     final cams = _spdCams;
     _SpdTarget? t;
+    _spdStkSkip = null;
     if (cams != null && _spdMode != 'off' && m != null) {
+      final fastOnly = _spdMode == 'fast';
       CameraAhead? best;
-      for (final c in m.ambiguous ? [m, ...m.alts] : [m]) {
-        final a = cams.ahead(roads, c, fastOnly: _spdMode == 'fast');
-        if (a != null && (best == null || a.d < best.d)) best = a;
+      if (m.ambiguous) {
+        final st = cams.aheadStacked(roads, [m, ...m.alts], fastOnly: fastOnly);
+        best = st.best;
+        final seen = st.seen;
+        if (st.miss > 0 && seen != null) {
+          _spdStkSkip = {'layers': 1 + m.alts.length, 'miss': st.miss, 'near_id': seen.cam.id, 'near_d': _r(seen.d)};
+        }
+        src = 'stacked';
+      } else {
+        best = cams.ahead(roads, m, fastOnly: fastOnly);
       }
-      if (best != null) t = _SpdTarget(best.cam, best.d, best.off, odo, fast: best.fast, limitKph: best.limitKph);
+      if (best != null) {
+        t = _SpdTarget(best.cam, best.d, best.off, odo,
+            fast: best.fast, limitKph: best.limitKph, way: best.way, src: src, looseBearing: best.looseBearing);
+      }
     }
     _spdSet(t);
+    _spdLeftCheck(roads, m);
+  }
+
+  /// 上下重疊時有層沒有測速點、這次不切（log 用；null = 沒發生）
+  Map<String, Object?>? _spdStkSkip;
+  /// 區間測速：連續幾次比對到已經離開區間道路（[OsmCameras.leftSection]）
+  int _spdOffN = 0;
+  /// 區間測速離開道路的判斷：連續 [spdLeaveFixes] 次確定比對（不是重疊分不出、不是高度選的）都已經不在區間道路上
+  static const spdLeaveFixes = 3;
+  bool _spdLeft = false;
+
+  void _spdLeftCheck(OsmRoads roads, RoadMatch? m) {
+    final cur = _spd;
+    if (cur == null || !cur.cam.isSection || cur.way < 0 || m == null || m.ambiguous || _heightPicked) {
+      if (cur == null || !cur.cam.isSection) {
+        _spdOffN = 0;
+        _spdLeft = false;
+      }
+      return;
+    }
+    if (_spdNow(cur) > 0) {
+      _spdOffN = 0; // 還沒進區間
+      return;
+    }
+    if (OsmCameras.leftSection(roads, m, cur.way)) {
+      _spdOffN++;
+      if (_spdOffN >= spdLeaveFixes && !_spdLeft) {
+        _spdLeft = true;
+        if (_logOpen) {
+          OsmExpLog.instance.write('spdcam_left', {'id': cur.cam.id, 'd': _r(_spdNow(cur)), 'sec': _r(cur.cam.sectionLenM),
+            'way': m.way, 'name': roads.wayName(m.way), 'ref': roads.wayRef(m.way)});
+        }
+      }
+    } else {
+      _spdOffN = 0;
+    }
   }
 
   /// 換測速目標：舊的還沒通過離開距離（車速 × 3 s；區間：區間終點之後）而且（正在為它切 E2E，或就在眼前 25 m 內）
@@ -738,12 +809,18 @@ class OsmExpService {
   void _spdSet(_SpdTarget? t) {
     final cur = _spd;
     if (cur != null && t?.cam.id != cur.cam.id && _spdHolding(cur)) return;
+    if (t?.cam.id != cur?.cam.id) {
+      _spdOffN = 0;
+      _spdLeft = false;
+    }
     _spd = t;
   }
 
   /// [t] 還沒通過離開距離，而且正在為它切 E2E、就在眼前 25 m 內、或在它的測速區間內（區間內降速交回後再超速要能再切）
   bool _spdHolding(_SpdTarget t) {
     final dc = _spdNow(t);
+    // 第二輪：區間測速中已經確定離開區間道路（下交流道、轉進別條路）→ 不再保留
+    if (t.cam.isSection && dc < 0 && _spdLeft && identical(t, _spd)) return false;
     final end = -(t.cam.isSection ? t.cam.sectionLenM : 0) - CameraDecider.exitM(_speed());
     return dc >= end && (dc < 25 || (t.cam.isSection && dc < 0) || (_spdDecider.active && _spdDecider.activeId == t.cam.id));
   }
@@ -975,7 +1052,7 @@ class OsmExpService {
     _adjacent = 0;
     _camTarget = null;
     _heightPicked = false;
-    _spdFind(roads, m, _odo);
+    _spdFind(roads, m, _odo, src: 'tunnel');
     final a = roads.ahead(m);
     _Target? t;
     if (a != null) {
@@ -1133,6 +1210,19 @@ class OsmExpService {
     if (_logOpen && gen == _gen) _writeLog(cmd, t, d, v, result);
   }
 
+  /// 記錄用：目前比對到的那條路的地面高、所在層、橋 / 隧道、偏差，以及「GPS 高度 − 地面高 − 偏差」。只記錄，不影響判斷
+  Map<String, Object?> _elevLog(OsmGround g, OsmRoads roads, RoadMatch m) {
+    final gnd = g.on(m);
+    final (b, bn, stale) = _height.biasInfo(DateTime.now().millisecondsSinceEpoch / 1000);
+    final a = _alt;
+    return {
+      'gnd': _r(gnd), 'lv': roads.level(m.way),
+      'bt': roads.isTunnel(m.way) ? 'tunnel' : roads.isBridgeOrTunnel(m.way) ? 'bridge' : null,
+      'bias': _r(b), 'bias_n': bn, if (stale) 'bias_stale': true,
+      'h': a == null || gnd == null || b == null ? null : _r(a - gnd - b),
+    };
+  }
+
   void _writeLog(String? cmd, _Target? t, double? d, double v, String? result) {
     final f = _fix, m = _match, roads = _roads, ui = _ui;
     final hint = TdxTrafficService.instance.matchHint;
@@ -1154,7 +1244,10 @@ class OsmExpService {
       if (f != null) 'gps': {
         'lat': f.latitude, 'lon': f.longitude, 'acc': _r(f.accuracy), 'spd': _r(f.speed), 'hd': _r(f.heading),
         'age_ms': _fixAt == null ? null : DateTime.now().difference(_fixAt!).inMilliseconds,
+        // 2026-12-16：每筆都記手機 GPS 高度（橢球高）與垂直精度，用來量雜訊、訂「15 秒高度變化」門檻；只記錄，不影響判斷
+        'alt': _r(_alt), 'vacc': _r(_vAcc),
       },
+      if (_ground != null && m != null && roads != null) 'elev': _elevLog(_ground!, roads, m),
       'pos_src': _tun.active ? 'tunnel' : _ekfDr ? 'ekf_dr' : _src.useEkf ? 'ekf' : 'gps', 'pos_why': _src.why,
       'heading': _r(_heading), 'v': _r(v), 'v_src': ui != null && ui.isConnected ? 'vEgo' : 'gps',
       if (ekf != null) 'ekf': {
@@ -1178,7 +1271,10 @@ class OsmExpService {
           'id': _spd!.cam.id, 'd': _r(_spdD), 'limit': _spd!.limitKph, if (_spd!.limitFromRoad) 'limit_src': 'road', 'type': _spd!.cam.type,
           'sec': _spd!.cam.isSection ? _r(_spd!.cam.sectionLenM) : null, 'fw': _spd!.cam.freeway, 'cam_fast': _spd!.fast,
           'brg': _spd!.cam.bearingDeg, 'off': _r(_spd!.off), 'road': _spd!.cam.road,
+          'layer_src': _spd!.src, if (_spd!.looseBearing) 'brg_loose': true,
+          if (_spd!.cam.isSection && _spdLeft) 'sec_left': true,
         },
+        if (_spdStkSkip != null) 'stk_skip': _spdStkSkip,
         'tol': _spdTol,
         'enter_m': _r(CameraDecider.enterM(v,
             limitKph: (_spd?.limitKph ?? 0) <= 0 ? 0 : math.max(_spd!.limitKph + _spdTol, 1), fast: _spd?.fast ?? true)),

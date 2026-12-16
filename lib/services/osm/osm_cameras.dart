@@ -21,6 +21,21 @@
 //   - limit_kph = 0（不知道速限）：改用測速點所在道路的 OSM maxspeed（[CameraAhead.limitKph]、limitFromRoad）；
 //     道路也沒標才不算（實際資料 394 支沒速限，全是 OSM 來源，約 230 支補得到）
 //   - 區間長度超過 [maxSectionM] 視為資料錯誤，當定點處理（實際資料有一支台 61 線 148.1 km）
+//   2026-12-16 第二輪（DTM × 測速審查，依使用者「評估實際台灣環境使用狀況去修，全部都改」）：
+//   - 方向：警政署方向只有 8 個方位（0/90/180/270 為主），「南向 / 北向」是路線方向不是羅盤方位
+//     （汐五高架南向 29.5K 道路實際往 285°）。30 m 內沒有任何道路和它差 <= [headingTolDeg]
+//     → 這支的方向不可信，當雙向處理（[OsmCameras.looseBearing]）；有道路對得上的照舊 45°
+//   - 高架提示（[SpeedCamera.upHint]）：地址寫「高架、快速道路、快速公路、快道路」→ 當成高架 / 快速道路上的點
+//     （水源快道路沒標 freeway）；「快速路」是桃園、台中的平面路名，不算
+//   - 判斷「附近有沒有另一層道路」只算和目前這條路不相連的路（橋頭、上下橋同一條路接續的段不算另一層）
+//   - 標 freeway / 高架提示的點：走的是平面一般道路、30 m 內有高架（高度層 > 0）→ 不收
+//     （新竹東大高架、左營高架橋在 OSM 是 secondary / primary，底下平面路原本會觸發）
+//   - 國道疊國道（五楊 / 汐五高架疊在國 1 平面上，同方向、不相連的 motorway）：地址寫「高架」的只給高架層；
+//     標 freeway 但沒寫「高架」的只給平面那層（警政署五楊、汐五的點地址都有寫「高架」）。
+//     只看同方向的另一層：一邊在橋上、另一邊在地面的雙向車道（對向）不算重疊
+//   - 上下重疊分不出哪一層（[aheadStacked]）：每一層都找得到才當目標，取速限最高的；只有一層有 → 不當目標
+//   - 區間測速離開道路（[leftSection]）：名稱 / ref 不同、不是匝道、[sectionNearM] 內沒有區間道路 → 已離開
+//   用實際發佈的 2483 支模擬（每支、30 m 內每條路、兩個方向）：找得到的 2111 → 2254 支，只找國道 / 快速道路 307 → 367 支
 // 判斷（CameraDecider）：
 //   超速容許值（同日第三版依使用者：「測速照相設定加入車速超速誤差值 +10～−10，以 5 為單位，+5 就是可以容許車速高於測速 +5 km」）：
 //     觸發速度 = 測速點速限 ＋ 容許值（−10 / −5 / 0 / +5 / +10，預設 0），提前距離公式裡「減到速限」也改成減到觸發速度
@@ -76,6 +91,15 @@ class SpeedCamera {
   final bool freeway;
   final String road;
 
+  static final _upRe = RegExp(r'高架|快速道路|快速公路|快道路');
+  static final _notUpRe = RegExp(r'橋下|高架下方|底下');
+  /// 地址寫明在高架 / 快速道路上（不含「橋下、高架下方、底下」）
+  bool get upHint => _upRe.hasMatch(road) && !_notUpRe.hasMatch(road);
+  /// 屬於高架 / 快速道路那層：資料標 freeway 或地址寫明
+  bool get elevated => freeway || upHint;
+  /// 地址寫「高架」（不含「橋下、高架下方、底下」）：國道疊國道時分層用
+  bool get viaductHint => road.contains('高架') && !_notUpRe.hasMatch(road);
+
   /// 區間測速最長幾公尺（超過視為資料錯誤，當定點；台灣最長的區間約 13 km）
   static const maxSectionM = 20000.0;
 
@@ -95,8 +119,10 @@ class SpeedCamera {
 
 /// 前方測速點
 class CameraAhead {
-  CameraAhead(this.cam, this.d, this.off, this.way, {this.fast = false, int? limitKph})
+  CameraAhead(this.cam, this.d, this.off, this.way, {this.fast = false, int? limitKph, this.looseBearing = false})
       : limitKph = limitKph ?? cam.limitKph;
+  /// 方向不可信、當雙向處理（[OsmCameras.looseBearing]）
+  final bool looseBearing;
   final SpeedCamera cam;
   /// 用來判斷的速限（km/h）：測速點的 limit_kph；資料沒有（0）時用所在道路的 OSM maxspeed
   final int limitKph;
@@ -123,7 +149,9 @@ class OsmCameras {
   final String generatedAt;
   final _grid = <int, List<int>>{};
   /// 每支測速點附近有沒有 motorway / trunk、平面 / 地下道路（算一次記下來；換道路資料要用新的 OsmCameras）
-  final _nearFast = <int, bool>{}, _nearGround = <int, bool>{};
+  final _near = <int, bool>{};
+  /// 方向不可信（30 m 內沒有道路和它差 <= [headingTolDeg]）的測速點
+  final _loose = <int, bool>{};
   OsmRoads? _nearRoads;
 
   /// 格子約 220 m（0.002°）
@@ -176,14 +204,13 @@ class OsmCameras {
     CameraAhead? best;
     if (!identical(_nearRoads, roads)) {
       _nearRoads = roads;
-      _nearFast.clear();
-      _nearGround.clear();
+      _near.clear();
+      _loose.clear();
+      _stackedCache.clear();
     }
     roads.walkAhead(m, maxM, maxHops, (w, seg, dr, d0, len) {
       if (best != null && d0 > best!.d) return true;
       final fast = _fastClasses.contains(roads.wayClass(w));
-      // 高架 / 橋（高度層 > 0）上只算標 freeway 的測速點（底下平面道路的測速點離高架常只有幾公尺）
-      final up = roads.level(w) > 0;
       final la1 = roads.ptLat(seg), lo1 = roads.ptLon(seg), la2 = roads.ptLat(seg + 1), lo2 = roads.ptLon(seg + 1);
       final kx = 111320.0 * math.cos(la1 * math.pi / 180);
       const ky = 110540.0;
@@ -198,12 +225,12 @@ class OsmCameras {
         for (var cx = cx0; cx <= cx1; cx++) {
           for (final i in _grid[cy * 100000 + cx] ?? const <int>[]) {
             final c = cameras[i];
-            if (fastOnly && !fast && !c.freeway) continue;
+            final elev = c.elevated;
+            if (fastOnly && !fast && !elev) continue;
             final lim = c.limitKph > 0 ? c.limitKph : roads.wayMaxspeed(w);
             if (lim <= 0) continue;
-            if (c.freeway && !fast && _hasNear(i, roads, true)) continue;
-            if (up && !c.freeway && _hasNear(i, roads, false)) continue;
-            if (c.bearingDeg >= 0 && _angDiff(c.bearingDeg, travel) > headingTolDeg) continue;
+            if (!layerOk(i, roads, w, travel)) continue;
+            if (c.bearingDeg >= 0 && !looseBearing(i, roads) && _angDiff(c.bearingDeg, travel) > headingTolDeg) continue;
             final px = (c.lon - lo1) * kx, py = (c.lat - la1) * ky;
             final t = l2 == 0 ? 0.0 : ((px * vx + py * vy) / l2).clamp(0.0, 1.0).toDouble();
             final ex = vx * t - px, ey = vy * t - py;
@@ -211,7 +238,9 @@ class OsmCameras {
             if (off > nearM) continue;
             final d = d0 + (dr > 0 ? t : 1 - t) * len;
             if (d < 0 || d > maxM) continue; // 已經在後面（剛通過的由服務端保留到通過 10 m）
-            if (best == null || d < best!.d) best = CameraAhead(c, d, off, w, fast: fast || c.freeway, limitKph: lim);
+            if (best == null || d < best!.d) {
+              best = CameraAhead(c, d, off, w, fast: fast || elev, limitKph: lim, looseBearing: c.bearingDeg >= 0 && looseBearing(i, roads));
+            }
           }
         }
       }
@@ -220,18 +249,86 @@ class OsmCameras {
     return best;
   }
 
-  /// 測速點 [i] 的 [nearM] 內有沒有 motorway / trunk（[fastRoad]）或平面 / 地下道路（!fastRoad）
-  bool _hasNear(int i, OsmRoads roads, bool fastRoad) {
-    final cache = fastRoad ? _nearFast : _nearGround;
-    final hit = cache[i];
+  /// 測速點 [i] 可不可以給道路 [w] 用（上下重疊分層，規則見檔頭）
+  bool layerOk(int i, OsmRoads roads, int w, double travel) {
+    final c = cameras[i];
+    final fast = _fastClasses.contains(roads.wayClass(w));
+    final lv = roads.level(w);
+    if (c.elevated && !fast) {
+      // 標 freeway / 高架提示的點，走的是一般道路：附近有快速道路或高架 → 是那一層的
+      if (_nearOther(i, roads, w, _kFast)) return false;
+      if (lv <= 0 && _nearOther(i, roads, w, _kUp)) return false;
+    }
+    if (c.freeway && _motorClasses.contains(roads.wayClass(w))) {
+      // 國道疊國道（同方向的另一層 motorway）：寫「高架」的只給高架層，沒寫的只給平面那層
+      if (lv <= 0 && c.viaductHint && _stackedMotorway(i, roads, w, travel, true)) return false;
+      if (lv > 0 && !c.viaductHint && _stackedMotorway(i, roads, w, travel, false)) return false;
+    }
+    // 高架 / 橋上：沒標 freeway 也沒寫高架的點，附近有平面 / 地下道路 → 是底下那層的
+    if (lv > 0 && !c.elevated && _nearOther(i, roads, w, _kGround)) return false;
+    return true;
+  }
+
+  static const _kFast = 0, _kUp = 1, _kGround = 2;
+  static const _motorClasses = {0, 8};
+  final _stackedCache = <int, bool>{};
+
+  /// 測速點 [i] 的 [nearM] 內，有沒有和 [w] 不相連、行進方向和 [travel] 差 <= 30° 的另一層 motorway
+  /// （[up]：高度層 > 0；否則 <= 0）
+  bool _stackedMotorway(int i, OsmRoads roads, int w, double travel, bool up) {
+    final key = ((i * 400000 + w) * 8 + (travel / 45).floor() % 8) * 2 + (up ? 1 : 0);
+    final hit = _stackedCache[key];
     if (hit != null) return hit;
     final c = cameras[i];
     var found = false;
     final kx = 111320.0 * math.cos(c.lat * math.pi / 180);
     const ky = 110540.0;
     for (final s in roads.segsNear(c.lat, c.lon)) {
-      final w = roads.wayOf(s);
-      if (fastRoad ? !_fastClasses.contains(roads.wayClass(w)) : roads.level(w) > 0) continue;
+      final w2 = roads.wayOf(s);
+      if (w2 == w || !_motorClasses.contains(roads.wayClass(w2))) continue;
+      if ((roads.level(w2) > 0) != up || roads.connected(w, w2)) continue;
+      final la1 = roads.ptLat(s), lo1 = roads.ptLon(s), la2 = roads.ptLat(s + 1), lo2 = roads.ptLon(s + 1);
+      final vx = (lo2 - lo1) * kx, vy = (la2 - la1) * ky, l2 = vx * vx + vy * vy;
+      final h = (math.atan2(vx, vy) * 180 / math.pi) % 360;
+      final f = roads.wayFlags(w2);
+      final sameDir = f & 1 != 0
+          ? _angDiff(h, travel) <= 30
+          : f & 2 != 0
+              ? _angDiff(h + 180, travel) <= 30
+              : _angDiff(h, travel) <= 30 || _angDiff(h + 180, travel) <= 30;
+      if (!sameDir) continue;
+      final px = (c.lon - lo1) * kx, py = (c.lat - la1) * ky;
+      final t = l2 == 0 ? 0.0 : ((px * vx + py * vy) / l2).clamp(0.0, 1.0).toDouble();
+      final ex = vx * t - px, ey = vy * t - py;
+      if (ex * ex + ey * ey <= nearM * nearM) {
+        found = true;
+        break;
+      }
+    }
+    return _stackedCache[key] = found;
+  }
+
+  /// 測速點 [i] 的 [nearM] 內，有沒有和 [w] 不相連的 [kind] 道路：
+  /// _kFast motorway / trunk（含 _link）、_kUp 高度層 > 0、_kGround 高度層 <= 0
+  bool _nearOther(int i, OsmRoads roads, int w, int kind) {
+    final key = (i * 400000 + w) * 8 + kind;
+    final hit = _near[key];
+    if (hit != null) return hit;
+    final c = cameras[i];
+    var found = false;
+    final kx = 111320.0 * math.cos(c.lat * math.pi / 180);
+    const ky = 110540.0;
+    for (final s in roads.segsNear(c.lat, c.lon)) {
+      final w2 = roads.wayOf(s);
+      if (w2 == w) continue;
+      final f2 = _fastClasses.contains(roads.wayClass(w2));
+      final l2v = roads.level(w2);
+      final ok = switch (kind) {
+        _kFast => f2,
+        _kUp => l2v > 0,
+        _ => l2v <= 0,
+      };
+      if (!ok || roads.connected(w, w2)) continue;
       final la1 = roads.ptLat(s), lo1 = roads.ptLon(s), la2 = roads.ptLat(s + 1), lo2 = roads.ptLon(s + 1);
       final vx = (lo2 - lo1) * kx, vy = (la2 - la1) * ky, l2 = vx * vx + vy * vy;
       final px = (c.lon - lo1) * kx, py = (c.lat - la1) * ky;
@@ -242,7 +339,92 @@ class OsmCameras {
         break;
       }
     }
-    return cache[i] = found;
+    return _near[key] = found;
+  }
+
+  /// 上下重疊分不出哪一層時（2026-12-16 第二輪）：每一層都往前找；有任何一層找不到 → 不當目標（回傳 best = null，
+  /// miss = 找不到的層數、seen = 找到的那支裡最近的，log 用）；每層都有 → 取速限最高的，同速限取最近的。
+  /// 台灣的上下層測速點多半只裝在其中一層（五楊高架 / 國1、台61 高架 / 平面、市區高架 / 底下平面路）
+  ({CameraAhead? best, int miss, CameraAhead? seen}) aheadStacked(OsmRoads roads, List<RoadMatch> layers,
+      {bool fastOnly = false}) {
+    CameraAhead? best, seen;
+    var miss = 0;
+    for (final c in layers) {
+      final a = ahead(roads, c, fastOnly: fastOnly);
+      if (a == null) {
+        miss++;
+        continue;
+      }
+      if (seen == null || a.d < seen.d) seen = a;
+      if (best == null || a.limitKph > best.limitKph || (a.limitKph == best.limitKph && a.d < best.d)) best = a;
+    }
+    return (best: miss > 0 ? null : best, miss: miss, seen: seen);
+  }
+
+  /// 兩條路是不是同一條路（2026-12-16 第二輪，區間測速離開道路判斷用）：ref 有交集（台9;台9甲 拆開比），
+  /// 或名稱相同。兩條都沒有 ref 也沒有名稱 → 不算相同
+  static bool sameRoad(OsmRoads roads, int a, int b) {
+    if (a == b) return true;
+    final ra = _refs(roads.wayRef(a)), rb = _refs(roads.wayRef(b));
+    if (ra.isNotEmpty && rb.isNotEmpty && ra.any(rb.contains)) return true;
+    final na = roads.wayName(a).trim(), nb = roads.wayName(b).trim();
+    return na.isNotEmpty && na == nb;
+  }
+
+  static Set<String> _refs(String r) =>
+      r.split(RegExp(r'[;；]')).map((e) => e.trim()).where((e) => e.isNotEmpty).toSet();
+
+  static bool _hasIdent(OsmRoads roads, int w) => roads.wayRef(w).trim().isNotEmpty || roads.wayName(w).trim().isNotEmpty;
+
+  /// 區間測速中，比對到的 [m] 已經離開區間所在的道路 [hostWay]（2026-12-16 第二輪）：
+  /// 目前的路有 ref 或名稱而且和區間道路不同、不是匝道（_link）、[sectionNearM] 內也沒有區間道路的路段。
+  /// 區間道路沒有 ref 也沒有名稱 → 判斷不了，一律 false（照舊保留到區間終點）
+  static bool leftSection(OsmRoads roads, RoadMatch m, int hostWay) {
+    if (!_hasIdent(roads, hostWay) || !_hasIdent(roads, m.way)) return false;
+    if (roads.wayClass(m.way) >= 8) return false;
+    if (sameRoad(roads, m.way, hostWay)) return false;
+    final (lat, lon, _) = roads.positionOf(m);
+    final kx = 111320.0 * math.cos(lat * math.pi / 180);
+    const ky = 110540.0;
+    for (final s in roads.segsNear(lat, lon)) {
+      final w2 = roads.wayOf(s);
+      if (!sameRoad(roads, w2, hostWay)) continue;
+      final la1 = roads.ptLat(s), lo1 = roads.ptLon(s), la2 = roads.ptLat(s + 1), lo2 = roads.ptLon(s + 1);
+      final vx = (lo2 - lo1) * kx, vy = (la2 - la1) * ky, l2 = vx * vx + vy * vy;
+      final px = (lon - lo1) * kx, py = (lat - la1) * ky;
+      final t = l2 == 0 ? 0.0 : ((px * vx + py * vy) / l2).clamp(0.0, 1.0).toDouble();
+      final ex = vx * t - px, ey = vy * t - py;
+      if (ex * ex + ey * ey <= sectionNearM * sectionNearM) return false;
+    }
+    return true;
+  }
+
+  /// [leftSection]：區間道路在這個距離內就當還在區間上（平行側車道、GPS 偏移）
+  static const sectionNearM = 40.0;
+
+  /// 測速點 [i] 的方向不可信：[nearM] 內沒有任何道路（兩個方向）和它的方向差 <= [headingTolDeg]
+  bool looseBearing(int i, OsmRoads roads) {
+    final hit = _loose[i];
+    if (hit != null) return hit;
+    final c = cameras[i];
+    if (c.bearingDeg < 0) return _loose[i] = false;
+    final kx = 111320.0 * math.cos(c.lat * math.pi / 180);
+    const ky = 110540.0;
+    var anyRoad = false;
+    for (final s in roads.segsNear(c.lat, c.lon)) {
+      final la1 = roads.ptLat(s), lo1 = roads.ptLon(s), la2 = roads.ptLat(s + 1), lo2 = roads.ptLon(s + 1);
+      final vx = (lo2 - lo1) * kx, vy = (la2 - la1) * ky, l2 = vx * vx + vy * vy;
+      final px = (c.lon - lo1) * kx, py = (c.lat - la1) * ky;
+      final t = l2 == 0 ? 0.0 : ((px * vx + py * vy) / l2).clamp(0.0, 1.0).toDouble();
+      final ex = vx * t - px, ey = vy * t - py;
+      if (ex * ex + ey * ey > nearM * nearM) continue;
+      anyRoad = true;
+      final h = (math.atan2(vx, vy) * 180 / math.pi) % 360;
+      if (_angDiff(c.bearingDeg, h) <= headingTolDeg || _angDiff(c.bearingDeg, h + 180) <= headingTolDeg) {
+        return _loose[i] = false;
+      }
+    }
+    return _loose[i] = anyRoad;
   }
 }
 
