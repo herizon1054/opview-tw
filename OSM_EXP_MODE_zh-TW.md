@@ -1,7 +1,7 @@
 # 動態E2E模式-OSM判定（opview，2026-12-08）
 
 手機（opview）用 GPS＋OSM 道路資料判斷「在哪一條路、前方多遠有路口或號誌」，依車速在路口前要求 comma 用 E2E，
-通過路口 10 m 後交回 comma 自己的判斷（sunnypilot `long_blend.py`、dragonpilot AEM）；comma 只照指令切換。目前 **只收集資料**（`OsmExpService.collectOnly`，設定頁沒有開關）：照常判斷與記錄（含沒標號誌的路口），但不送指令。
+通過路口 10 m 後交回 comma 自己的判斷（sunnypilot `long_blend.py`、dragonpilot AEM）；comma 只照指令切換。2026-12-08 第三版起實際送指令給 comma，並一律記錄（含沒標號誌的路口）；早期的「只收集資料」開關（`OsmExpService.collectOnly`）2026-12-17 已移除。
 設定頁：主開關「動態E2E模式-OSM判定」，子項「路口號誌 E2E 切換距離」（短 / 中 / 長）與「OSM 資料」（檢查更新、更新來源）。
 
 本版從原始 opview-main 重新套用，**沒有**手機 YOLO 紅綠燈燈色判讀（已移除）。相機只用原本「3D 道路畫面」的
