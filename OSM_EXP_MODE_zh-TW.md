@@ -747,6 +747,7 @@ EKF 推算紀錄保留 2.5 → 3.5 秒（定位延遲上限 2 秒 ＋ 額外延�
   2. 精簡欄位（只送 orientationNED、velocityDevice、angularVelocityDevice、inputsOK / sensorsOK / posenetOK）→ 約 0.4 KB／筆
   3. 姿態降到 10 Hz（慣導用 20 Hz 最好；10 Hz 積分精度仍足夠）
   這三項是 comma 分支的改動，這次沒有動。
+- 2026-12-17 更新（依使用者「分支替換檔案也給我」）：共用模組 `docs/comma_reference/shared/system/opview/stream.py` 改為 `OPVIEW_STREAM_VERSION = "2026-12-17a"`，做了 1、2（另把浮點數取到小數 5 位，約 0.3 KB／筆）；3 沒做（慣導用 20 Hz）。dplcc 與 Candy0707 update 的替換檔另外打包，分支不換也能用（opview 會自己試 deviceMotion）。
 
 ### 六、排序（依使用者「訂閱livepose注意頻寬延遲以及處理排序問題」，`pose.dart` MonoGate）
 - data channel 是可靠、照順序送的，正常不會亂序；但重連、comma 端重送、comma 重開機時 logMonoTime 會重複或倒退。
