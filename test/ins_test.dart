@@ -166,5 +166,17 @@ void main() {
       expect(log['frz'], containsPair('alt_n', 2));
       expect(log['gps'], containsPair('init', 1));
     });
+
+    test('預設不用 GPS 高度：高度變異數不被 GPS 更新、log 不寫 alt', () {
+      final ins = InsService.instance;
+      PoseService.instance.apply('livePose', {'inputsOK': true, 'sensorsOK': true}, logMonoTime: 1000000000, arrivalUs: 5000000);
+      expect(ins.onGps(lat: 25, lon: 121.5, alt: 30, acc: 3, altAcc: 2, ageS: 0.1, heading: 0, headingAcc: 2, speed: 10, arrivalUs: 5100000), 'init');
+      expect(ins.onGps(lat: 25.0001, lon: 121.5, alt: 45, acc: 3, altAcc: 2, ageS: 0.1, arrivalUs: 6100000), 'ok');
+      expect(ins.fuser.p[iU * 9 + iU], 1e4);
+      expect(ins.fuser.x[iU], 0);
+      final log = ins.log();
+      expect(log['gps_alt'], isFalse);
+      expect(log.containsKey('alt'), isFalse);
+    });
   });
 }

@@ -48,6 +48,12 @@
 //      沒有氣壓計 → 只有 ②，和原本完全一樣。HeightInfo.src 記錄是哪一種投的（baro / gps / gps_learn / d15）
 //   f. GPS 高度偏差的跨行程學習（osm_learn.dart）：這趟樣本不夠時，用呼叫端給的 learnedBias（0.1° 格子保存的值），
 //      門檻用「偏差過期」那組（8 / 2 m）；這趟自己的偏差可用後就不再用學習值。
+//
+// 2026-12-17（依使用者「Gps高度就不要拿來用了」）：GPS 高度不再投票選層（[StackHeightResolver.useGpsAlt] 預設 false）。
+//   原因：12/16 實車 log 手機 GPS 高度約 2/3 的行駛時間 20～120 秒不變，各手機差異也大。
+//   ② 那一票照樣算出來，只記錄（HeightInfo.gpsVote → log 的 gps_vote、above），不採用；偏差樣本照樣累積（記錄用）。
+//   現在會投票的只剩 ① 氣壓絕對高度、③ 氣壓 15 秒變化（手機有氣壓計才有）；都沒有 → 不投票（why = gps_off / mid），
+//   保持中的層照舊（hold），沒有保持就維持「每層都找」（上下重疊）。
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
@@ -128,7 +134,9 @@ class OsmGround {
 class HeightInfo {
   const HeightInfo({this.ground, this.alt, this.vAcc, this.bias, this.biasN = 0, this.above, this.vote, this.streak = 0,
       this.pick, this.why = '', this.stale = false, this.held = false, this.src, this.learned = false,
-      this.baro, this.bBias, this.bBiasN = 0, this.bAbove, this.bDrift, this.bStale = false, this.d15, this.posErr});
+      this.baro, this.bBias, this.bBiasN = 0, this.bAbove, this.bDrift, this.bStale = false, this.d15, this.posErr, this.gpsVote});
+  /// GPS 高度算出來的票（只記錄，[StackHeightResolver.useGpsAlt] = false 時不採用）：up / down / under / null
+  final String? gpsVote;
   final double? ground, alt, vAcc, bias, above;
   /// GPS 和 EKF 預測位置差多少（m；沒有資料 = null）。超過 [StackHeightResolver.maxPosErrM] 不投票
   final double? posErr;
@@ -145,7 +153,7 @@ class HeightInfo {
   final String? vote;
   /// 採用的道路（沒採用 = null）
   final int? pick;
-  /// 為什麼沒投票 / 沒採用：pos_err / no_ground / no_alt / vacc / bias / mid / streak / no_layer / ok / hold
+  /// 為什麼沒投票 / 沒採用：pos_err / no_ground / no_alt / vacc / bias / mid / gps_off / streak / no_layer / ok / hold
   final String why;
   /// 偏差最新一筆已經超過 [StackHeightResolver.biasMaxAge]（門檻放寬）
   final bool stale;
@@ -157,6 +165,7 @@ class HeightInfo {
     return {'gnd': r(ground), 'alt': r(alt), 'vacc': r(vAcc), 'bias': r(bias), 'bias_n': biasN, 'above': r(above),
       'vote': vote, 'streak': streak, if (pick != null) 'pick': pick, 'why': why, if (stale) 'stale': true, if (held) 'held': true,
       if (src != null) 'src': src, if (learned) 'learn': true, if (posErr != null) 'pos_err': r(posErr),
+      if (gpsVote != null) 'gps_vote': gpsVote,
       if (baro != null) ...{
         'baro': r(baro), 'b_bias': r(bBias), 'b_n': bBiasN, 'b_above': r(bAbove),
         if (bDrift != null) 'b_drift_mh': r(bDrift! * 3600), if (bStale) 'b_stale': true, 'd15': r(d15),
@@ -165,6 +174,9 @@ class HeightInfo {
 }
 
 class StackHeightResolver {
+  /// [useGpsAlt]：GPS 高度要不要投票（2026-12-17 起預設不用，見檔頭）
+  StackHeightResolver({this.useGpsAlt = false});
+  final bool useGpsAlt;
   static const elevatedM = 5.0;
   static const surfaceM = 2.5;
   /// 偏差過期（stale）時的門檻：台灣手機 GPS 高度偏差 10 分鐘以上可能漂 2～3 m，放寬避免選錯層
@@ -402,12 +414,12 @@ class StackHeightResolver {
     }
     final held = _heldIn(roads, cands, now);
     double? above, bAbove;
-    String? src;
+    String? src, gpsVote;
     HeightInfo info(String? vote, String why, {int? pick, bool hold = false}) =>
         last = HeightInfo(ground: ref, alt: alt, vAcc: vAcc, bias: b, biasN: bn, above: above, vote: vote, streak: _streak,
             pick: pick, why: why, stale: stale || learned, held: hold, src: src, learned: learned,
             baro: hasBaro ? baroH : null, bBias: bb, bBiasN: bbn, bAbove: bAbove, bDrift: bDrift, bStale: bStale,
-            d15: hasBaro ? baroD15 : null, posErr: posErr != null && posErr.isFinite ? posErr : null);
+            d15: hasBaro ? baroD15 : null, posErr: posErr != null && posErr.isFinite ? posErr : null, gpsVote: gpsVote);
     RoadMatch? keep(String? vote, String why) {
       if (held != null) {
         info(vote, 'hold', pick: held.way, hold: true);
@@ -431,7 +443,7 @@ class StackHeightResolver {
         src = 'baro';
       }
     }
-    // ② GPS 高度（學習偏差 → 門檻放寬）
+    // ② GPS 高度（學習偏差 → 門檻放寬）。2026-12-17 起預設只記錄（useGpsAlt = false），不投票
     String gpsWhy = '';
     if (vote == null) {
       if (alt == null || !alt.isFinite || alt == 0) {
@@ -444,8 +456,9 @@ class StackHeightResolver {
         final loose = stale || learned;
         final r = _vote(roads, cands, gnd, ref, alt, b, loose ? elevatedStaleM : elevatedM, loose ? surfaceStaleM : surfaceM);
         above = r.$3;
-        gpsWhy = 'mid';
-        if (r.$1 != null) {
+        gpsVote = r.$1;
+        gpsWhy = useGpsAlt ? 'mid' : 'gps_off';
+        if (r.$1 != null && useGpsAlt) {
           (vote, pick) = (r.$1, r.$2);
           src = learned ? 'gps_learn' : 'gps';
         }
@@ -471,7 +484,8 @@ class StackHeightResolver {
     }
     if (vote == null) {
       // 沒有任何一種投得出來：原因照 GPS 那條（氣壓在灰色地帶也算 mid）
-      final why = bAbove != null && (gpsWhy == '' || gpsWhy == 'no_alt' || gpsWhy == 'vacc' || gpsWhy == 'bias') ? 'mid' : gpsWhy;
+      final why = bAbove != null && (gpsWhy == '' || gpsWhy == 'no_alt' || gpsWhy == 'vacc' || gpsWhy == 'bias' || gpsWhy == 'gps_off')
+          ? 'mid' : !useGpsAlt ? 'gps_off' : gpsWhy;
       return keep(null, why.isEmpty ? 'mid' : why);
     }
     _lastVoteT = now;

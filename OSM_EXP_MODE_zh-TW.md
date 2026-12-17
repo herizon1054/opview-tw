@@ -793,12 +793,13 @@ Candy 的程式在 comma 上跑，發 `gpsLocationIns`（20 Hz）給 Candy0707/o
 | 欄位 | 說明 |
 |---|---|
 | `init`, `ok` | 已用 GPS 初始化、輸出可用（航向已知且位置標準差 < 50 m） |
-| `lat`, `lon`, `alt`, `u` | 推算到現在的位置、高度（橢球高）、相對第一筆 GPS 的高度（m） |
+| `lat`, `lon`, `alt`, `u` | 推算到現在的位置、高度（橢球高）、相對第一筆 GPS 的高度（m）。2026-12-17 起不用 GPS 高度：`alt` 不寫，`u` 是俯仰 × 車速累積的相對高度 |
 | `hs`, `vs`, `hdg`, `hdg_s` | 水平 / 垂直標準差（m）、航向與標準差（deg） |
 | `p`, `grade`, `d15`, `v` | 車身俯仰（deg）、坡度 %、15 秒高度變化（m，歷史不足 12 秒為 null）、車速 |
 | `drop` | 距上一筆採用的 GPS 位置（秒） |
 | `ext_ms` | 從最後一筆姿態往後推算了多久（延遲補正） |
-| `d_ekf`, `d_alt` | 和 opview EKF 位置的距離（m）、和手機 GPS 高度的差（m） |
+| `d_ekf`, `d_alt` | 和 opview EKF 位置的距離（m）、和手機 GPS 高度的差（m，2026-12-17 起不寫） |
+| `gps_alt` | 有沒有用 GPS 高度修正慣導（2026-12-17 起 false） |
 | `pe` | 最近一筆 GPS 與慣導（延遲對齊後）的距離（m） |
 | `scale`, `off`, `off_n`, `bgz`, `bgy` | 車速比例、偏移、學了幾次、角速度零偏 |
 | `lat_used`, `lat_learn`, `lat_n` | 套用的 GPS 延遲、Candy 自學的延遲（只記錄）、自學次數 |
@@ -806,10 +807,52 @@ Candy 的程式在 comma 上跑，發 `gpsLocationIns`（20 Hz）給 Candy0707/o
 | `frz` | `{alt, pos, alt_n, pos_n, both_n}` 凍住偵測 |
 | `pred`, `no_car`, `car_ord` | 推算步數、沒有 carState 的次數、carState 排序統計 |
 
-**顯示**：狀態列在 GPS 斷訊超過 2 秒時加「｜慣導補位 N 秒（±X m）」，GPS 高度凍住時加「｜慣導補高度（GPS 高度凍住）」。
+**顯示**：狀態列在 GPS 斷訊超過 2 秒時加「｜慣導補位 N 秒（±X m）」，GPS 高度凍住時加「｜慣導補高度（GPS 高度凍住）」（2026-12-17 起不用 GPS 高度，這句不再出現）。
 
 **要不要參與選層**：這次沒有。可能的用法（等實車資料再決定）：
 1. 用慣導的 `d15` / `grade` 取代或加權手機 GPS 高度變化（手機 GPS 高度凍住時特別有用）。
 2. GPS 斷訊時用慣導位置做道路比對（opview 已有 EKF 推算，可比較 `d_ekf` 看哪個準）。
 3. 用 `drop`、`hs` 當可信度門檻。
 
+---
+
+## 2026-12-17 GPS 高度不再用來選層（依使用者「Gps高度就不要拿來用了」）
+
+基準：herizon1054/opview `newmain` @ b10cef0
+
+### 一、改了什麼
+| 地方 | 之前 | 現在 |
+|---|---|---|
+| 上下重疊選層（`osm_ground.dart` StackHeightResolver） | ② GPS 高度比地面高 > 5 m 投高架、< 2.5 m 投平面 | **不投票**（`useGpsAlt` 預設 false）。照樣算出來寫進記錄：`exp.height.gps_vote`、`above`，`why = gps_off` |
+| GPS 高度偏差學習（這趟 / 跨行程格子） | 用來修正 GPS 那一票 | 照樣學、照樣記錄，只是沒有票會用到（以後要比對資料還有樣本） |
+| 慣導（`ins_service.dart`） | 手機 GPS 高度修正慣導高度（凍住時不用） | **不用**（`useGpsAlt` 預設 false）。高度只靠 comma 俯仰 × 車速；`exp.ins` 不寫 `alt` / `d_alt`，多 `gps_alt: false` |
+| 狀態列 | GPS 高度凍住時「慣導補高度」 | 不再顯示（沒有用 GPS 高度，就沒有補的問題） |
+
+GPS 的**經緯度、車速、航向**照用（道路比對、EKF、慣導位置），只有高度不用。
+
+### 二、現在選層靠什麼
+上下重疊（高架 / 平面 / 地下）分不出來時，依序：
+1. **道路連續性**：上一次比對可信，且候選和上一條是同一條或相連（共用任何一點；高架和底下的路只在匝道相連）→ 直接選它。進出匝道後照連續性一路接下去，這是最主要的依據。
+2. **高度投票**（只剩氣壓計）：① 氣壓絕對高度（用 DTM 在平面路段自動校正）、③ 氣壓 15 秒變化。**手機沒有氣壓計時，這一步完全沒有票。**
+3. **選定的層保持 30 秒**（投票選出來的才有）。
+4. **都沒有** → 標記 ambiguous，「每一層都找」：任一層前方有號誌＋車速 < 80 km/h，或相機看到號誌才算；測速照相照「上下重疊」規則（≥ 70 km/h 要相機）。
+- 定位跳動（GPS 和 EKF 差 > 25 m）時不投票（osm_mapd 移植）。
+- DTM 地面高本身不會投票，它是拿來和「某個高度來源」比的基準；沒有氣壓計時 DTM 只剩記錄用途。
+- TDX 是平面比對，分不出上下，不參與。
+
+### 三、建議（還沒做，等你決定）
+用 comma 俯仰 × 車速（`exp.ins.d15` / `exp.pose.d15`）接手原本 ③「15 秒變化」那一票，當作沒有氣壓計時的替代：
+- 15 秒內爬升 > 3.5 m → 投高架、下降 > 3.5 m → 投平面，一樣要同時有平面與高架候選、連三票、保持 30 秒。
+- 理由：它只看「剛剛有沒有爬坡 / 下坡」，不需要絕對高度，正好對應上匝道 / 下匝道；comma 俯仰是車身相對路面，不受手機 GPS 高度雜訊和凍住影響。
+- 限制：只能抓「進匝道那一下」，開上高架很久之後才進入重疊區就沒有票，要靠連續性與保持；俯仰有零偏（慣導有估 `bgy`），長坡會累積誤差，所以只用 15 秒變化。
+- 建議先看實車記錄裡匝道處的 `ins.d15` 分布，再決定門檻後打開。
+
+### 四、改動檔案
+- `lib/services/osm/osm_ground.dart`（`StackHeightResolver({useGpsAlt = false})`、記錄 `gps_vote`、why `gps_off`）
+- `lib/services/osm/ins_service.dart`（`useGpsAlt = false`）、`lib/services/osm/ins_fuser.dart`（說明）
+- `lib/services/osm/osm_exp_service.dart`（檔頭說明）
+- 測試：`test/osm_ground_test.dart`（原本測 GPS 投票的改成 `useGpsAlt: true`，加 2 個預設不投票的）、`test/ins_test.dart`（加 1 個）
+
+### 五、驗證
+- `flutter analyze --no-fatal-infos`：無問題
+- `flutter test --exclude-tags golden`：736 全過

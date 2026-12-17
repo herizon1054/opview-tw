@@ -13,6 +13,8 @@
 //   carState 斷超過 1 秒：這段不推算，恢復時當作中斷（放大位置不確定度、清歷史）。
 // GPS 凍住（12/16 實車 log：高度常 20～120 秒不變）：高度和上一筆完全一樣 → 不用高度；
 //   行進中（> 2 m/s）經緯度和上一筆完全一樣 → 不用位置。兩個都凍住 → 整筆不用，慣導自己推算。
+// 2026-12-17（依使用者「Gps高度就不要拿來用了」）：預設完全不用 GPS 高度（[useGpsAlt] = false，和 Candy 不同）。
+//   高度只靠 comma 俯仰 × 車速推算，u / d15 / grade 是相對高度變化（不是海拔）；凍住偵測照樣記錄。
 import 'dart:math' as math;
 
 import 'package:opview/services/osm/ins_fuser.dart';
@@ -23,6 +25,8 @@ class InsService {
   static final instance = InsService._();
 
   final fuser = InsFuser();
+  /// GPS 高度要不要拿來修正慣導高度（2026-12-17 起不用）
+  bool useGpsAlt = false;
   /// carState 的順序檢查（送出頻率不固定，不估算掉幾筆）
   final carGate = MonoGate();
   final _cars = <(int, InsCar)>[];
@@ -149,7 +153,7 @@ class InsService {
     _lastLon = lon;
     if (altFrozen) altFrozenN++;
     if (posFrozen) posFrozenN++;
-    if (posFrozen && (altFrozen || a == null)) {
+    if (posFrozen && (altFrozen || a == null || !useGpsAlt)) {
       bothFrozenN++;
       return lastResult = 'frozen';
     }
@@ -157,7 +161,7 @@ class InsService {
     latencyUsed = lat0;
     final hOk = heading != null && heading.isFinite && heading >= 0;
     final r = fuser.updateGps(InsGps(
-      t: t, latency: lat0, lat: lat, lon: lon, alt: altFrozen ? null : a, hAcc: acc,
+      t: t, latency: lat0, lat: lat, lon: lon, alt: altFrozen || !useGpsAlt ? null : a, hAcc: acc,
       vAcc: altAcc != null && altAcc.isFinite && altAcc > 0 ? altAcc : null,
       bearingDeg: hOk ? heading : null,
       bearingAcc: headingAcc != null && headingAcc.isFinite && headingAcc > 0 ? headingAcc : null,
@@ -190,7 +194,7 @@ class InsService {
     final s = state();
     if (s == null || !s.valid) return '';
     if (s.dropoutS > InsFuser.gpsTimeoutS && s.dropoutS.isFinite) return '｜慣導補位 ${s.dropoutS.round()} 秒（±${s.hStd.round()} m）';
-    if (altFrozen) return '｜慣導補高度（GPS 高度凍住）';
+    if (altFrozen && useGpsAlt) return '｜慣導補高度（GPS 高度凍住）';
     return '';
   }
 
@@ -213,13 +217,13 @@ class InsService {
       'init': f.initialized,
       if (s != null) ...{
         'ok': s.valid,
-        'lat': _r(s.lat, 7), 'lon': _r(s.lon, 7), 'alt': _r(s.alt, 2), 'u': _r(s.u, 2),
+        'lat': _r(s.lat, 7), 'lon': _r(s.lon, 7), if (useGpsAlt) 'alt': _r(s.alt, 2), 'u': _r(s.u, 2),
         'hs': _r(s.hStd), 'vs': _r(s.vStd), 'hdg': _r(s.headingDeg), 'hdg_s': _r(s.headingStdDeg),
         'p': _r(s.pitchDeg, 2), 'grade': _r(s.gradePct), 'd15': _r(s.d15, 2), 'v': _r(s.speed, 2),
         'drop': s.dropoutS.isFinite ? _r(s.dropoutS) : null, 'ext_ms': (s.extS * 1000).round(),
-        'd_ekf': _r(dEkf), if (gpsAlt != null) 'd_alt': _r(s.alt - gpsAlt, 2),
+        'd_ekf': _r(dEkf), if (gpsAlt != null && useGpsAlt) 'd_alt': _r(s.alt - gpsAlt, 2),
       },
-      'pe': _r(f.posErr), 'scale': _r(f.x[iScale], 4), 'off': _r(f.x[iOffset], 3), 'off_n': f.offsetSamples,
+      'gps_alt': useGpsAlt, 'pe': _r(f.posErr), 'scale': _r(f.x[iScale], 4), 'off': _r(f.x[iOffset], 3), 'off_n': f.offsetSamples,
       'bgz': _r(f.x[iBgZ], 5), 'bgy': _r(f.x[iBgY], 5),
       'lat_used': _r(latencyUsed, 3), 'lat_learn': _r(f.latLearn.latency, 3), 'lat_n': f.latLearn.samples,
       'gps': {'n': gpsN, 'init': gpsInit, 'ok': gpsOk, 'rej': gpsRej, 'reset': gpsReset, 'bad': gpsBad,

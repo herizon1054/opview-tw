@@ -107,6 +107,9 @@
 //     慣導（ins_fuser.dart，移植 Candy0707/openpilot Candy-OSM 分支 gps_ins_fuser.py）：comma 姿態角速度 + vEgo 推算、
 //     手機 GPS 修正（延遲 = 定位時間戳延遲 + 學到的額外延遲，和 EKF 同一個值；歷史重播），GPS 斷訊 / 高度凍住時自己推算。
 //     記錄 exp.ins，狀態列在補位 / 補高度時加「慣導補位 N 秒」。只記錄，不參與選層（要不要用由使用者決定）。
+// 2026-12-17（依使用者「Gps高度就不要拿來用了」）：上下重疊選層不再用手機 GPS 高度投票（osm_ground.dart useGpsAlt = false，
+//   照樣算出來記在 exp.height.gps_vote），慣導也不用 GPS 高度（ins_service.dart useGpsAlt = false）。
+//   剩下的選層依據：道路連續性、氣壓計（有的手機）、保持 30 秒、都沒有就每層都找。
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;

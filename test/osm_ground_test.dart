@@ -71,19 +71,31 @@ void main() {
     final surface = at(1300, -8, 90); // 可信的平面路段（仁愛路，上面沒有高架；中山路整段都在高架底下，不算偏差）
     final amb = at(300, 3, 90);
     StackHeightResolver warmed() {
-      final h = StackHeightResolver();
+      final h = StackHeightResolver(useGpsAlt: true);
       for (var i = 0; i < 12; i++) {
         h.observe(r, g, surface, 30 + (i % 3 - 1) * 0.5, 5, i.toDouble());
       }
       return h;
     }
 
+    test('2026-12-17 預設不用 GPS 高度：高 7 m 連三票也不選，只記錄 gps_vote / above', () {
+      final h = StackHeightResolver();
+      for (var i = 0; i < 12; i++) {
+        h.observe(r, g, surface, 30 + (i % 3 - 1) * 0.5, 5, i.toDouble());
+      }
+      for (var t = 13; t < 17; t++) {
+        expect(h.resolve(r, g, amb, 37, 5, t.toDouble()), isNull);
+      }
+      expect([h.last.why, h.last.vote, h.last.gpsVote, h.last.src], ['gps_off', null, 'up', null]);
+      expect(h.last.above, closeTo(7, .01));
+      expect(h.last.toLog()['gps_vote'], 'up');
+    });
     test('前提：平面路段可信、(300, 3) 分不出哪一層', () {
       expect([r.wayName(surface.way), surface.ambiguous, surface.stacked], ['仁愛路', false, 0]);
       expect(amb.ambiguous, isTrue);
     });
     test('偏差不夠（不到 10 筆）不投', () {
-      final h = StackHeightResolver();
+      final h = StackHeightResolver(useGpsAlt: true);
       for (var i = 0; i < 5; i++) {
         h.observe(r, g, surface, 30, 5, i.toDouble());
       }
@@ -234,7 +246,7 @@ void main() {
       expect(h2.biasInfo(3700).$1, isNull); // 超過 1 小時：樣本丟掉
     });
     test('高架 / 橋上的比對不拿來算偏差', () {
-      final h = StackHeightResolver();
+      final h = StackHeightResolver(useGpsAlt: true);
       final up = at(800, 6, 90, prevWay: 6);
       expect(r.wayName(up.way), '市民高架道路');
       for (var i = 0; i < 12; i++) {
@@ -255,7 +267,7 @@ void main() {
     final amb = at(300, 3, 90);
     // 氣壓高度在平面路段 = 地面 10 m + 天氣偏移 35 m；GPS 偏差 +20 m
     StackHeightResolver warmed({double baroOff = 35, int n = 12, double t0 = 0, double step = 1}) {
-      final h = StackHeightResolver();
+      final h = StackHeightResolver(useGpsAlt: true);
       for (var i = 0; i < n; i++) {
         h.observe(r, g, surface, 30, 5, t0 + i * step, baroH: 10 + baroOff + (i % 3 - 1) * 0.2);
       }
@@ -307,9 +319,29 @@ void main() {
       }
       expect([r.wayName(m!.way), h.last.src, h.last.baro], ['市民高架道路', 'gps', null]);
     });
+    test('2026-12-17 預設不用 GPS 高度：氣壓照樣投；氣壓在灰色地帶時 GPS 7 m 不投（mid）', () {
+      StackHeightResolver w() {
+        final h = StackHeightResolver();
+        for (var i = 0; i < 12; i++) {
+          h.observe(r, g, surface, 30, 5, i.toDouble(), baroH: 45 + (i % 3 - 1) * 0.2);
+        }
+        return h;
+      }
+      final h = w();
+      RoadMatch? m;
+      for (var t = 13; t < 16; t++) {
+        m = h.resolve(r, g, amb, 33, 5, t.toDouble(), baroH: 49.5);
+      }
+      expect([r.wayName(m!.way), h.last.src], ['市民高架道路', 'baro']);
+      final h2 = w();
+      for (var t = 13; t < 17; t++) {
+        expect(h2.resolve(r, g, amb, 37, 5, t.toDouble(), baroH: 48), isNull);
+      }
+      expect([h2.last.why, h2.last.gpsVote], ['mid', 'up']);
+    });
     test('氣壓漂移：用 DTM 校正，長高架上照漂移速度推；超過 20 分鐘不用', () {
       // 0～600 秒平面路段，氣壓偏差從 35 漂到 36.2（每秒 0.002 m = 7.2 m/h）
-      final h = StackHeightResolver();
+      final h = StackHeightResolver(useGpsAlt: true);
       for (var i = 0; i <= 60; i++) {
         final t = i * 10.0;
         h.observe(r, g, surface, 30, 5, t, baroH: 10 + 35 + t * 0.002);
@@ -324,7 +356,7 @@ void main() {
       expect(h.baroBiasInfo(600 + StackHeightResolver.baroStaleS + 1).$3, isTrue);
     });
     test('學習偏差：這趟樣本不夠時用，門檻放寬（8 / 2 m）', () {
-      final h = StackHeightResolver();
+      final h = StackHeightResolver(useGpsAlt: true);
       expect(h.resolve(r, g, amb, 37, 5, 1, learnedBias: 20), isNull); // 高 7 m：放寬後不夠
       expect([h.last.why, h.last.learned], ['mid', true]);
       RoadMatch? m;
@@ -333,7 +365,7 @@ void main() {
       }
       expect([r.wayName(m!.way), h.last.src], ['市民高架道路', 'gps_learn']);
       // 這趟樣本夠了 → 不再用學習值
-      final h2 = StackHeightResolver();
+      final h2 = StackHeightResolver(useGpsAlt: true);
       for (var i = 0; i < 12; i++) {
         h2.observe(r, g, surface, 30, 5, i.toDouble());
       }
