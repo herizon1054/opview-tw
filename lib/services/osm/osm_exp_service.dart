@@ -100,6 +100,13 @@
 //      記錄：exp.curve {cur_k, max_k, max_d, r, tsl_kph, crit_d, crit_r, crit_kph, enter_m, active, why, ...}（設定關也照記）、
 //      exp_cmd.src = curve
 //   ④ 道路接續支援接在另一條路的中間點（osm_roads.dart _nextWay、touches）
+// 2026-12-17（依使用者「pitch 能用嗎」→「先確認這兩個分支livePose的狀況 可行的話追加訂閱」）：
+//     comma 姿態（pose.dart）：webrtcd 依序試訂 livePose → deviceMotion（新版改名）→ 不訂；收到後把俯仰角、
+//     往上速度積分成相對高度。記錄 exp.pose {src, ok, p, r, pc, rp, vup, h, d15, n, n_ok, ep}。只記錄，不參與選層。
+//     排序：logMonoTime 重複 / 亂序丟掉、中斷與 comma 重開機重來，次數記在 exp.pose.ord（pose.dart MonoGate）。
+//     慣導（ins_fuser.dart，移植 Candy0707/openpilot Candy-OSM 分支 gps_ins_fuser.py）：comma 姿態角速度 + vEgo 推算、
+//     手機 GPS 修正（延遲 = 定位時間戳延遲 + 學到的額外延遲，和 EKF 同一個值；歷史重播），GPS 斷訊 / 高度凍住時自己推算。
+//     記錄 exp.ins，狀態列在補位 / 補高度時加「慣導補位 N 秒」。只記錄，不參與選層（要不要用由使用者決定）。
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -114,6 +121,8 @@ import 'package:opview/services/detector_perf.dart' show detectorModelLabel;
 import 'package:opview/services/object_detection.dart';
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
 import 'package:opview/services/osm/baro.dart';
+import 'package:opview/services/osm/ins_service.dart';
+import 'package:opview/services/osm/pose.dart';
 import 'package:opview/services/osm/osm_cameras.dart';
 import 'package:opview/services/osm/osm_curve.dart';
 import 'package:opview/services/osm/osm_learn.dart';
@@ -451,6 +460,7 @@ class OsmExpService {
     _lagLearn.chain.clear();
     _learnElevAt = _learnSaveAt = null;
     _ekf.reset();
+    InsService.instance.reset();
     _ekfMatch = null;
     _pos.reset();
     _srcEkfN = _srcGpsN = _ekfStale = _ekfGated = 0;
@@ -727,6 +737,10 @@ class OsmExpService {
     final hasBearing = p.speed.isFinite && p.speed > headingMinSpeed && p.heading.isFinite && p.heading >= 0;
     final r = _ekf.onGps(p.latitude, p.longitude, p.accuracy, hasBearing ? p.heading : null, _mono(),
         headingAccuracy: p.headingAccuracy, speedMs: p.speed.isFinite ? p.speed : null, ageSec: age);
+    // 2026-12-17：慣導（ins_service.dart，只記錄）用同一筆定位、同一個延遲（定位時間戳延遲 + 學到的額外延遲）
+    InsService.instance.onGps(lat: p.latitude, lon: p.longitude, alt: p.altitude, acc: p.accuracy, altAcc: p.altitudeAccuracy,
+        heading: hasBearing ? p.heading : null, headingAcc: p.headingAccuracy, speed: p.speed, speedAcc: p.speedAccuracy,
+        ageS: age, extraLagS: _ekf.extraLagSec);
     if (p.speed.isFinite && p.speed >= 0) {
       final t = _mono();
       _lagGps.add((t, p.speed));
@@ -1368,6 +1382,30 @@ class OsmExpService {
     };
   }
 
+  /// 記錄用：comma 姿態。src = 收到的 service（null = 沒收到：comma 分支沒有或沒訂到）；p / r = 裝置俯仰 / 滾轉（deg）；
+  /// pc = 校準俯仰（liveCalibration rpyCalib[1]，deg）；rp = p + pc（車身俯仰 ≈ 道路坡度，deg；openpilot 的換算 ned_from_calib = ned_from_device · device_from_calib，小角度時俯仰相加）；vup = 往上速度（m/s）；
+  /// h = 這一段積分出的相對高度、d15 = 15 秒高度變化（m）；ok = 最近一筆可用；n / n_ok = 收到 / 可用筆數；ep = 第幾段
+  Map<String, Object?> _poseLog(UIState? ui) {
+    final ps = PoseService.instance, tr = ps.track;
+    if (ps.service == null) return {'src': null, 'data_lag': ui?.dataLagMs};
+    final ts = DateTime.now().millisecondsSinceEpoch / 1000;
+    final cal = ui != null && ui.rpyCalib.length == 3 && ui.rpyCalib[1].isFinite ? ui.rpyCalib[1] * 180 / math.pi : null;
+    final p = tr.pitchDeg;
+    final (lagMax, gapMax) = ps.takeMaxLag();
+    return {
+      'src': ps.service, 'ok': tr.lastOk, 'fresh': tr.fresh(ts),
+      'p': _r3(p), 'r': _r3(tr.rollDeg), 'pc': _r3(cal), 'rp': p == null || cal == null ? null : _r3(p + cal),
+      'vup': _r3(tr.vUp), 'h': _r(tr.h(ts)), 'd15': _r(tr.d15(ts)), 'n': tr.n, 'n_ok': tr.nOk, 'ep': tr.epoch,
+      if (ps.inputsOK == false) 'in_bad': true, if (ps.sensorsOK == false) 'sens_bad': true,
+      if (ps.posenetOK == false) 'posenet_bad': true,
+      // 延遲：lag = 最新一筆姿態比這段連線最順時多晚到（ms）；lag_max / gap_max = 上一筆記錄之後最大的額外延遲 / 到達間隔；
+      // data_lag = 全部 service 的同一種額外延遲（UIState.dataLagMs，用來比較加訂姿態前後）
+      'lag': ps.lagMs, 'lag_max': lagMax, 'gap_max': gapMax, 'data_lag': ui?.dataLagMs,
+      // 排序（MonoGate）：ok 接受、dup 重複、ooo 亂序（都丟掉）、drop 估算掉的筆數、gap 中斷 > 1 秒、jump comma 重開機
+      'ord': ps.gate.log(),
+    };
+  }
+
   void _writeLog(String? cmd, _Target? t, double? d, double v, String? result) {
     final f = _fix, m = _match, roads = _roads, ui = _ui;
     final hint = TdxTrafficService.instance.matchHint;
@@ -1400,6 +1438,10 @@ class OsmExpService {
           'h': _r(_baro.track.h(ts)), 'd15': _r(_baro.track.d15(ts)), 'n': _baro.samples, 'jumps': _baro.track.jumps,
           'fresh': _baro.track.fresh(ts)}};
       }(),
+      // 2026-12-17：comma 姿態（livePose / deviceMotion）：俯仰角、積分出的高度變化。只記錄，不參與選層（見 pose.dart）
+      'pose': _poseLog(ui),
+      // 2026-12-17：慣導（移植 Candy gps_ins_fuser，ins_fuser.dart）：GPS 斷訊 / 凍住時推算的位置與高度。只記錄，不參與選層
+      'ins': InsService.instance.log(ekfLat: ekf?.lat, ekfLon: ekf?.lon, gpsAlt: _alt),
       if (_ground != null && m != null && roads != null) 'elev': _elevLog(_ground!, roads, m),
       'pos_src': _tun.active ? 'tunnel' : _ekfDr ? 'ekf_dr' : _src.useEkf ? 'ekf' : 'gps', 'pos_why': _src.why,
       'heading': _r(_heading), 'v': _r(v), 'v_src': ui != null && ui.isConnected ? 'vEgo' : 'gps',
@@ -1596,7 +1638,8 @@ class OsmExpService {
             ? '｜測速 ${_spd!.limitKph} 前方 ${_spdD!.round()} m${_spdDecider.active ? '（E2E）' : ''}' : '')
         + (_stacked ? '｜上下重疊' : _heightPicked ? '｜高度判斷${_roads != null && _match != null && _roads!.level(_match!.way) > 0 ? '高架' : '平面'}'
             : _adjacent > 0 ? '｜相鄰平行道路' : '')
-        + (wantsCamera ? '｜相機${_cameraNote()}' : '');
+        + (wantsCamera ? '｜相機${_cameraNote()}' : '')
+        + InsService.instance.statusNote();
     state.value = OsmExpState(running: _running, sigM: d, centerM: target?.centerD == null || d == null ? null : d + target!.centerD! - target.d,
         kind: target == null ? null : kindName(target.kind), road: roadName, mode: _lastCmd, status: s,
         commaOk: _commaOk);

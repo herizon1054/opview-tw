@@ -75,8 +75,75 @@ void main() {
         throwsA(isA<WebrtcdHttpException>()
             .having((e) => e.outdatedServer, 'outdatedServer', isTrue)
             .having((e) => e.toString(), 'message', contains('未更新'))));
-    expect(requests, 1); // 只送新格式；不會改送舊格式、也不再有 tdx 退回重試
+    // 只送新格式；姿態 service 依序試 livePose → deviceMotion → 不訂，全部 500 才回報（不會改送舊格式、沒有 tdx 重試）
+    expect(requests, 3);
     client.close();
+  });
+
+  group('pose service (livePose / deviceMotion)', () {
+    setUp(resetPoseServiceCache);
+
+    test('dplcc-style comma: livePose accepted on first try', () async {
+      final sent = <List<dynamic>>[];
+      final client = MockClient((request) async {
+        final out = (jsonDecode(request.body) as Map<String, dynamic>)['bridge_services_out'] as List<dynamic>;
+        sent.add(out);
+        return http.Response('{"sdp":"answer","type":"answer"}', 200);
+      });
+      await postStream('dplcc.pose', 'offer', client: client);
+      expect(sent, hasLength(1));
+      expect(sent.single, contains('livePose'));
+      expect(sent.single, containsAll(bridgeServicesOut));
+      expect(poseServiceFor('dplcc.pose'), 'livePose');
+      client.close();
+    });
+
+    test('renamed branch: livePose 500 → deviceMotion, remembered next time', () async {
+      final sent = <List<dynamic>>[];
+      final client = MockClient((request) async {
+        final out = (jsonDecode(request.body) as Map<String, dynamic>)['bridge_services_out'] as List<dynamic>;
+        sent.add(out);
+        if (out.contains('livePose')) {
+          return http.Response('{"error":"unknown_service","message":"unknown services [\'livePose\']"}', 500);
+        }
+        return http.Response('{"sdp":"answer","type":"answer"}', 200);
+      });
+      await postStream('candy.pose', 'offer', client: client);
+      expect(sent, hasLength(2));
+      expect(sent.last, contains('deviceMotion'));
+      expect(poseServiceFor('candy.pose'), 'deviceMotion');
+      await postStream('candy.pose', 'offer', client: client);
+      expect(sent, hasLength(3)); // 第二次直接用 deviceMotion
+      expect(sent.last, contains('deviceMotion'));
+      client.close();
+    });
+
+    test('branch without either: falls back to the original request', () async {
+      final sent = <List<dynamic>>[];
+      final client = MockClient((request) async {
+        final out = (jsonDecode(request.body) as Map<String, dynamic>)['bridge_services_out'] as List<dynamic>;
+        sent.add(out);
+        if (out.contains('livePose') || out.contains('deviceMotion')) return http.Response('500 Internal Server Error', 500);
+        return http.Response('{"sdp":"answer","type":"answer"}', 200);
+      });
+      final answer = await postStream('old.pose', 'offer', client: client);
+      expect(answer['sdp'], 'answer');
+      expect(sent, hasLength(3));
+      expect(sent.last, equals(bridgeServicesOut));
+      expect(poseServiceFor('old.pose'), '');
+      client.close();
+    });
+
+    test('400 is not retried with another pose service', () async {
+      var requests = 0;
+      final client = MockClient((_) async {
+        requests++;
+        return http.Response('invalid request', 400);
+      });
+      await expectLater(postStream('bad.pose', 'offer', client: client), throwsA(isA<WebrtcdHttpException>()));
+      expect(requests, 1);
+      client.close();
+    });
   });
 
   test('400 is surfaced without retrying a new session', () async {

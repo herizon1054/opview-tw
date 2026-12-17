@@ -694,3 +694,122 @@ EKF 推算紀錄保留 2.5 → 3.5 秒（定位延遲上限 2 秒 ＋ 額外延�
 - 氣壓絕對高度門檻 4 / 2 m 比 GPS 的 5 / 2.5 m 窄：氣壓相對精度約 0.3 m，誤差主要在 DTM 與偏差。若實車記錄顯示誤判，先看 `b_above` 分布再調。
 - 學習資料只有一組，不分車；換車後車速比例幾分鐘內會重新學到。沒有做「清除學習資料」的設定，需要的話再加。
 - 15 秒變化只在前兩種都投不出來時用，而且要同時有平面與高架候選；爬山路段不在上下重疊時不會用到。
+
+---
+
+## 2026-12-17 comma 姿態（pitch）追加訂閱（只記錄，不參與選層）
+
+依使用者「pitch 能用嗎」→「先確認這兩個分支livePose的狀況 可行的話追加訂閱」、「訂閱的時候注意一下延遲問題」。
+
+### 一、兩個 comma 分支的狀況（2026-12-17 查）
+| 分支 | 姿態 service | 結構 | webrtcd |
+|---|---|---|---|
+| herizon1054/openpilot `dplcc`（1cd2a94） | `livePose`（20 Hz） | orientationNED / velocityDevice / accelerationDevice / angularVelocityDevice（x, y, z, xStd…, valid）、inputsOK / posenetOK / sensorsOK、timestamp | aiortc；不認得的 service → SubMaster KeyError → 500 |
+| Candy0707/openpilot `update`（93203ca） | 改名 `deviceMotion`（20 Hz，同 @129，欄位相同） | 同左 | libdatachannel；不認得的 service → 500 unknown_service |
+
+- 兩邊的 opview 共用模組 `system/opview/stream.py` 相同（OPVIEW_STREAM_VERSION 2026-12-01c）：姿態沒有精簡表 → 整筆 `to_dict()` 送出；別名表沒有 livePose ↔ deviceMotion。
+- locationd 只在 DEBUG 時才填 debugFilterState，平常是空的。
+- 姿態來自 IMU + 相機，不用 GPS（comma 的 GPS 壞了不影響）。
+
+### 二、opview 的做法
+- `webrtcd_api.dart`：依序試 `livePose` → `deviceMotion` → 不訂（= 原本的請求）；只在 500 時換下一個，400 照舊直接回報。成功的那個每台 comma 記住，之後直接用。三個都 500 才回報「comma 端 webrtcd 可能未更新」。
+- `cereal_adapter.dart`：收到 livePose / deviceMotion 交給 `PoseService`（帶 logMonoTime）。
+- `pose.dart`（新）：
+  - 往上速度 `v_up = sinθ·vx − sinφ·cosθ·vy − cosφ·cosθ·vz`（θ 俯仰、φ 滾轉、裝置座標速度；裝歪的角度已含在姿態裡，不需要校準角）
+  - 只有 inputsOK、sensorsOK、orientationNED.valid、velocityDevice.valid 都成立才積分；comma 時間間隔 > 1 秒或倒退 → 換一段、高度從 0 重來
+  - 15 秒高度變化 d15（同氣壓計）
+  - 延遲：手機單調時鐘 − logMonoTime，取這段連線最小值當基準，每筆比基準多出來的 = 額外延遲（同 latency_tracker.dart）
+- 只記錄，**不參與選層判斷**。
+
+### 三、延遲 / 頻寬評估
+- 整筆 livePose JSON 約 1.1 KB／筆 × 20 Hz ≈ 21 KB/s（≈ 0.17 Mbps）。主通道原本以 modelV2 精簡版為主（約 5.6 KB × 20 Hz ≈ 112 KB/s），加訂後資料通道約多 15%；含影像（0.5–5 Mbps）的整體只多 3–10%。
+- comma 端多一個 SubMaster、每秒 20 次 to_dict + json.dumps（約 1 KB），CPU 影響很小。
+- 主通道壅塞（佇列 > 256 KB）時 comma 端本來就會整輪略過、只送最新值；姿態不會讓舊資料排隊，但會讓壅塞稍早出現。
+- 手機端無法降頻（comma 送多少收多少）。要再省，得改 comma 端共用模組（見五）。
+- 記錄裡有 `lag / lag_max / gap_max`（姿態本身）和 `data_lag`（全部 service），下次實車可比較加訂前後。
+
+### 四、記錄（每筆 `exp.pose`）
+| 欄位 | 說明 |
+|---|---|
+| `src` | 收到的 service：livePose / deviceMotion；null = 沒收到（分支不支援或沒訂到） |
+| `ok`, `fresh` | 最近一筆可用、2 秒內有可用資料 |
+| `p`, `r` | 裝置俯仰、滾轉（deg） |
+| `pc`, `rp` | 校準俯仰（rpyCalib[1]，deg）、`p + pc`（車身俯仰 ≈ 道路坡度；同 openpilot 的換算，小角度時相加） |
+| `vup` | 往上速度（m/s） |
+| `h`, `d15` | 這一段積分出的相對高度、15 秒高度變化（m） |
+| `n`, `n_ok`, `ep` | 收到筆數、可用筆數、第幾段 |
+| `in_bad`, `sens_bad`, `posenet_bad` | inputsOK / sensorsOK / posenetOK 為 false 時才出現 |
+| `lag`, `lag_max`, `gap_max`, `data_lag` | 延遲（ms，見三） |
+
+### 五、沒有做、需要決定的（comma 端）
+- 在共用模組 `system/opview/stream.py` 加：
+  1. 別名 `livePose ↔ deviceMotion`（opview 一律訂 livePose，不用試兩次）
+  2. 精簡欄位（只送 orientationNED、velocityDevice、angularVelocityDevice、inputsOK / sensorsOK / posenetOK）→ 約 0.4 KB／筆
+  3. 姿態降到 10 Hz（慣導用 20 Hz 最好；10 Hz 積分精度仍足夠）
+  這三項是 comma 分支的改動，這次沒有動。
+
+### 六、排序（依使用者「訂閱livepose注意頻寬延遲以及處理排序問題」，`pose.dart` MonoGate）
+- data channel 是可靠、照順序送的，正常不會亂序；但重連、comma 端重送、comma 重開機時 logMonoTime 會重複或倒退。
+- 每筆姿態先看 logMonoTime：
+  - 和上一筆一樣 → 重複，丟掉；比上一筆舊（5 秒內）→ 亂序，丟掉（都不算延遲、不積分、不給慣導）
+  - 倒退超過 5 秒 → comma 重開機：接受，延遲基準、積分、慣導全部重來
+  - 往前跳超過 1 秒 → 中斷：接受，積分換一段，慣導清掉歷史、放大位置不確定度
+  - 20 Hz 的間隔估算掉了幾筆（drop）
+- carState（慣導的車速）同樣處理；姿態時間點的車速取前後兩筆 carState 內插（兩個 service 到達順序不一定，最多沿用 1 秒前的）。
+- 記錄：`exp.pose.ord`、`exp.ins.car_ord`：`{ok, dup, ooo, drop, gap, jump}`（0 的不寫）。
+
+### 七、慣性導航（依使用者「訂閱後加入candy的慣性導航」「注意延遲補正」；只記錄、顯示，不參與選層）
+
+**Candy 的實作在哪**：Candy0707/openpilot 的 `Candy-OSM`（ea0e6c1）、`master-dev-osm`、`master-dev` 分支，
+`openpilot/selfdrive/locationd/gps_ins_fuser.py`（1401 行，三個分支同一份）。`update` 分支沒有這支，只有 sunnypilot 的 `gps_fuser.py`（2D、發 gpsLocationSP、沒有高度）。
+Candy 的程式在 comma 上跑，發 `gpsLocationIns`（20 Hz）給 Candy0707/osm_mapd，osm_mapd 用 deltaAlt15s、roadGradePct、pitchDeg、gpsDropoutSec 判斷高架 / 平面。
+
+**Candy 的輸入 / 輸出 / 做法**
+| | 內容 |
+|---|---|
+| 輸入 | deviceMotion（角速度、姿態）、carState（四輪輪速 / vEgo、aEgo、standstill、檔位、方向盤角）、extrinsicsCalibration（rpyCalib）、vehicleParameters（steerRatio）、cameraOdometry（視覺垂直速度）、comma 的 GPS |
+| 濾波器 | 9 狀態 ESKF，局部 ENU（WGS84↔ECEF↔ENU 精確換算）：位置 E/N/U、航向、俯仰、偏航 / 俯仰角速度零偏、輪速比例、輪速偏移 |
+| 預測（20 Hz） | 角速度換到車身座標積分航向、俯仰；位置 = 輪速 × 航向 × 俯仰（中點積分）；靜止時只校零偏 |
+| 輔助觀測 | 姿態俯仰（1.2°）、視覺坡度（1.5°）、低速轉向角模型 |
+| GPS 更新 | 位置（馬氏距離把關）、高度、航向、直線等速時輪速比例；偏差 > 100 m 或連續拒收 5 次重設 |
+| 延遲 | 每個 GPS 來源自學延遲（加減速時車速曲線對齊、轉彎時航向對齊），GPS 套在「量測時間」的歷史狀態再重播到現在 |
+| 輸出 | 經緯度、高度、俯仰、坡度 %、15 秒高度變化、GPS 斷訊秒數、定位殘差、學到的延遲 |
+
+**opview 的移植**（`ins_fuser.dart` 濾波器本體，`ins_service.dart` 接線）
+- 濾波器、雜訊參數、把關門檻照 Candy。
+- 手機拿不到的：四輪輪速（opview 的 carState 只有 vEgo → 等同 Candy 的「退回 vEgo」）、cameraOdometry（不多訂，省頻寬）、vehicleParameters（低速轉向角觀測不做）。
+- GPS 用手機的（每筆時間戳有前進的定位）。
+- 凍住偵測（12/16 實車 log：手機 GPS 高度常 20～120 秒不變）：高度和上一筆完全一樣 → 不用高度；行進中（> 2 m/s）經緯度完全一樣 → 不用位置；兩個都凍住 → 整筆不用。凍住期間高度靠俯仰 × 車速推算。
+
+**延遲補正（時間軸統一用 comma 的 logMonoTime）**
+1. 姿態、carState 直接用 logMonoTime。
+2. 手機 GPS 的收到時間換成 comma 時間：手機單調時鐘 − 兩台最小時鐘差（姿態延遲量測同一個基準；基準含最小傳輸延遲，幾 ms，可忽略）。
+3. GPS 量測時間 = 換算後收到時間 − 定位時間戳延遲（收到時間 − Position.timestamp，> 2 秒不用）− opview 學到的額外延遲（`osm_learn.dart` LagLearner，和 opview 的 GPS 融合 EKF 同一個值）。
+4. 套在那一刻的歷史狀態，再用之後保存的推算步驟重播到最後一筆姿態（歷史 4 秒 = 80 筆）。
+5. 輸出時從最後一筆姿態往後推算到「現在的 comma 時間」（姿態傳到手機的延遲，最多 1 秒，記在 `ext_ms`）。
+6. Candy 的延遲自學照樣跑，但只記錄（`lat_learn`），可和 opview 的值比較；要不要改用它等資料再決定。
+
+**記錄（每筆 `exp.ins`）**
+| 欄位 | 說明 |
+|---|---|
+| `init`, `ok` | 已用 GPS 初始化、輸出可用（航向已知且位置標準差 < 50 m） |
+| `lat`, `lon`, `alt`, `u` | 推算到現在的位置、高度（橢球高）、相對第一筆 GPS 的高度（m） |
+| `hs`, `vs`, `hdg`, `hdg_s` | 水平 / 垂直標準差（m）、航向與標準差（deg） |
+| `p`, `grade`, `d15`, `v` | 車身俯仰（deg）、坡度 %、15 秒高度變化（m，歷史不足 12 秒為 null）、車速 |
+| `drop` | 距上一筆採用的 GPS 位置（秒） |
+| `ext_ms` | 從最後一筆姿態往後推算了多久（延遲補正） |
+| `d_ekf`, `d_alt` | 和 opview EKF 位置的距離（m）、和手機 GPS 高度的差（m） |
+| `pe` | 最近一筆 GPS 與慣導（延遲對齊後）的距離（m） |
+| `scale`, `off`, `off_n`, `bgz`, `bgy` | 車速比例、偏移、學了幾次、角速度零偏 |
+| `lat_used`, `lat_learn`, `lat_n` | 套用的 GPS 延遲、Candy 自學的延遲（只記錄）、自學次數 |
+| `gps` | `{n, init, ok, rej, reset, bad, stale, no_clock, last}` 各種結果的筆數 |
+| `frz` | `{alt, pos, alt_n, pos_n, both_n}` 凍住偵測 |
+| `pred`, `no_car`, `car_ord` | 推算步數、沒有 carState 的次數、carState 排序統計 |
+
+**顯示**：狀態列在 GPS 斷訊超過 2 秒時加「｜慣導補位 N 秒（±X m）」，GPS 高度凍住時加「｜慣導補高度（GPS 高度凍住）」。
+
+**要不要參與選層**：這次沒有。可能的用法（等實車資料再決定）：
+1. 用慣導的 `d15` / `grade` 取代或加權手機 GPS 高度變化（手機 GPS 高度凍住時特別有用）。
+2. GPS 斷訊時用慣導位置做道路比對（opview 已有 EKF 推算，可比較 `d_ekf` 看哪個準）。
+3. 用 `drop`、`hs` 當可信度門檻。
+

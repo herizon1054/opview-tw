@@ -5,6 +5,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:opview/services/adapter.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
+import 'package:opview/services/osm/ins_service.dart';
+import 'package:opview/services/osm/pose.dart';
 
 // pre-compiled regex for NaN replacement
 final _nanRegex = RegExp(r'\bNaN\b');
@@ -58,6 +60,20 @@ class CerealAdapter implements TelemetryAdapter {
       final data = json['data'] as Map<String, dynamic>?;
 
       if (type == null || data == null) return false;
+
+      // 2026-12-17：comma 姿態（livePose / 新版改名 deviceMotion，結構相同）→ 俯仰角、積分高度變化（只記錄，見 pose.dart）
+      if (type == 'livePose' || type == 'deviceMotion') {
+        final mono = json['logMonoTime'];
+        PoseService.instance.apply(type, data, logMonoTime: mono is num ? mono.toInt() : null);
+        return false;
+      }
+      // 2026-12-17：慣導（ins_service.dart）要 carState 的車速（含 logMonoTime，排序 / 內插用）和外參
+      if (type == 'carState') {
+        final mono = json['logMonoTime'];
+        InsService.instance.onCarState(mono is num ? mono.toInt() : null, data);
+      } else if (type == 'liveCalibration') {
+        InsService.instance.onCalib(data['rpyCalib']);
+      }
 
       return _dispatch(state, type, data);
     } catch (_) {
