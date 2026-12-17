@@ -145,8 +145,8 @@ class CurvePt {
 ///     刻意分歧：第一、二版是「|k| >= 0.005 連續 15 m 以上」，那是看彎多長不是多急，
 ///       瑞竹路、建國路橋上下這種轉 7～11° 的短彎都被擋掉；使用者要求改看急度
 ///   進入（2026-12-17 第三版，依使用者「先換側向 g」）：用地圖曲率和目前車速預估的側向加速度 v² × |k|
-///     超過 [latAccelMax]（[latAccelMaxG] 0.3 g × 9.80665 ≈ 2.94 m/s²），而且距離 <= 進入距離
-///     （第一、二版是「車速比建議車速 √(2.0 / |k|) 快 5 km/h」，換算約 2.3～2.7 m/s²，隨半徑變；改成一個 g 門檻比較好懂、好調；使用者先定 2.5 m/s²、改 2.0 m/s²，最後定 0.3 g）
+///     超過 [latAccelMax]（[latAccelMaxG] 0.25 g × 9.80665 ≈ 2.45 m/s²），而且距離 <= 進入距離
+///     （第一、二版是「車速比建議車速 √(2.0 / |k|) 快 5 km/h」，換算約 2.3～2.7 m/s²，隨半徑變；改成一個 g 門檻比較好懂、好調；使用者先定 2.5 m/s²、改 2.0 m/s²，再定 0.3 g，最後改 0.25 g）
 ///     提前距離照舊用建議車速 √(2.0 / |k|) 算（門檻只決定切不切）
 ///     預估值不是量到的 g：量到的要進彎才有，那時已經來不及提前切
 ///     進入距離 = 車速 × [latencyS] 2 s ＋ (v² − vt²) / (2 × [decelMps2] 0.8)，上限 [capM] 400 m（和測速照相同一套算法，沒有緩衝秒數）
@@ -170,8 +170,8 @@ class CurveDecider {
   static const sharpK = 1 / sharpR;
   /// 一個彎至少要轉幾度才算（第三版）
   static const minTurnDeg = 6.0;
-  /// 預估側向加速度門檻：[latAccelMaxG] 0.3 g，換算成 m/s²（× 標準重力 9.80665）≈ 2.94 m/s²；超過就切 E2E
-  static const latAccelMaxG = 0.3;
+  /// 預估側向加速度門檻：[latAccelMaxG] 0.25 g，換算成 m/s²（× 標準重力 9.80665）≈ 2.45 m/s²；超過就切 E2E
+  static const latAccelMaxG = 0.25;
   static const gravity = 9.80665;
   static const latAccelMax = latAccelMaxG * gravity;
   /// 「中」的參數（第一版的固定值）
