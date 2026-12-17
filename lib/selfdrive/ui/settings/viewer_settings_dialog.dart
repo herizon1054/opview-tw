@@ -30,6 +30,7 @@ import 'package:opview/services/alert_sound.dart';
 import 'package:opview/services/app_update.dart';
 import '../onroad/stop_go_overlay.dart' show stopGoSettingIcon;
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
+import 'package:opview/services/osm/osm_cameras.dart' show camTolTest;
 import 'package:opview/services/osm/osm_update.dart';
 import 'package:opview/services/osm/osm_exp_service.dart';
 import 'package:opview/services/osm/osm_exp_log.dart';
@@ -302,10 +303,11 @@ const _helpOsmCamera = '前方有測速照相、而且車速超過它的速限�
     '・車速用 comma 的實際車速，儀表通常顯示高 2–5%';
 
 const _helpOsmCameraTol = '車速超過「測速點速限 ＋ 容許值」才提前切到 E2E。\n\n'
-    '・+5：可以比速限高 5 km/h（速限 100 時，105 以上才切）\n'
-    '・+10：可以比速限高 10 km/h（速限 100 時，110 以上才切）\n'
+    '・+5 / +10 / +15：可以比速限高這麼多（速限 100 時，105 / 110 / 115 以上才切）\n'
     '・0：超過速限就切（預設）\n'
-    '・−5 / −10：還沒到速限就先切（速限 100 時，95 / 90 以上就切）\n\n'
+    '・−5：還沒到速限就先切（速限 100 時，95 以上就切）\n'
+    '・測試模式（不切換e2e）：不管車速多少，到提前距離就語音提示一次，但不切 E2E。'
+    '用來確認測速點位置和提示時機；「測速照相超速語音」關閉時不會有任何提示\n\n'
     '提前距離也改成「減到速限 ＋ 容許值」所需的距離，所以容許值越大，切得越晚、越近。\n'
     '車速用 comma 的實際車速，儀表通常顯示高 2–5%。';
 
@@ -315,10 +317,15 @@ const _helpOsmCameraVoice = '因為超速提前切到 E2E 的那一刻，語音�
     '・車速比速限高超過 40 km/h 時不播\n'
     '・關閉 = 靜音：E2E 照樣提前切，只是不播語音';
 
-const _helpOsmCurve = '前方有急彎、車速比建議過彎車速快時，提前切到 E2E（讓模型自己減速過彎）。\n\n'
+const _helpOsmCurve = '前方有急彎、車速比建議過彎車速快時，提前切到 E2E（讓模型自己減速過彎）。預設關閉。\n\n'
     '・急彎：前方 500 m 內半徑 200 m 以下，而且連續 15 m 以上都這麼彎\n'
     '・建議過彎車速 = √(2.0 ÷ 曲率)，側向加速度 2.0 m/s²（半徑 200 m 約 72 km/h、100 m 約 51 km/h）\n'
-    '・車速比建議車速快 5 km/h 以上，而且距離小於提前距離（車速 × 2 秒 ＋ 以 0.8 m/s² 減到建議車速的距離，最多 400 m）才切\n'
+    '・車速比建議車速快 5 km/h 以上，而且距離小於提前距離才切\n\n'
+    '【提前距離】車速 × 反應時間 ＋ 以減速度減到建議車速的距離\n'
+    '・短：1 秒、1.2 m/s²，最多 250 m\n'
+    '・中：2 秒、0.8 m/s²，最多 400 m\n'
+    '・長：3 秒、0.6 m/s²，最多 500 m\n'
+    '例：90 km/h 進半徑 100 m 的彎，短約 200 m、中約 315 m、長約 430 m 前切\n\n'
     '・切了之後維持到通過彎道最急處 10 m；上下重疊分不出哪一層時不切\n'
     '・號誌、測速照相照舊，任一個要 E2E 就切';
 
@@ -1176,8 +1183,11 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
   static const _osmCameraOptions = <(String, String)>[
     ('off', '關'), ('fast', '國道 / 快速道路（預設）'), ('all', '所有道路')];
   static const _osmCameraTolOptions = <(int, String)>[
-    (-10, '−10 km/h（速限 −10 就切）'), (-5, '−5 km/h'), (0, '0（超過速限就切，預設）'), (5, '+5 km/h'),
-    (10, '+10 km/h（超過速限 10 才切）')];
+    (-5, '−5 km/h（速限 −5 就切）'), (0, '0（超過速限就切，預設）'), (5, '+5 km/h'), (10, '+10 km/h'),
+    (15, '+15 km/h（超過速限 15 才切）'), (camTolTest, '測試模式（不切換e2e，不管車速都語音提示）')];
+  static const _osmCurveDistOptions = <(String, String)>[
+    ('off', '關閉（預設）'), ('short', '短（1 秒、1.2 m/s²，最多 250 m）'), ('mid', '中（2 秒、0.8 m/s²，最多 400 m）'),
+    ('long', '長（3 秒、0.6 m/s²，最多 500 m）')];
 
   // ───────────── 主頁 ─────────────
 
@@ -1471,14 +1481,16 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
             if (settings.osmCamera != 'off')
               _choice<int>(context, indent: true, title: '測速照相超速容許值', help: _helpOsmCameraTol,
                 value: settings.osmCameraTol, options: _osmCameraTolOptions,
-                short: (v) => v == 0 ? '0 km/h' : '${v > 0 ? '+' : '−'}${v.abs()} km/h',
+                short: (v) => v == camTolTest ? '測試模式' : v == 0 ? '0 km/h' : '${v > 0 ? '+' : '−'}${v.abs()} km/h',
                 onChanged: settings.setOsmCameraTol),
             if (settings.osmCamera != 'off')
               _switch(indent: true, title: '測速照相超速語音', help: _helpOsmCameraVoice,
                 status: settings.osmCameraVoice ? null : '靜音',
                 value: settings.osmCameraVoice, onChanged: settings.setOsmCameraVoice),
-            _switch(indent: true, title: '彎道提前 E2E', help: _helpOsmCurve,
-              value: settings.osmCurve, onChanged: settings.setOsmCurve),
+            _choice<String>(context, indent: true, title: '彎道提前 E2E 距離', help: _helpOsmCurve,
+              value: settings.osmCurveDist, options: _osmCurveDistOptions,
+              short: (v) => switch (v) { 'short' => '短', 'mid' => '中', 'long' => '長', _ => '關閉' },
+              onChanged: settings.setOsmCurveDist),
             _Opt(indent: true, title: 'OSM 資料', help: _helpOsmData,
               status: _osmStatus(),
               below: Wrap(spacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [

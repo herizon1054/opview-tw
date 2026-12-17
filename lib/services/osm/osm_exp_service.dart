@@ -99,6 +99,11 @@
 //      任一個要 E2E 就送 'blended'（reason 只有彎道時是 'curve'；payload 多 curve_m、curve_kph）。
 //      記錄：exp.curve {cur_k, max_k, max_d, r, tsl_kph, crit_d, crit_r, crit_kph, enter_m, active, why, ...}（設定關也照記）、
 //      exp_cmd.src = curve
+//      第二版（依使用者「改成距離開關分成關閉 短 中 長 預設是關閉 目前的設定值設為中」）：設定改成「彎道提前 E2E 距離」
+//      off / short / mid / long（預設 off；第一版算法 = mid），參數見 osm_curve.dart curveDistParams；exp.curve.on 改記選項
+//   測速照相容許值（依使用者「車速改為 -5~+15 以5為單位」「追加測試選項不管車速多少就警示 但是不切換e2e」「測速不切換e2e就叫測試模式」）：
+//      −5 / 0 / +5 / +10 / +15，另加 camTolTest（不管車速到提前距離就語音提示一次、不受 40 km/h 限制、不送 E2E）；
+//      記錄 exp.spdcam.test、spdcam_voice.test
 //   ④ 道路接續支援接在另一條路的中間點（osm_roads.dart _nextWay、touches）
 // 2026-12-17（依使用者「pitch 能用嗎」→「先確認這兩個分支livePose的狀況 可行的話追加訂閱」）：
 //     comma 姿態（pose.dart）：webrtcd 依序試訂 livePose → deviceMotion（新版改名）→ 不訂；收到後把俯仰角、
@@ -233,6 +238,8 @@ class OsmExpService {
   String _spdMode = camModeDefault;
   /// 測速照相超速容許值（km/h）：觸發速度 = 速限 ＋ 這個值
   int _spdTol = camTolDefault;
+  /// 容許值選「測試模式」（不切換e2e）：不管車速都語音提示、不送 E2E（2026-12-17）
+  bool get _spdTest => _spdTol == camTolTest;
   _SpdTarget? _spd;
   double? _spdD;
   final _spdDecider = CameraDecider();
@@ -367,9 +374,9 @@ class OsmExpService {
 
   /// 道路畫面每次 build 呼叫；啟停延到下一個 microtask（不在 build 中改 ValueNotifier）
   void ensure(bool want, {String? host, UIState? ui, bool? junctions, bool? log, String? osmRepo, String? enterProfile,
-      String? cameraMode, int? cameraTolKph, bool? cameraVoice, bool? curveE2E}) {
+      String? cameraMode, int? cameraTolKph, bool? cameraVoice, String? curveDist}) {
     _host = host;
-    if (curveE2E != null) _curveE2E = curveE2E; // 彎道提前 E2E（2026-12-17）
+    if (curveDist != null && curveDistOptions.contains(curveDist)) _curveDist = curveDist; // 彎道提前 E2E 距離（2026-12-17）
     if (cameraVoice != null) _spdVoice = cameraVoice; // 超速語音：false = 靜音
     if (cameraTolKph != null && camTolOptions.contains(cameraTolKph)) _spdTol = cameraTolKph; // 超速容許值
     if (cameraMode != null && camModes.contains(cameraMode)) {
@@ -963,7 +970,7 @@ class OsmExpService {
   bool _spdVoice = true;
   // 2026-12-17：彎道（osm_curve.dart）
   final _curveDecider = CurveDecider();
-  bool _curveE2E = true;
+  String _curveDist = curveDistDefault;
   CurveInfo? _curve;
   double _curveOdo = 0;
   List<CurvePt> _curvePts = const [];
@@ -1123,7 +1130,7 @@ class OsmExpService {
     _spdD = sp == null ? null : _spdNow(sp);
     _spdDecider.update(dt, _spdD, v, id: sp?.cam.id, limitKph: sp?.limitKph ?? 0,
         sectionLenM: sp != null && sp.cam.isSection ? sp.cam.sectionLenM : 0, fast: sp?.fast ?? true,
-        tolKph: _spdTol, enabled: _spdMode != 'off');
+        tolKph: _spdTest ? 0 : _spdTol, enabled: _spdMode != 'off', alertOnly: _spdTest);
     // 2026-12-08 第三版：只送 E2E（'blended'）或不介入（null）——遠離路口交回 comma 的 long_blend.py / AEM 判斷
     // 2026-12-16：號誌或測速照相任一個要 E2E 就送 'blended'
     // 第五版：為新的測速點切到 E2E → 語音提示一次
@@ -1132,16 +1139,17 @@ class OsmExpService {
       _spdSpokenId = spokeFor;
       // 依使用者「超速超過 40 km 不播報語音」：切的那一刻車速比速限高超過 40 km/h → 這支不播（E2E 照切）
       final over = v * 3.6 - sp.limitKph;
-      final skip = over > spdVoiceMaxOverKph;
+      // 2026-12-17 測試模式（不切換e2e）：不管車速多少都播
+      final skip = !_spdTest && over > spdVoiceMaxOverKph;
       if (!skip && _spdVoice) _spdcamAlerts.add(sp.limitKph);
       if (_logOpen) {
         OsmExpLog.instance.write('spdcam_voice', {'id': spokeFor, 'limit': sp.limitKph, 'd': _r(_spdD), 'v': _r(v),
-          'over_kph': _r(over), 'skip': skip, 'muted': !_spdVoice});
+          'over_kph': _r(over), 'skip': skip, 'muted': !_spdVoice, if (_spdTest) 'test': true});
       }
     }
     if (sp == null) _spdSpokenId = null;
     // 2026-12-17：彎道（急彎前、車速比建議過彎車速高 → E2E；osm_curve.dart CurveDecider）
-    _curveDecider.update(dt, _odo, v, _curvePts, enabled: _curveE2E, block: _curveBlock);
+    _curveDecider.update(dt, _odo, v, _curvePts, dist: _curveDist, block: _curveBlock);
     final cc = _curveDecider.crit;
     final cmd = _decider.command ?? _spdDecider.command ?? _curveDecider.command;
     _cmdSrc = _decider.command != null ? 'signal' : _spdDecider.command != null ? 'spdcam'
@@ -1480,7 +1488,9 @@ class OsmExpService {
         if (_spdStkSkip != null) 'stk_skip': _spdStkSkip,
         'tol': _spdTol,
         'enter_m': _r(CameraDecider.enterM(v,
-            limitKph: (_spd?.limitKph ?? 0) <= 0 ? 0 : math.max(_spd!.limitKph + _spdTol, 1), fast: _spd?.fast ?? true)),
+            limitKph: (_spd?.limitKph ?? 0) <= 0 ? 0 : _spdTest ? _spd!.limitKph : math.max(_spd!.limitKph + _spdTol, 1),
+            fast: _spd?.fast ?? true)),
+        if (_spdTest) 'test': true,
         'exit_m': _r(CameraDecider.exitM(v)), 'active': _spdDecider.active, 'active_id': _spdDecider.activeId,
         'why': _spdDecider.why,
       },
@@ -1518,7 +1528,7 @@ class OsmExpService {
     double? r1(double? x) => x == null || !x.isFinite ? null : (x * 10).roundToDouble() / 10;
     double? k6(double x) => (x * 1e6).roundToDouble() / 1e6;
     return {
-      'on': _curveE2E, 'why': _curveDecider.why, 'active': _curveDecider.active,
+      'on': _curveDist, 'why': _curveDecider.why, 'active': _curveDecider.active,
       if (_curveBlock != null) 'block': _curveBlock,
       if (c != null) ...{
         'cur_k': k6(c.curK), 'max_k': k6(c.maxK), 'max_d': r1(c.maxD - (_odo - _curveOdo)),
@@ -1528,7 +1538,7 @@ class OsmExpService {
       },
       if (cc != null) ...{
         'crit_d': r1(cc.odo - _odo), 'crit_r': r1(1 / cc.k.abs()), 'crit_kph': r1(cc.vt * 3.6),
-        'enter_m': r1(CurveDecider.enterM(v, cc.vt)),
+        'enter_m': r1(CurveDecider.enterM(v, cc.vt, dist: _curveDist)),
       },
       if (_curveDecider.holdOdo != null) 'hold_d': r1(_curveDecider.holdOdo! - _odo),
     };
@@ -1643,7 +1653,7 @@ class OsmExpService {
               '${_lastCmd == 'blended' ? '｜E2E' : ''}'
               '${_commaOk == true ? '｜comma 已收到' : ''}')
         + (_spd != null && _spdD != null && _spdD! <= OsmCameras.searchM
-            ? '｜測速 ${_spd!.limitKph} 前方 ${_spdD!.round()} m${_spdDecider.active ? '（E2E）' : ''}' : '')
+            ? '｜測速 ${_spd!.limitKph} 前方 ${_spdD!.round()} m${_spdDecider.active ? _spdTest ? '（測試模式）' : '（E2E）' : ''}' : '')
         + (_stacked ? '｜上下重疊' : _heightPicked ? '｜高度判斷${_roads != null && _match != null && _roads!.level(_match!.way) > 0 ? '高架' : '平面'}'
             : _adjacent > 0 ? '｜相鄰平行道路' : '')
         + (wantsCamera ? '｜相機${_cameraNote()}' : '')

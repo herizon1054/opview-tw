@@ -1,4 +1,6 @@
 import 'package:flutter/foundation.dart';
+import 'package:opview/services/osm/osm_cameras.dart' show camTolOptions, camTolDefault;
+import 'package:opview/services/osm/osm_curve.dart' show curveDistOptions, curveDistDefault;
 import 'package:opview/services/osm/osm_update.dart' show tlOsmRepoDefault, OsmUpdater;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'viewer_system.dart' as system;
@@ -56,12 +58,15 @@ class ViewerSettings extends ChangeNotifier {
   String osmEnterDist = 'mid';
   /// 測速照相提前 E2E（2026-12-16）：off 關、fast 只在國道 / 快速道路（預設）、all 所有道路；見 osm_cameras.dart
   String osmCamera = 'fast';
-  /// 測速照相超速容許值（km/h，2026-12-16）：−10 / −5 / 0（預設）/ +5 / +10；觸發速度 = 測速點速限 ＋ 這個值
+  /// 測速照相超速容許值（km/h，2026-12-16）：觸發速度 = 測速點速限 ＋ 這個值
+  /// 2026-12-17：改成 −5 / 0（預設）/ +5 / +10 / +15，另加 [camTolTest]（測試模式：不管車速都語音提示，不切換 e2e）；
+  /// 舊的 −10 讀進來當 −5；見 osm_cameras.dart camTolOptions
   int osmCameraTol = 0;
   /// 測速照相超速語音（2026-12-16 第六版，依使用者「語音部分要可選靜音」）：true 播（預設）、false 靜音（E2E 照切）
   bool osmCameraVoice = true;
-  /// 彎道提前 E2E（2026-12-17，移植 osm_mapd 彎道建議車速）：true 開（預設）；見 osm_curve.dart CurveDecider
-  bool osmCurve = true;
+  /// 彎道提前 E2E 距離（2026-12-17，移植 osm_mapd 彎道建議車速）：off 關閉（預設）/ short 短 / mid 中 / long 長；
+  /// 見 osm_curve.dart curveDistParams。舊版開關 viewer_osm_curve：開過 true → mid、false → off、沒存過 → off
+  String osmCurveDist = curveDistDefault;
   bool pictureInPicture = false;
   bool tdx = true; // TDX 路況顯示（opview 手機內建抓取：前方車速 + 事件跑馬燈）
   bool autoFullscreen = false; // 連線後自動收起側欄
@@ -137,10 +142,13 @@ class ViewerSettings extends ChangeNotifier {
     if (!const {'short', 'mid', 'long'}.contains(osmEnterDist)) osmEnterDist = 'mid';
     osmCamera = prefs.getString('viewer_osm_camera') ?? 'fast';
     if (!const {'off', 'fast', 'all'}.contains(osmCamera)) osmCamera = 'fast';
-    osmCameraTol = prefs.getInt('viewer_osm_camera_tol') ?? 0;
-    if (!const {-10, -5, 0, 5, 10}.contains(osmCameraTol)) osmCameraTol = 0;
+    osmCameraTol = prefs.getInt('viewer_osm_camera_tol') ?? camTolDefault;
+    if (osmCameraTol == -10) osmCameraTol = -5; // 2026-12-17：選項改成 −5 起
+    if (!camTolOptions.contains(osmCameraTol)) osmCameraTol = camTolDefault;
     osmCameraVoice = prefs.getBool('viewer_osm_camera_voice') ?? true;
-    osmCurve = prefs.getBool('viewer_osm_curve') ?? true;
+    final curveOld = prefs.getBool('viewer_osm_curve'); // 第一版開關
+    osmCurveDist = prefs.getString('viewer_osm_curve_dist') ?? (curveOld == true ? 'mid' : curveDistDefault);
+    if (!curveDistOptions.contains(osmCurveDist)) osmCurveDist = curveDistDefault;
     prefs.remove('viewer_metric'); // 舊版的單位設定（mph）不再使用
     // v23：取消子母畫面（PiP）功能，一律關閉（舊設定忽略）
     pictureInPicture = false;
@@ -221,16 +229,19 @@ class ViewerSettings extends ChangeNotifier {
     OsmUpdater.instance.camerasWanted = value != 'off';
   }
   void setOsmCameraTol(int value) {
-    if (value == osmCameraTol || !const {-10, -5, 0, 5, 10}.contains(value)) return;
+    if (value == osmCameraTol || !camTolOptions.contains(value)) return;
     osmCameraTol = value; _prefs?.setInt('viewer_osm_camera_tol', value); notifyListeners();
   }
   void setOsmCameraVoice(bool value) {
     if (value == osmCameraVoice) return;
     osmCameraVoice = value; _prefs?.setBool('viewer_osm_camera_voice', value); notifyListeners();
   }
-  void setOsmCurve(bool value) {
-    if (value == osmCurve) return;
-    osmCurve = value; _prefs?.setBool('viewer_osm_curve', value); notifyListeners();
+  void setOsmCurveDist(String value) {
+    if (value == osmCurveDist || !curveDistOptions.contains(value)) return;
+    osmCurveDist = value;
+    _prefs?.setString('viewer_osm_curve_dist', value);
+    _prefs?.remove('viewer_osm_curve');
+    notifyListeners();
   }
   void setDetectorModel(String value) {
     detectorModel = value; _prefs?.setString('viewer_detector_model', value); notifyListeners();

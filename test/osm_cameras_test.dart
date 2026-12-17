@@ -10,6 +10,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opview/services/alert_sound.dart' show speedCameraSpeech;
 import 'package:opview/services/osm/osm_cameras.dart';
 import 'package:opview/services/osm/osm_roads.dart';
+import 'package:opview/services/viewer_settings.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'osm_roads_test.dart' as roads_test;
 
@@ -301,6 +303,71 @@ void main() {
       const ok = SpeedCamera('a', 25, 121, 90, 0, 2, 8900, true, '');
       const bad = SpeedCamera('b', 25, 121, 90, 0, 2, 148100, true, '台61線177至168.1公里');
       expect([ok.isSection, bad.isSection], [true, false]);
+    });
+  });
+
+  group('容許值第二版（2026-12-17）：−5～+15、測試模式不切換e2e', () {
+    test('選項：−5 / 0 / +5 / +10 / +15 / 測試模式', () {
+      expect(camTolOptions, [-5, 0, 5, 10, 15, camTolTest]);
+      expect(camTolDefault, 0);
+    });
+    test('+15：速限 100，115 以下不切、120 會切', () {
+      expect(approach(114, 100, tol: 15), isNull);
+      expect(approach(120, 100, tol: 15), isNotNull);
+    });
+    /// 測試模式：回傳（第一次 active 的距離, 有沒有送過 E2E）
+    (int?, bool) alertRun(double kph, int limit, {double sec = 0}) {
+      final d = CameraDecider();
+      var pos = 700.0;
+      double? first;
+      var sent = false;
+      while (pos > -200 - sec) {
+        final v = kph / 3.6;
+        pos -= v * .05;
+        d.update(.05, pos, v, id: 'a', limitKph: limit, sectionLenM: sec, alertOnly: true);
+        if (d.active) first ??= pos;
+        if (d.command != null) sent = true;
+      }
+      return (first?.round(), sent);
+    }
+    test('測試模式：沒超速也會進入（給語音提示），但從不送 E2E', () {
+      final (slow, slowSent) = alertRun(60, 100);
+      expect(slow, isNotNull);
+      expect(slowSent, isFalse);
+      // 沒超速：提前距離 = 車速 × 2 秒 ＋ 車速 × 1 秒（60 km/h 約 50 m），扣掉 0.5 秒確認
+      expect(slow!, inInclusiveRange(35, 50));
+      final (fast, fastSent) = alertRun(150, 100);
+      expect(fast, isNotNull);
+      expect(fastSent, isFalse);
+      expect(fast!, closeTo(CameraDecider.enterM(150 / 3.6, limitKph: 100) - 150 / 3.6 * .5, 5));
+      final (_, secSent) = alertRun(60, 70, sec: 1000);
+      expect(secSent, isFalse);
+    });
+    test('設定：舊的 −10 讀成 −5、測試模式會保存、不認得的值回到 0', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      Future<int> tolOf(Map<String, Object> init) async {
+        SharedPreferences.setMockInitialValues(init);
+        final a = ViewerSettings();
+        await a.load();
+        final t = a.osmCameraTol;
+        a.dispose();
+        return t;
+      }
+      expect(await tolOf({}), 0);
+      expect(await tolOf({'viewer_osm_camera_tol': -10}), -5);
+      expect(await tolOf({'viewer_osm_camera_tol': 10}), 10);
+      expect(await tolOf({'viewer_osm_camera_tol': 7}), 0);
+      SharedPreferences.setMockInitialValues({});
+      final a = ViewerSettings();
+      await a.load();
+      a.setOsmCameraTol(camTolTest);
+      a.setOsmCameraTol(-10); // 已經不是選項：不存
+      expect(a.osmCameraTol, camTolTest);
+      final b = ViewerSettings();
+      await b.load();
+      expect(b.osmCameraTol, camTolTest);
+      a.dispose();
+      b.dispose();
     });
   });
 }

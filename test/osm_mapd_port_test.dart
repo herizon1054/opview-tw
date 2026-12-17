@@ -283,7 +283,7 @@ void main() {
     test('設定關、上下重疊分不出：不切', () {
       final off = CurveDecider(), stk = CurveDecider();
       for (var i = 0; i < 20; i++) {
-        off.update(.1, 400, 25, pts, enabled: false);
+        off.update(.1, 400, 25, pts, dist: 'off');
         stk.update(.1, 400, 25, pts, block: 'stacked');
       }
       expect([off.active, off.why], [false, 'off']);
@@ -301,17 +301,65 @@ void main() {
     });
   });
 
-  test('設定「彎道提前 E2E」：預設開、會保存', () async {
-    TestWidgetsFlutterBinding.ensureInitialized();
-    SharedPreferences.setMockInitialValues({});
-    final a = ViewerSettings();
-    await a.load();
-    expect(a.osmCurve, isTrue);
-    a.setOsmCurve(false);
-    final b = ViewerSettings();
-    await b.load();
-    expect(b.osmCurve, isFalse);
-    a.dispose();
-    b.dispose();
+  group('彎道提前 E2E 距離（第二版：關閉 / 短 / 中 / 長）', () {
+    final pts = CurveDecider.sharpPoints(OsmCurve.analyze(r, RoadMatch(6, r.wayFirst(6) + 2, 0, 1, 0, 0, null, 1))!, 100);
+    test('提前距離：中 = 第一版；短 < 中 < 長；上限 250 / 400 / 500 m', () {
+      double e(double kph, double r, String dist) => CurveDecider.enterM(kph / 3.6, math.sqrt(2.0 * r), dist: dist);
+      // 90 km/h 進半徑 100 m（建議約 51 km/h）
+      expect(e(90, 100, 'short'), closeTo(25 + (625 - 200) / 2.4, .01));
+      expect(e(90, 100, 'mid'), closeTo(50 + (625 - 200) / 1.6, .01));
+      expect(e(90, 100, 'long'), closeTo(75 + (625 - 200) / 1.2, .01));
+      expect(CurveDecider.enterM(25, math.sqrt(200)), e(90, 100, 'mid')); // 沒給選項 = 中
+      expect(CurveDecider.enterM(25, math.sqrt(200), dist: 'xx'), e(90, 100, 'mid'));
+      expect([for (final d in ['short', 'mid', 'long']) CurveDecider.enterM(45, 5, dist: d)], [250, 400, 500]);
+      for (final (kph, r) in [(60.0, 50.0), (80.0, 200.0), (110.0, 150.0)]) {
+        expect(e(kph, r, 'short'), lessThan(e(kph, r, 'mid')));
+        expect(e(kph, r, 'mid'), lessThan(e(kph, r, 'long')));
+      }
+    });
+    test('同一個彎，長比中早切、中比短早切', () {
+      double firstOn(String dist) {
+        final d = CurveDecider();
+        var odo = 0.0;
+        while (!d.active && odo < 700) {
+          odo += 2.5;
+          d.update(.1, odo, 25, pts, dist: dist);
+        }
+        return pts.first.odo - odo;
+      }
+      final s = firstOn('short'), m = firstOn('mid'), l = firstOn('long');
+      expect(s, lessThan(m));
+      expect(m, lessThan(l));
+    });
+    test('設定：預設關閉；第一版開過 → 中、關過 → 關閉；會保存並清掉舊 key', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      Future<ViewerSettings> load(Map<String, Object> init) async {
+        SharedPreferences.setMockInitialValues(init);
+        final a = ViewerSettings();
+        await a.load();
+        return a;
+      }
+      final def = await load({});
+      expect(def.osmCurveDist, 'off');
+      final on = await load({'viewer_osm_curve': true});
+      expect(on.osmCurveDist, 'mid');
+      final off = await load({'viewer_osm_curve': false});
+      expect(off.osmCurveDist, 'off');
+      final bad = await load({'viewer_osm_curve_dist': 'xx'});
+      expect(bad.osmCurveDist, 'off');
+      final cur = await load({'viewer_osm_curve': true});
+      cur.setOsmCurveDist('long');
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('viewer_osm_curve_dist'), 'long');
+      expect(prefs.getBool('viewer_osm_curve'), isNull);
+      final again = ViewerSettings();
+      await again.load();
+      expect(again.osmCurveDist, 'long');
+      cur.setOsmCurveDist('xx'); // 不認得的值不存
+      expect(cur.osmCurveDist, 'long');
+      for (final x in [def, on, off, bad, cur, again]) {
+        x.dispose();
+      }
+    });
   });
 }

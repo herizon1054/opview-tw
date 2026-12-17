@@ -145,11 +145,24 @@ class CurvePt {
 ///   維持：進入後維持到通過「符合條件的最遠那點」[passM]（10 m）；中途減速也不解除；彎道還沒過、車速還高 → 一路延長
 ///   解除：通過、設定關、上下重疊分不出哪一層（[block]）→ 交回 comma
 ///   防彈跳：進入 / 解除都要連續 [confirmS]（0.5 s）
+/// 設定「彎道提前 E2E 距離」（2026-12-17 第二版）：off 關閉（預設）、short 短、mid 中（第一版的算法）、long 長
+const curveDistOptions = ['off', 'short', 'mid', 'long'];
+const curveDistDefault = 'off';
+
+/// 各距離選項的提前距離參數：提前距離 = 車速 × [latencyS] ＋ 以 [decelMps2] 減到建議車速的距離，最多 [capM]
+typedef CurveDistParams = ({double latencyS, double decelMps2, double capM});
+const curveDistParams = <String, CurveDistParams>{
+  'short': (latencyS: 1.0, decelMps2: 1.2, capM: 250.0),
+  'mid': (latencyS: 2.0, decelMps2: .8, capM: 400.0),
+  'long': (latencyS: 3.0, decelMps2: .6, capM: 500.0),
+};
+
 class CurveDecider {
   static const sharpR = 200.0;
   static const sharpK = 1 / sharpR;
   static const sustainM = 15.0;
   static const marginKph = 5.0;
+  /// 「中」的參數（第一版的固定值）
   static const latencyS = 2.0;
   static const decelMps2 = .8;
   static const capM = 400.0;
@@ -166,10 +179,12 @@ class CurveDecider {
   /// 這次判斷最急迫的點（log、送 comma 用）
   CurvePt? crit;
 
-  static double enterM(double v, double vt) {
+  /// 提前距離（m）：[v] 車速、[vt] 建議過彎車速（m/s）；[dist] 距離選項（short / mid / long，其他當 mid）
+  static double enterM(double v, double vt, {String dist = 'mid'}) {
+    final pr = curveDistParams[dist] ?? curveDistParams['mid']!;
     final vv = math.max(v, 0.0);
-    final d = vv * latencyS + math.max(0.0, vv * vv - vt * vt) / (2 * decelMps2);
-    return math.min(d, capM);
+    final d = vv * pr.latencyS + math.max(0.0, vv * vv - vt * vt) / (2 * pr.decelMps2);
+    return math.min(d, pr.capM);
   }
 
   void reset() {
@@ -206,11 +221,11 @@ class CurveDecider {
     return out;
   }
 
-  /// [odo]：現在里程；[v]：m/s；[pts]：急彎點（[sharpPoints]）；[block]：不判斷的原因（null = 照常）
-  void update(double dt, double odo, double v, List<CurvePt> pts, {bool enabled = true, String? block}) {
+  /// [odo]：現在里程；[v]：m/s；[pts]：急彎點（[sharpPoints]）；[dist]：距離選項（off = 關閉）；[block]：不判斷的原因（null = 照常）
+  void update(double dt, double odo, double v, List<CurvePt> pts, {String dist = 'mid', String? block}) {
     var cand = false;
     crit = null;
-    if (!enabled) {
+    if (dist == 'off' || !curveDistParams.containsKey(dist)) {
       why = 'off';
     } else if (block != null) {
       why = block;
@@ -224,7 +239,7 @@ class CurveDecider {
         if (r < -passM) continue;
         if (v * 3.6 <= p.vt * 3.6 + marginKph) continue;
         anyFast = true;
-        final need = enterM(v, p.vt) - r;
+        final need = enterM(v, p.vt, dist: dist) - r;
         if (need >= 0) {
           cand = true;
           if (far == null || p.odo > far) far = p.odo;
