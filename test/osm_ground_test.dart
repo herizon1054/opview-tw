@@ -372,6 +372,60 @@ void main() {
       h2.resolve(r, g, amb, 37, 5, 13, learnedBias: 0);
       expect([h2.last.learned, h2.last.bias], [false, 20]);
     });
+    test('2026-12-17 ④ comma 俯仰 15 秒爬升 4.2 m（沒有氣壓計、GPS 不用）→ 連三票選高架；下降 → 平面', () {
+      StackHeightResolver w() {
+        final h = StackHeightResolver();
+        for (var i = 0; i < 12; i++) {
+          h.observe(r, g, surface, 30, 5, i.toDouble());
+        }
+        return h;
+      }
+      final h = w();
+      expect(h.resolve(r, g, amb, 37, 5, 13, poseD15: 4.2, poseWhy: 'ok'), isNull);
+      expect([h.last.vote, h.last.streak, h.last.why, h.last.src], ['up', 1, 'streak', 'pose']);
+      RoadMatch? m;
+      for (var t = 14; t < 16; t++) {
+        m = h.resolve(r, g, amb, 37, 5, t.toDouble(), poseD15: 4.2, poseWhy: 'ok');
+      }
+      expect([r.wayName(m!.way), h.last.src, h.last.why], ['市民高架道路', 'pose', 'ok']);
+      expect([h.last.toLog()['p_d15'], h.last.toLog()['p_why'], h.last.toLog()['src']], [4.2, 'ok', 'pose']);
+      // 爬完之後 15 秒變化回到 0：保持
+      expect(r.wayName(h.resolve(r, g, amb, 37, 5, 20, poseD15: 0.4, poseWhy: 'ok')!.way), '市民高架道路');
+      expect(h.last.why, 'hold');
+      final h2 = w();
+      for (var t = 13; t < 16; t++) {
+        m = h2.resolve(r, g, amb, 37, 5, t.toDouble(), poseD15: -3.8, poseWhy: 'ok');
+      }
+      expect([r.wayName(m!.way), h2.last.src, h2.last.vote], ['中山路', 'pose', 'down']);
+    });
+    test('2026-12-17 ④ 不投：變化不到 3.5 m、姿態不可用 / 斷了 / 歷史不夠、設定關掉；氣壓 15 秒變化優先', () {
+      StackHeightResolver w({bool use = true}) {
+        final h = StackHeightResolver(usePoseD15: use);
+        for (var i = 0; i < 12; i++) {
+          h.observe(r, g, surface, 30, 5, i.toDouble(), baroH: 45);
+        }
+        return h;
+      }
+      for (final (d, why) in [(3.0, 'ok'), (5.0, 'pose_bad'), (null, 'stale'), (null, 'short'), (null, 'no_pose'), (null, 'no_init')]) {
+        final h = w();
+        for (var t = 13; t < 17; t++) {
+          expect(h.resolve(r, g, amb, 37, 5, t.toDouble(), poseD15: d, poseWhy: why), isNull, reason: why);
+        }
+        expect([h.last.vote, h.last.src, h.last.pWhy], [null, null, why]);
+      }
+      final off = w(use: false);
+      for (var t = 13; t < 17; t++) {
+        expect(off.resolve(r, g, amb, 37, 5, t.toDouble(), poseD15: 5, poseWhy: 'ok'), isNull);
+      }
+      expect([off.last.vote, off.last.toLog()['p_why']], [null, 'off']);
+      // 氣壓 15 秒變化（③）優先：氣壓說下降、俯仰說爬升 → 照氣壓
+      final hb = w();
+      RoadMatch? m;
+      for (var t = 13; t < 16; t++) {
+        m = hb.resolve(r, g, amb, 37, 5, t.toDouble(), baroH: 48, baroD15: -4, poseD15: 4, poseWhy: 'ok');
+      }
+      expect([r.wayName(m!.way), hb.last.src], ['中山路', 'd15']);
+    });
     test('記錄欄位', () {
       final h = warmed();
       h.resolve(r, g, amb, 33, 5, 13, baroH: 49.5, baroD15: 0.3);

@@ -25,7 +25,8 @@
 //     Candy 的延遲自學（加減速 / 轉彎波形對齊）照樣跑，但只記錄（lat_learn），不套用
 //   高度 / 位置凍住：手機 GPS 高度常 20～120 秒不變（12/16 實車 log），凍住的高度、行進中不變的位置不拿來更新（由呼叫端判斷）
 //   2026-12-17：GPS 高度預設不用（ins_service.dart useGpsAlt，依使用者「Gps高度就不要拿來用了」），高度只靠俯仰 × 車速
-//   只記錄、顯示，不參與選層判斷（要不要用交給使用者決定）
+//   2026-12-17：15 秒高度變化（d15）拿來投上下重疊選層的票（ins_service.dart heightD15 → osm_ground.dart ④），其他照舊只記錄
+//   位置、航向等其他輸出只記錄、顯示，不參與選層判斷
 import 'dart:math' as math;
 
 const _n = 9;
@@ -193,6 +194,8 @@ class InsFuser {
   late List<double> p;
   bool initialized = false, headingInit = false;
   double? lastPredictT, lastGpsT;
+  /// 最後一次姿態不可用（valid = false）的推算時間：15 秒窗內有 → 這段高度變化不拿來選層
+  double? lastInvalidT;
   int rejects = 0;
   final hist = <_Hist>[];
   final altHist = <(double, double)>[];
@@ -211,7 +214,7 @@ class InsFuser {
       p[i * _n + i] = d[i];
     }
     initialized = headingInit = false;
-    lastPredictT = lastGpsT = null;
+    lastPredictT = lastGpsT = lastInvalidT = null;
     rejects = 0;
     hist.clear();
     altHist.clear();
@@ -407,6 +410,7 @@ class InsFuser {
   void predict(double t, {double? wx, double? wy, double? wz, double? roll, double? pitch, double? yaw, required bool valid, required InsCar car}) {
     final last = lastPredictT;
     lastPredictT = t;
+    if (!valid) lastInvalidT = t;
     if (last == null) return;
     final dt = t - last;
     if (!(dt > minDt && dt < maxDt) || !initialized) return;
@@ -645,6 +649,23 @@ class InsFuser {
   double get hStd => math.sqrt(math.max(p[iE * _n + iE] + p[iN * _n + iN], 0) * 0.5);
   double get vStd => math.sqrt(math.max(p[iU * _n + iU], 0));
   bool get valid => initialized && headingInit && hStd < maxValidPosStd;
+
+  /// 最後一筆姿態推算離現在超過這麼久（s）→ 姿態斷了，不給選層用的高度變化（20 Hz，正常 0.05 s）
+  static const d15StaleS = 0.5;
+
+  /// 選層用的 15 秒高度變化（m）與原因（2026-12-17）：
+  /// ok：可以投；no_init：還沒用 GPS 初始化；stale：姿態超過 [d15StaleS] 沒進來（斷了 / 中斷剛結束）；
+  /// short：歷史不到 12 秒（剛開始 / 中斷 / 重置後）；pose_bad：15 秒窗內有姿態不可用的推算——值照給（記錄用），不投
+  (double?, String) voteD15(double tNow) {
+    if (!initialized) return (null, 'no_init');
+    final lp = lastPredictT;
+    if (lp == null || tNow - lp > d15StaleS) return (null, 'stale');
+    final d = state(tNow)?.d15;
+    if (d == null || !d.isFinite) return (null, 'short');
+    final inv = lastInvalidT;
+    if (inv != null && altHist.isNotEmpty && inv >= altHist.first.$1) return (d, 'pose_bad');
+    return (d, 'ok');
+  }
 
   /// 輸出：推算到 [tNow]（comma 時間，秒；延遲補正，最多往後推 1 秒）
   InsState? state(double tNow) {

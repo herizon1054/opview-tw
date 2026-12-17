@@ -15,6 +15,7 @@
 //   行進中（> 2 m/s）經緯度和上一筆完全一樣 → 不用位置。兩個都凍住 → 整筆不用，慣導自己推算。
 // 2026-12-17（依使用者「Gps高度就不要拿來用了」）：預設完全不用 GPS 高度（[useGpsAlt] = false，和 Candy 不同）。
 //   高度只靠 comma 俯仰 × 車速推算，u / d15 / grade 是相對高度變化（不是海拔）；凍住偵測照樣記錄。
+// 2026-12-17（依使用者「照做並推送跑 ci」）：[heightD15] 給上下重疊選層投票（osm_ground.dart ④），姿態斷了 / 重置 / 不可用不給。
 import 'dart:math' as math;
 
 import 'package:opview/services/osm/ins_fuser.dart';
@@ -181,6 +182,13 @@ class InsService {
         gpsBad++;
     }
     return lastResult = r;
+  }
+
+  /// 選層用的 15 秒高度變化（comma 俯仰 × 車速，m）與原因（2026-12-17，依使用者「照做並推送跑 ci」）：
+  /// no_pose = 還沒有 comma 時間（沒訂到 livePose / deviceMotion），其他原因見 [InsFuser.voteD15]
+  (double?, String) heightD15() {
+    final t = PoseService.instance.commaNowS();
+    return t == null ? (null, 'no_pose') : fuser.voteD15(t);
   }
 
   /// 現在的輸出（推算到現在的 comma 時間）

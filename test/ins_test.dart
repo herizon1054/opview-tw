@@ -103,6 +103,39 @@ void main() {
     });
   });
 
+  group('選層用的 15 秒高度變化（voteD15）', () {
+    test('上坡 3%：15 秒後 ok、約 +6.7 m；之前 short；姿態停了 stale；中斷 / 重置後重來', () {
+      final pitch = math.atan(0.03);
+      final r = _sim(pitch: pitch, seconds: 20);
+      final (d, why) = r.f.voteD15(20.0);
+      expect(why, 'ok');
+      expect(d!, closeTo(15 * math.sin(pitch) * 15, 0.5));
+      expect(r.f.voteD15(20.6).$2, 'stale'); // 姿態 0.6 秒沒進來
+      expect(_sim(pitch: pitch, seconds: 8).f.voteD15(8.0).$2, 'short');
+      r.f.onGap(2);
+      expect(r.f.voteD15(22.0).$2, 'stale');
+      r.f.predict(22.0, pitch: pitch, valid: true, car: const InsCar(vEgo: 15));
+      expect(r.f.voteD15(22.0).$2, 'short');
+      r.f.reset();
+      expect(r.f.voteD15(22.0).$2, 'no_init');
+    });
+    test('15 秒窗內有姿態不可用 → pose_bad（值照給）；滑出窗之後恢復 ok', () {
+      final r = _sim(pitch: 0.03, seconds: 20);
+      r.f.predict(20.05, valid: false, car: const InsCar(vEgo: 15));
+      final (d, why) = r.f.voteD15(20.05);
+      expect([why, d != null], ['pose_bad', true]);
+      for (var k = 1; k <= 320; k++) {
+        r.f.predict(20.05 + k * 0.05, wx: 0, wy: 0, wz: 0, roll: 0, pitch: 0.03, yaw: 0, valid: true, car: const InsCar(vEgo: 15));
+      }
+      expect(r.f.voteD15(20.05 + 320 * 0.05).$2, 'ok');
+    });
+    test('InsService：沒有 comma 時間 → no_pose', () {
+      PoseService.instance.reset();
+      InsService.instance.reset();
+      expect(InsService.instance.heightD15(), (null, 'no_pose'));
+    });
+  });
+
   group('MonoGate（排序）', () {
     test('重複 / 亂序丟掉、估算掉包、中斷、comma 重開機', () {
       final g = MonoGate(nominalS: 0.05);

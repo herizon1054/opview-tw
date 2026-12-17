@@ -54,6 +54,12 @@
 //   ② 那一票照樣算出來，只記錄（HeightInfo.gpsVote → log 的 gps_vote、above），不採用；偏差樣本照樣累積（記錄用）。
 //   現在會投票的只剩 ① 氣壓絕對高度、③ 氣壓 15 秒變化（手機有氣壓計才有）；都沒有 → 不投票（why = gps_off / mid），
 //   保持中的層照舊（hold），沒有保持就維持「每層都找」（上下重疊）。
+//
+// 2026-12-17（依使用者「用 comma 俯仰算出的「15 秒內升降超過 3.5 m」來補這一票 照做並推送跑 ci」）：
+//   ④ comma 俯仰 15 秒變化：前面都投不出來時，慣導（ins_service.dart heightD15，comma 俯仰 × 車速）15 秒內爬升 > [poseD15M]（3.5 m）
+//      投高架、下降 > 3.5 m 投平面；和 ③ 一樣要同時有平面與高架候選、連 [needVotes] 票、選定後保持 [holdS]。
+//      沒訂到姿態 / 姿態斷了 / 慣導重置 / 歷史不到 12 秒 / 窗內有姿態不可用 → 不投（記錄 p_why）。
+//      設定 [StackHeightResolver.usePoseD15]（預設開）。記錄：exp.height 的 p_d15、p_why，投出來時 src = pose。
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
@@ -134,13 +140,17 @@ class OsmGround {
 class HeightInfo {
   const HeightInfo({this.ground, this.alt, this.vAcc, this.bias, this.biasN = 0, this.above, this.vote, this.streak = 0,
       this.pick, this.why = '', this.stale = false, this.held = false, this.src, this.learned = false,
-      this.baro, this.bBias, this.bBiasN = 0, this.bAbove, this.bDrift, this.bStale = false, this.d15, this.posErr, this.gpsVote});
+      this.baro, this.bBias, this.bBiasN = 0, this.bAbove, this.bDrift, this.bStale = false, this.d15, this.posErr, this.gpsVote,
+      this.pD15, this.pWhy});
+  /// comma 俯仰 15 秒變化（m）與原因（ok / no_pose / no_init / stale / short / pose_bad / off；呼叫端沒給 = null）
+  final double? pD15;
+  final String? pWhy;
   /// GPS 高度算出來的票（只記錄，[StackHeightResolver.useGpsAlt] = false 時不採用）：up / down / under / null
   final String? gpsVote;
   final double? ground, alt, vAcc, bias, above;
   /// GPS 和 EKF 預測位置差多少（m；沒有資料 = null）。超過 [StackHeightResolver.maxPosErrM] 不投票
   final double? posErr;
-  /// 這票是誰投的：baro（氣壓絕對高度）/ gps / gps_learn（GPS ＋ 學習偏差）/ d15（氣壓 15 秒變化）/ null
+  /// 這票是誰投的：baro（氣壓絕對高度）/ gps / gps_learn（GPS ＋ 學習偏差）/ d15（氣壓 15 秒變化）/ pose（comma 俯仰 15 秒變化）/ null
   final String? src;
   /// GPS 偏差用的是跨行程學習值
   final bool learned;
@@ -166,6 +176,7 @@ class HeightInfo {
       'vote': vote, 'streak': streak, if (pick != null) 'pick': pick, 'why': why, if (stale) 'stale': true, if (held) 'held': true,
       if (src != null) 'src': src, if (learned) 'learn': true, if (posErr != null) 'pos_err': r(posErr),
       if (gpsVote != null) 'gps_vote': gpsVote,
+      if (pWhy != null) ...{'p_d15': r(pD15), 'p_why': pWhy},
       if (baro != null) ...{
         'baro': r(baro), 'b_bias': r(bBias), 'b_n': bBiasN, 'b_above': r(bAbove),
         if (bDrift != null) 'b_drift_mh': r(bDrift! * 3600), if (bStale) 'b_stale': true, 'd15': r(d15),
@@ -175,8 +186,12 @@ class HeightInfo {
 
 class StackHeightResolver {
   /// [useGpsAlt]：GPS 高度要不要投票（2026-12-17 起預設不用，見檔頭）
-  StackHeightResolver({this.useGpsAlt = false});
+  StackHeightResolver({this.useGpsAlt = false, this.usePoseD15 = true});
   final bool useGpsAlt;
+  /// [usePoseD15]：comma 俯仰 15 秒變化要不要投票（2026-12-17 起預設開，見檔頭 ④）
+  final bool usePoseD15;
+  /// ④ comma 俯仰 15 秒變化的門檻（m），和氣壓 15 秒變化同一個值
+  static const poseD15M = 3.5;
   static const elevatedM = 5.0;
   static const surfaceM = 2.5;
   /// 偏差過期（stale）時的門檻：台灣手機 GPS 高度偏差 10 分鐘以上可能漂 2～3 m，放寬避免選錯層
@@ -375,12 +390,29 @@ class StackHeightResolver {
     return (vote, vote == null ? null : pick, above);
   }
 
+  /// 15 秒變化投票用的候選：(最高的高架候選, 地面高最高的平面候選)；隧道 / 地下不算
+  (RoadMatch?, RoadMatch?) _rampCands(OsmRoads roads, List<RoadMatch> cands, Map<int, double> gnd) {
+    RoadMatch? up, down;
+    for (final c in cands) {
+      final lv = roads.level(c.way);
+      if (lv > 0 && !_under(roads, c.way) && (up == null || lv > roads.level(up.way))) up = c;
+      if (lv == 0 && !_under(roads, c.way)) {
+        final gv = gnd[c.way];
+        // 平面候選有多條時取地面高最高的那條（離高架最近的那層平面）
+        if (down == null || (gv != null && (gnd[down.way] == null || gv > gnd[down.way]!))) down = c;
+      }
+    }
+    return (up, down);
+  }
+
   /// 上下重疊分不出來（[m].ambiguous）時投票；連續 [needVotes] 票同一種 → 回傳選定的候選（不是 ambiguous），否則 null。
   /// 已經選定的層在沒有新的確定票時保持（[holdS]）。
   /// [baroH] / [baroD15]：氣壓高度與 15 秒變化（沒有氣壓計 = null）；[learnedBias]：跨行程學習的 GPS 偏差（這趟樣本不夠時用）
   /// [posErr]：GPS 和 EKF 預測位置的距離（m；沒有 = null，不擋）
+  /// [poseD15] / [poseWhy]：comma 俯仰 15 秒變化與原因（InsService.heightD15；只有 why = ok 才投）
   RoadMatch? resolve(OsmRoads roads, OsmGround g, RoadMatch m, double? alt, double? vAcc, double now,
-      {double? baroH, double? baroD15, double? learnedBias, double? posErr}) {
+      {double? baroH, double? baroD15, double? learnedBias, double? posErr, double? poseD15, String? poseWhy}) {
+    final pWhy = poseWhy == null ? null : (usePoseD15 ? poseWhy : 'off');
     if (!m.ambiguous) return null;
     if (now - _lastVoteT > voteResetS) {
       _lastVote = null;
@@ -419,7 +451,8 @@ class StackHeightResolver {
         last = HeightInfo(ground: ref, alt: alt, vAcc: vAcc, bias: b, biasN: bn, above: above, vote: vote, streak: _streak,
             pick: pick, why: why, stale: stale || learned, held: hold, src: src, learned: learned,
             baro: hasBaro ? baroH : null, bBias: bb, bBiasN: bbn, bAbove: bAbove, bDrift: bDrift, bStale: bStale,
-            d15: hasBaro ? baroD15 : null, posErr: posErr != null && posErr.isFinite ? posErr : null, gpsVote: gpsVote);
+            d15: hasBaro ? baroD15 : null, posErr: posErr != null && posErr.isFinite ? posErr : null, gpsVote: gpsVote,
+            pD15: poseD15 != null && poseD15.isFinite ? poseD15 : null, pWhy: pWhy);
     RoadMatch? keep(String? vote, String why) {
       if (held != null) {
         info(vote, 'hold', pick: held.way, hold: true);
@@ -466,20 +499,20 @@ class StackHeightResolver {
     }
     // ③ 氣壓 15 秒變化（上下匝道那幾秒）：要同時有平面與高架候選
     if (vote == null && hasBaro && baroD15 != null && baroD15.isFinite && baroD15.abs() > baroD15M) {
-      RoadMatch? up, down;
-      for (final c in cands) {
-        final lv = roads.level(c.way);
-        if (lv > 0 && !_under(roads, c.way) && (up == null || lv > roads.level(up.way))) up = c;
-        if (lv == 0 && !_under(roads, c.way)) {
-          final gv = gnd[c.way];
-          // 平面候選有多條時取地面高最高的那條（離高架最近的那層平面）
-          if (down == null || (gv != null && (gnd[down.way] == null || gv > gnd[down.way]!))) down = c;
-        }
-      }
+      final (up, down) = _rampCands(roads, cands, gnd);
       if (up != null && down != null) {
         vote = baroD15 > 0 ? 'up' : 'down';
         pick = baroD15 > 0 ? up : down;
         src = 'd15';
+      }
+    }
+    // ④ comma 俯仰 15 秒變化（2026-12-17）：條件同 ③，姿態要可用（why = ok）
+    if (vote == null && pWhy == 'ok' && poseD15 != null && poseD15.isFinite && poseD15.abs() > poseD15M) {
+      final (up, down) = _rampCands(roads, cands, gnd);
+      if (up != null && down != null) {
+        vote = poseD15 > 0 ? 'up' : 'down';
+        pick = poseD15 > 0 ? up : down;
+        src = 'pose';
       }
     }
     if (vote == null) {

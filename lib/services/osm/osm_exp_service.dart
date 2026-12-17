@@ -110,6 +110,9 @@
 // 2026-12-17（依使用者「Gps高度就不要拿來用了」）：上下重疊選層不再用手機 GPS 高度投票（osm_ground.dart useGpsAlt = false，
 //   照樣算出來記在 exp.height.gps_vote），慣導也不用 GPS 高度（ins_service.dart useGpsAlt = false）。
 //   剩下的選層依據：道路連續性、氣壓計（有的手機）、保持 30 秒、都沒有就每層都找。
+// 2026-12-17（依使用者「用 comma 俯仰算出的「15 秒內升降超過 3.5 m」來補這一票 照做並推送跑 ci」）：
+//   慣導 15 秒高度變化（comma 俯仰 × 車速，InsService.heightD15）投上下重疊選層的票（osm_ground.dart ④，預設開），
+//   記錄 exp.height 的 p_d15、p_why，投出來時 src = pose。exp.ins 其他輸出照舊只記錄。
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -651,8 +654,10 @@ class OsmExpService {
         // 2026-12-16 第三輪：氣壓高度 / 15 秒變化（沒有氣壓計 = null）、跨行程學習的 GPS 偏差（這趟樣本不夠時用）
         final bh = _baro.track.h(ts), bd = _baro.track.d15(ts);
         if (m.ambiguous) {
+          // 2026-12-17：comma 俯仰 15 秒變化（慣導）也投票（osm_ground.dart ④）
+          final (pd, pw) = InsService.instance.heightD15();
           final r = _height.resolve(roads, g, m, _alt, _vAcc, ts, baroH: bh, baroD15: bd,
-              learnedBias: _learned.elev.get(lat, lon, learnDay(now)), posErr: _posErr);
+              learnedBias: _learned.elev.get(lat, lon, learnDay(now)), posErr: _posErr, poseD15: pd, poseWhy: pw);
           if (r != null) {
             m = r;
             _heightPicked = true;
