@@ -268,6 +268,33 @@ void main() {
     });
   });
 
+  group('③ 弦長隨車速加長（第四版，刻意分歧：osm_mapd 固定 ±10 m）', () {
+    test('70 km/h 以下 10 m、80 km/h 30 m、90 km/h 以上 50 m', () {
+      expect(OsmCurve.chordFor(0), 10);
+      expect(OsmCurve.chordFor(60 / 3.6), 10);
+      expect(OsmCurve.chordFor(70 / 3.6), 10);
+      expect(OsmCurve.chordFor(80 / 3.6), 30);
+      expect(OsmCurve.chordFor(90 / 3.6), 50);
+      expect(OsmCurve.chordFor(120 / 3.6), 50);
+      expect(OsmCurve.chordFor(double.nan), 10);
+    });
+    test('真的圓弧（半徑 100 m）弦長 30 / 50 m 量到的半徑不變', () {
+      for (final ch in [30.0, 50.0]) {
+        final c = OsmCurve.analyze(r, RoadMatch(6, r.wayFirst(6) + 2, 0, 1, 0, 0, null, 1), chord: ch)!;
+        expect(c.chordM, ch);
+        expect(c.maxK, closeTo(.01, .0015));
+        expect(CurveDecider.sharpPoints(c, 0), isNotEmpty);
+      }
+    });
+    test('短彎共轉 7°：±10 m 是急彎，弦長 50 m 量成半徑 200 m 以上 → 不算急彎點', () {
+      expect(CurveDecider.sharpPoints(OsmCurve.analyze(r, _start(r, 8))!, 0), isNotEmpty);
+      final c = OsmCurve.analyze(r, _start(r, 8), chord: 50)!;
+      expect(c.maxK.abs(), lessThan(CurveDecider.sharpK));
+      expect(CurveDecider.sharpPoints(c, 0), isEmpty);
+      expect(c.curK, c.k[50]); // 目前曲率 = 第「弦長」m 那點
+    });
+  });
+
   group('③ 急彎前切 E2E（CurveDecider）', () {
     // 從 100 m 處算（整段彎道都在 550 m 內）；里程 = 離山路起點的距離
     final c = OsmCurve.analyze(r, RoadMatch(6, r.wayFirst(6) + 2, 0, 1, 0, 0, null, 1))!;

@@ -102,7 +102,9 @@
 //      第二版（依使用者「改成距離開關分成關閉 短 中 長 預設是關閉 目前的設定值設為中」）：設定改成「彎道提前 E2E 距離」
 //      off / short / mid / long（預設 off；第一版算法 = mid），參數見 osm_curve.dart curveDistParams；exp.curve.on 改記選項
 //      第三版（依使用者「彎道很急我的車速又太快就應該提前切」「先換側向 g」）：拿掉「連續 15 m」改成整個彎至少轉 6°；
-//      進入條件改成預估側向加速度 v² × |k| > 0.3 g ≈ 2.94 m/s²（CurveDecider.latAccelMaxG / latAccelMax；先 2.5、2.0 m/s²、0.3 g、0.25 g，使用者 2026-12-17 改回 0.3 g）；記錄 exp.curve.lat、lat_max（m/s²）、lat_max_g
+//      進入條件改成預估側向加速度 v² × |k| > 0.35 g ≈ 3.43 m/s²（CurveDecider.latAccelMaxG / latAccelMax；先 2.5、2.0 m/s²、0.3 g、0.25 g、0.3 g，使用者 2026-12-17「用1和0.35g推ci」改 0.35 g）；記錄 exp.curve.lat、lat_max（m/s²）、lat_max_g
+//      第四版（依使用者「用1和0.35g推ci」）：量曲率的弦長隨車速加長（OsmCurve.chordFor：70 km/h 以下 ±10 m，90 km/h 以上 ±50 m），
+//      高速公路主線 OSM 畫線的小折點不再量成急彎；記錄 exp.curve.chord_m
 //   測速照相容許值（依使用者「車速改為 -5~+15 以5為單位」「追加測試選項不管車速多少就警示 但是不切換e2e」「測速不切換e2e就叫測試模式」）：
 //      −5 / 0 / +5 / +10 / +15，另加 camTolTest（不管車速到提前距離就語音提示一次、不受 40 km/h 限制、不送 E2E）；
 //      記錄 exp.spdcam.test、spdcam_voice.test
@@ -987,7 +989,7 @@ class OsmExpService {
       _curveBlock = m == null ? 'no_road' : 'stacked';
       return;
     }
-    final c = OsmCurve.analyze(roads, m);
+    final c = OsmCurve.analyze(roads, m, chord: OsmCurve.chordFor(_speed()));
     _curve = c;
     _curveOdo = odo;
     _curvePts = c == null ? const [] : CurveDecider.sharpPoints(c, odo);
@@ -1536,7 +1538,7 @@ class OsmExpService {
         'cur_k': k6(c.curK), 'max_k': k6(c.maxK), 'max_d': r1(c.maxD - (_odo - _curveOdo)),
         'r': c.maxK == 0 ? null : r1(1 / c.maxK.abs()), 'sign': c.maxK > 0 ? 1 : c.maxK < 0 ? -1 : 0,
         'tsl_kph': c.tslMps == null ? null : r1(c.tslMps! * 3.6), 'lim': c.limitKph, 'path_m': r1(c.pathM),
-        'sharp_n': _curvePts.length,
+        'sharp_n': _curvePts.length, 'chord_m': c.chordM,
       },
       if (cc != null) ...{
         'crit_d': r1(cc.odo - _odo), 'crit_r': r1(1 / cc.k.abs()), 'crit_kph': r1(cc.vt * 3.6),

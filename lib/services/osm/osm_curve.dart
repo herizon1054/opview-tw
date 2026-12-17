@@ -5,7 +5,11 @@
 //   osm_mapd 是 < 75° 加路名 / 道路等級加權，見下方刻意分歧），每 1 m 線性內插取點（算到 550 m），
 //   每點用前後各 10 m（跨距 20 m）三點算有號 Menger 曲率 k = 2 × 外積 / (a·b·c)（正 = 左彎，夾在 ±0.2；
 //   任一邊 < 0.5 m 當 0；osm_mapd resampledCurvature / geo.SignedMengerCurvature）。
-//   目前曲率 = 第 10 m 那點；500 m 內 |k| 最大的點 → 建議過彎車速 √(2.0 / |k|)（|k| > 0.0025、半徑 < 400 m 才算；
+//   刻意分歧（2026-12-17，依使用者「用1和0.35g推ci」）：弦長隨車速加長 [OsmCurve.chordFor]：70 km/h 以下 ±10 m（和 osm_mapd 一樣），
+//     70～90 km/h 線性加長到 ±50 m，90 km/h 以上 ±50 m。osm_mapd 固定 ±10 m，高速公路主線 OSM 畫線的 7～10° 折點
+//     會量成半徑 55～90 m 的「急彎」而誤切；弦長拉長後折點量成半徑 200 m 以上或側向加速度不到門檻，
+//     真的圓弧（弧長 > 2 × 弦長）量到的半徑不變，匝道環道照樣切。前方 [弦長] m 內量不到曲率（高速時提前距離遠大於這段）
+//   目前曲率 = 第 [弦長] m 那點；500 m 內 |k| 最大的點 → 建議過彎車速 √(2.0 / |k|)（|k| > 0.0025、半徑 < 400 m 才算；
 //   上限 min(道路速限, 144 km/h)；osm_mapd computeCurvatureAndTurnSpeed，側向加速度預設 2.0 m/s²）。
 //
 // 急彎前切 E2E（opview 自己的判斷，osm_mapd 只把建議車速交給 sunnypilot 的速度控制、不切模式）：見 [CurveDecider]
@@ -17,6 +21,18 @@ class OsmCurve {
   /// 重取樣間距、弦長（m）（osm_mapd curvResampleM / curvChordM）
   static const resampleM = 1.0;
   static const chordM = 10.0;
+  /// 弦長隨車速加長（刻意分歧，見檔頭）：[chordLowKph] 以下 [chordM]，到 [chordHighKph] 線性加長到 [chordMaxM]
+  static const chordLowKph = 70.0;
+  static const chordHighKph = 90.0;
+  static const chordMaxM = 50.0;
+
+  /// 車速 [vMps]（m/s）用的弦長（m，取整數）
+  static double chordFor(double vMps) {
+    final kph = vMps.isFinite ? vMps * 3.6 : 0.0;
+    if (kph <= chordLowKph) return chordM;
+    if (kph >= chordHighKph) return chordMaxM;
+    return (chordM + (chordMaxM - chordM) * (kph - chordLowKph) / (chordHighKph - chordLowKph)).roundToDouble();
+  }
   /// 曲率算到多遠（m）、找最急彎到多遠（m）
   static const calcM = 550.0;
   static const profileM = 500.0;
@@ -64,7 +80,7 @@ class OsmCurve {
   }
 
   /// 每 [resampleM] 一點的曲率（osm_mapd resampledCurvature）；路徑不到 3 m → 空
-  static List<double> resampled(List<(double, double, double)> s) {
+  static List<double> resampled(List<(double, double, double)> s, {double chord = chordM}) {
     if (s.length < 2) return const [];
     final total = math.min(s.last.$3, calcM);
     final n = (total / resampleM).floor() + 1;
@@ -81,19 +97,19 @@ class OsmCurve {
       lat[i] = a.$1 + (b.$1 - a.$1) * t;
       lon[i] = a.$2 + (b.$2 - a.$2) * t;
     }
-    final h = (chordM / resampleM).round();
+    final h = (chord / resampleM).round();
     return [
       for (var i = 0; i < n; i++)
         i >= h && i < n - h ? signedMenger(lat[i - h], lon[i - h], lat[i], lon[i], lat[i + h], lon[i + h]) : 0.0,
     ];
   }
 
-  /// 前方曲率與建議過彎車速；比對不到 / 路太短 → null
-  static CurveInfo? analyze(OsmRoads roads, RoadMatch m) {
+  /// 前方曲率與建議過彎車速；比對不到 / 路太短 → null；[chord] 弦長（m，[chordFor]）
+  static CurveInfo? analyze(OsmRoads roads, RoadMatch m, {double chord = chordM}) {
     final path = samplePath(roads, m);
-    final k = resampled(path);
+    final k = resampled(path, chord: chord);
     if (k.isEmpty) return null;
-    final h = (chordM / resampleM).round();
+    final h = (chord / resampleM).round();
     final cur = k.length > h ? k[h] : 0.0;
     var maxAbs = 0.0, maxSigned = 0.0, maxD = 0.0;
     for (var i = 0; i < k.length; i++) {
@@ -110,14 +126,14 @@ class OsmCurve {
       final cap = lim > 0 && lim / 3.6 < capMps ? lim / 3.6 : capMps;
       tsl = turnSpeed(maxAbs, cap: cap);
     }
-    return CurveInfo(curK: cur, maxK: maxSigned, maxD: maxD, tslMps: tsl, pathM: path.last.$3, k: k, limitKph: lim);
+    return CurveInfo(curK: cur, maxK: maxSigned, maxD: maxD, tslMps: tsl, pathM: path.last.$3, k: k, limitKph: lim, chordM: chord);
   }
 }
 
 class CurveInfo {
   const CurveInfo({required this.curK, required this.maxK, required this.maxD, required this.tslMps,
-      required this.pathM, required this.k, this.limitKph = 0});
-  /// 目前曲率（第 10 m；1/m，正 = 左彎）
+      required this.pathM, required this.k, this.limitKph = 0, this.chordM = OsmCurve.chordM});
+  /// 目前曲率（第 [chordM] m；1/m，正 = 左彎）
   final double curK;
   /// 500 m 內最急的曲率（有號）與距離（m）
   final double maxK, maxD;
@@ -129,6 +145,8 @@ class CurveInfo {
   final List<double> k;
   /// 目前道路速限（km/h；0 = 不知道）
   final int limitKph;
+  /// 這次用的弦長（m）
+  final double chordM;
 }
 
 /// 急彎點（[CurveDecider] 用）：在里程 [odo]（m）、曲率 [k]、建議車速 [vt]（m/s，不受速限限制）
@@ -145,8 +163,8 @@ class CurvePt {
 ///     刻意分歧：第一、二版是「|k| >= 0.005 連續 15 m 以上」，那是看彎多長不是多急，
 ///       瑞竹路、建國路橋上下這種轉 7～11° 的短彎都被擋掉；使用者要求改看急度
 ///   進入（2026-12-17 第三版，依使用者「先換側向 g」）：用地圖曲率和目前車速預估的側向加速度 v² × |k|
-///     超過 [latAccelMax]（[latAccelMaxG] 0.3 g × 9.80665 ≈ 2.94 m/s²），而且距離 <= 進入距離
-///     （第一、二版是「車速比建議車速 √(2.0 / |k|) 快 5 km/h」，換算約 2.3～2.7 m/s²，隨半徑變；改成一個 g 門檻比較好懂、好調；使用者先定 2.5 m/s²、改 2.0 m/s²，再定 0.3 g、試過 0.25 g，2026-12-17 改回 0.3 g）
+///     超過 [latAccelMax]（[latAccelMaxG] 0.35 g × 9.80665 ≈ 3.43 m/s²），而且距離 <= 進入距離
+///     （第一、二版是「車速比建議車速 √(2.0 / |k|) 快 5 km/h」，換算約 2.3～2.7 m/s²，隨半徑變；改成一個 g 門檻比較好懂、好調；使用者先定 2.5 m/s²、改 2.0 m/s²，再定 0.3 g、試過 0.25 g，2026-12-17 改回 0.3 g，同日改 0.35 g 並加長高速弦長）
 ///     提前距離照舊用建議車速 √(2.0 / |k|) 算（門檻只決定切不切）
 ///     預估值不是量到的 g：量到的要進彎才有，那時已經來不及提前切
 ///     進入距離 = 車速 × [latencyS] 2 s ＋ (v² − vt²) / (2 × [decelMps2] 0.8)，上限 [capM] 400 m（和測速照相同一套算法，沒有緩衝秒數）
@@ -170,8 +188,8 @@ class CurveDecider {
   static const sharpK = 1 / sharpR;
   /// 一個彎至少要轉幾度才算（第三版）
   static const minTurnDeg = 6.0;
-  /// 預估側向加速度門檻：[latAccelMaxG] 0.3 g，換算成 m/s²（× 標準重力 9.80665）≈ 2.94 m/s²；超過就切 E2E
-  static const latAccelMaxG = 0.3;
+  /// 預估側向加速度門檻：[latAccelMaxG] 0.35 g，換算成 m/s²（× 標準重力 9.80665）≈ 3.43 m/s²；超過就切 E2E
+  static const latAccelMaxG = 0.35;
   static const gravity = 9.80665;
   static const latAccelMax = latAccelMaxG * gravity;
   /// 「中」的參數（第一版的固定值）
