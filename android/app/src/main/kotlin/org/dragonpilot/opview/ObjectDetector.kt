@@ -63,8 +63,6 @@ import android.os.PowerManager
 import android.os.Build
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.BitmapRegionDecoder
-import android.graphics.Rect
 import android.graphics.Matrix
 import android.os.Handler
 import android.os.Looper
@@ -107,12 +105,12 @@ class ObjectDetector private constructor(private val context: Context) {
         private const val MAX_RESULTS = 24
         private const val MAX_CANDIDATES = 100
         /// 只取車道上會遇到的類別（COCO 標籤索引：0 person、1 bicycle、2 car、3 motorcycle、5 bus、7 truck、
-        /// 9 traffic light（v2.0.13 紅綠燈燈色判讀，[SignalReader]））
+        /// 9 traffic light（號誌框：判斷前方路口；燈色判讀 2026-12-17 已移除））
         private val WANTED = intArrayOf(0, 1, 2, 3, 5, 7, 9)
         private val NAMES = mapOf(0 to "person", 1 to "bicycle", 2 to "car", 3 to "motorcycle", 5 to "bus", 7 to "truck",
             9 to "traffic light")
         private const val TRAFFIC_LIGHT = 9
-        /// 每張最多判讀幾個燈頭（分數高的先；同 cockpit）
+        /// 每張最多回傳幾個號誌框（分數高的先；同 cockpit）
         private const val MAX_SIGNALS = 6
         /// 背景號誌偵測兩塊重疊比例（接縫上的號誌由完整涵蓋的那塊負責）
         private const val SIGNAL_TILE_OVERLAP = 0.12f
@@ -144,14 +142,12 @@ class ObjectDetector private constructor(private val context: Context) {
                         val centerX = (call.argument<Double>("centerX") ?: 0.5).toFloat()
                         // 相機感光元件寬 / 高（1928 / 1208）：串流常是 1280×720，切塊要在「感光元件座標」是正方形
                         val sensorAspect = (call.argument<Double>("sensorAspect") ?: 0.0).toFloat()
-                        // 紅綠燈燈色判讀（v2.0.13，顯示設定「紅綠燈燈色」，預設開啟）
-                        val signals = call.argument<Boolean>("signals") ?: true
                         // 背景號誌偵測（2026-12-08，opview OSM 實驗模式）：只解 traffic light、全解析度、上方畫面切 N 塊；
                         // cropFrac = JPEG 是整張畫面上方多少比例（擷取時已裁切；座標換回整張畫面）
                         val signalOnly = call.argument<Boolean>("signalOnly") ?: false
                         val cropFrac = (call.argument<Double>("cropFrac") ?: 1.0).toFloat().coerceIn(0.1f, 1f)
                         if (bytes == null) { result.error("args", "jpeg missing", null); return@setMethodCallHandler }
-                        detector.detectAsync(bytes, minScore, accel, model, high, centerX, sensorAspect, signals,
+                        detector.detectAsync(bytes, minScore, accel, model, high, centerX, sensorAspect,
                                 signalOnly, cropFrac) { map, err ->
                             when {
                                 err == null -> result.success(map)
@@ -602,12 +598,12 @@ class ObjectDetector private constructor(private val context: Context) {
     }
 
     fun detectAsync(jpeg: ByteArray, minScore: Float, accel: String, model: String, high: Boolean, centerX: Float,
-                    sensorAspect: Float, signals: Boolean, signalOnly: Boolean, cropFrac: Float,
+                    sensorAspect: Float, signalOnly: Boolean, cropFrac: Float,
                     done: (Map<String, Any>?, String?) -> Unit) {
         worker.execute {
             val out = try {
                 if (signalOnly) detectSignals(jpeg, minScore, accel, model, sensorAspect, cropFrac, centerX)
-                else detect(jpeg, minScore, accel, model, high, centerX, sensorAspect, signals)
+                else detect(jpeg, minScore, accel, model, high, centerX, sensorAspect)
             } catch (t: Throwable) {
                 Log.w(TAG, "detect failed", t); null
             }
@@ -636,7 +632,7 @@ class ObjectDetector private constructor(private val context: Context) {
     //   2. 車輛類（小車 / 貨車 / 大客車）跨類別合併：同一台車同時被認成小車和貨車時只留分數高的；機車 / 單車同理
     //   3. 機車 / 單車上的騎士（行人框大半疊在機車框上）不另外當行人
     private fun detect(jpeg: ByteArray, minScore: Float, accel: String, model: String, high: Boolean, centerX: Float,
-                       sensorAspect: Float, signals: Boolean = true): Map<String, Any>? {
+                       sensorAspect: Float): Map<String, Any>? {
         if (!ensureLoaded(accel, model)) return null
         val t0 = SystemClock.elapsedRealtime()
 
@@ -706,24 +702,6 @@ class ObjectDetector private constructor(private val context: Context) {
         // 紅綠燈另外算（最多 [MAX_SIGNALS] 個），不佔用人車的 [MAX_RESULTS] 個名額
         val result = kept.filter { p -> p[0].toInt() != TRAFFIC_LIGHT && (p[0] != 0f || riders.none { r -> overlapOf(p, r) > 0.5f }) }
             .take(MAX_RESULTS) + kept.filter { it[0].toInt() == TRAFFIC_LIGHT }.take(MAX_SIGNALS)
-        // 紅綠燈：燈頭框內的發光像素判讀燈色 / 箭頭（[SignalReader]）
-        val lamps = HashMap<FloatArray, List<SignalReader.Lamp>>()
-        var signalMs = 0L
-        if (signals) {
-            val ts = SystemClock.elapsedRealtime()
-            val heads = result.filter { it[0].toInt() == TRAFFIC_LIGHT }
-            if (heads.isNotEmpty()) {
-                val region = try { BitmapRegionDecoder.newInstance(jpeg, 0, jpeg.size, false) } catch (t: Throwable) { null }
-                for (h in heads) {
-                    val l = try { readSignal(h, decoded, region, bounds.outWidth, bounds.outHeight) } catch (t: Throwable) {
-                        Log.w(TAG, "signal read failed", t); null
-                    }
-                    if (!l.isNullOrEmpty()) lamps[h] = l
-                }
-                region?.recycle()
-            }
-            signalMs = SystemClock.elapsedRealtime() - ts
-        }
         decoded.recycle()
         val t2 = SystemClock.elapsedRealtime()
 
@@ -737,12 +715,9 @@ class ObjectDetector private constructor(private val context: Context) {
             "model" to (loadedModel ?: DEFAULT_MODEL),
             "gpuNote" to (gpuNote ?: ""),
             "bench" to (benchMs ?: ""),
-            "signalMs" to signalMs.toInt(),
             "objects" to result.map {
-                val m = hashMapOf<String, Any>("cls" to (NAMES[it[0].toInt()] ?: "car"), "score" to it[1].toDouble(),
+                hashMapOf<String, Any>("cls" to (NAMES[it[0].toInt()] ?: "car"), "score" to it[1].toDouble(),
                     "x0" to it[2].toDouble(), "y0" to it[3].toDouble(), "x1" to it[4].toDouble(), "y1" to it[5].toDouble())
-                lamps[it]?.let { l -> m["lamps"] = l.map { lamp -> mapOf("color" to lamp.color, "shape" to lamp.shape) } }
-                m
             },
         )
     }
@@ -822,7 +797,6 @@ class ObjectDetector private constructor(private val context: Context) {
             "model" to (loadedModel ?: DEFAULT_MODEL),
             "gpuNote" to (gpuNote ?: ""),
             "bench" to (benchMs ?: ""),
-            "signalMs" to 0,
             "objects" to kept.map {
                 hashMapOf<String, Any>("cls" to "traffic light", "score" to it[1].toDouble(),
                     "x0" to it[2].toDouble(), "y0" to it[3].toDouble(), "x1" to it[4].toDouble(), "y1" to it[5].toDouble())
@@ -935,44 +909,6 @@ class ObjectDetector private constructor(private val context: Context) {
 
     /// 合併用的類別組：0 行人、1 二輪（單車 / 機車）、2 車輛（小車 / 大客車 / 貨車）、3 紅綠燈
     private fun group(cls: Int): Int = when (cls) { 0 -> 0; 1, 3 -> 1; TRAFFIC_LIGHT -> 3; else -> 2 }
-
-    /// 一個燈頭框的燈色判讀：盡量從原始解析度 JPEG 解碼框內區域（[region]），失敗時用偵測用的縮小畫面 [decoded]。
-    /// 框外擴 8%（燈邊緣碰到框邊的區塊會被過濾）；最長邊縮到 256 px 以內（同 cockpit）
-    private fun readSignal(box: FloatArray, decoded: Bitmap, region: BitmapRegionDecoder?, fullW: Int, fullH: Int)
-            : List<SignalReader.Lamp>? {
-        val padX = (box[4] - box[2]) * .08f; val padY = (box[5] - box[3]) * .08f
-        val nx0 = (box[2] - padX).coerceIn(0f, 1f); val nx1 = (box[4] + padX).coerceIn(0f, 1f)
-        val ny0 = (box[3] - padY).coerceIn(0f, 1f); val ny1 = (box[5] + padY).coerceIn(0f, 1f)
-        var bmp: Bitmap? = null
-        if (region != null) {
-            val r = Rect((nx0 * fullW).toInt(), (ny0 * fullH).toInt(), (nx1 * fullW).toInt(), (ny1 * fullH).toInt())
-            if (r.width() >= 8 && r.height() >= 8) {
-                val longest = max(r.width(), r.height())
-                var sample = 1
-                while (longest / (sample * 2) >= 256) sample *= 2
-                bmp = region.decodeRegion(r, BitmapFactory.Options().apply {
-                    inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888 })
-            }
-        }
-        if (bmp == null) {
-            val x0 = (nx0 * decoded.width).toInt(); val y0 = (ny0 * decoded.height).toInt()
-            val w = ((nx1 - nx0) * decoded.width).toInt().coerceAtMost(decoded.width - x0)
-            val h = ((ny1 - ny0) * decoded.height).toInt().coerceAtMost(decoded.height - y0)
-            if (w < 8 || h < 8) return null
-            bmp = Bitmap.createBitmap(decoded, x0, y0, w, h)
-        }
-        var src = bmp!!
-        if (max(src.width, src.height) > 256) {
-            val k = 256f / max(src.width, src.height)
-            val scaled = Bitmap.createScaledBitmap(src, max(8, (src.width * k).toInt()), max(8, (src.height * k).toInt()), true)
-            if (scaled !== src) { if (src !== decoded) src.recycle(); src = scaled }
-        }
-        val px = IntArray(src.width * src.height)
-        src.getPixels(px, 0, src.width, 0, 0, src.width, src.height)
-        val out = SignalReader.read(px, src.width, src.height)
-        if (src !== decoded) src.recycle()
-        return out
-    }
 
     /// 交集 / 較小框面積
     private fun ioMin(a: FloatArray, b: FloatArray): Float {

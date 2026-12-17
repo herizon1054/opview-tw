@@ -100,7 +100,7 @@ class TdxRouteCard extends StatelessWidget {
       Text(speed == null ? '—' : '$speed', style: TextStyle(fontSize: 26 * s, fontWeight: FontWeight.w700,
           color: speed == null ? Colors.white54 : c, height: 1)),
       SizedBox(width: 4 * s),
-      Text(state.isMetric ? 'km/h' : 'mph', style: muted),
+      Text('km/h', style: muted),
       const Spacer(),
       if (speed != null && label.isNotEmpty)
         Container(
@@ -120,7 +120,7 @@ class TdxRouteCard extends StatelessWidget {
     // 回堵 / 車速驟降
     final q = state.tdxQueueInfo;
     if (q != null) {
-      final unit = state.isMetric ? 'km/h' : 'mph';
+      const unit = 'km/h';
       final len = '${tdxCardDist(q.len)}${q.open ? '+' : ''}';
       final where = q.d < 50 ? '回堵中' : tdxCardDist(q.d);
       if (withAlerts && state.tdxDropText.isNotEmpty) {
@@ -137,7 +137,6 @@ class TdxRouteCard extends StatelessWidget {
     // 車道車速：色塊（內 → 外）
     final lanes = state.tdxLanes;
     if (lanes != null) {
-      final kmh = state.isMetric;
       rows.add(row('車道', Row(mainAxisSize: MainAxisSize.min, children: [
         for (var i = 0; i < lanes.speeds.length; i++) ...[
           if (i > 0) SizedBox(width: 3 * s),
@@ -145,8 +144,7 @@ class TdxRouteCard extends StatelessWidget {
             width: 34 * s, height: 18 * s, alignment: Alignment.center,
             decoration: BoxDecoration(borderRadius: BorderRadius.circular(4 * s),
               // 顏色依國道壅塞分級（km/h）
-              color: tdxCongestionColor(tdxCongestionOf('Freeway',
-                  kmh ? lanes.speeds[i] : (lanes.speeds[i] / kmToMile).round()))),
+              color: tdxCongestionColor(tdxCongestionOf('Freeway', lanes.speeds[i]))),
             child: Text('${lanes.speeds[i]}', style: TextStyle(fontSize: 12 * s, height: 1,
                 fontWeight: FontWeight.w800, color: const Color(0xFF0B1114)))),
         ],

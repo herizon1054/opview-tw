@@ -116,7 +116,7 @@ class ClusterTdxInfo extends StatelessWidget {
     final speed = state.tdxNextSpeedDisplay;
     final c = speed == null ? Colors.white54 : tdxCongestionColor(state.tdxCongestion);
     final label = tdxCongestionLabel(state.tdxCongestion);
-    final unit = state.isMetric ? 'km/h' : 'mph';
+    const unit = 'km/h';
     final muted = TextStyle(fontSize: 10 * k, color: Colors.white54, height: 1.1, letterSpacing: .3);
     final body = TextStyle(fontSize: 12.5 * k, color: Colors.white.withAlpha(225), height: 1.1);
     final dist = TextStyle(fontSize: 10.5 * k, color: Colors.white60, height: 1.1,
@@ -186,8 +186,7 @@ class ClusterTdxInfo extends StatelessWidget {
               width: 27 * k, height: 15 * k, alignment: Alignment.center,
               decoration: BoxDecoration(borderRadius: BorderRadius.circular(3.5 * k),
                 gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: () {
-                  final col = tdxCongestionColor(tdxCongestionOf('Freeway',
-                      state.isMetric ? lanes.speeds[i] : (lanes.speeds[i] / kmToMile).round()));
+                  final col = tdxCongestionColor(tdxCongestionOf('Freeway', lanes.speeds[i]));
                   return [Color.alphaBlend(const Color(0x33FFFFFF), col), col];
                 }())),
               child: Text('${lanes.speeds[i]}', style: TextStyle(fontSize: 10.5 * k, height: 1,

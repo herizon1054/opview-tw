@@ -206,8 +206,6 @@ class OsmExpService {
   bool junctions = true;
   /// 一律記錄（收集資料）
   bool log = true;
-  /// 只收集資料：true = 不送任何指令給 comma。2026-12-08 第三版起 false（實際送指令；comma 端要有 exp_command 接收）
-  static bool collectOnly = false;
   String _osmRepo = tlOsmRepoDefault;
   UIState? _ui;
 
@@ -458,11 +456,11 @@ class OsmExpService {
     _srcEkfN = _srcGpsN = _ekfStale = _ekfGated = 0;
     _lagEgo.clear();
     _lagGps.clear();
-    if (log || collectOnly) {
+    if (log) {
       _logOpen = true;
       unawaited(OsmExpLog.instance.start({
         'feature': 'osm_exp', 'roads': _roads?.nWays, 'roads_osm': _roads?.info.osmAt.toIso8601String(),
-        'signals': _signals?.length, 'junctions': junctions, 'collect_only': collectOnly,
+        'signals': _signals?.length, 'junctions': junctions,
         'cameras': _spdCams?.length, 'cameras_at': _spdCams?.generatedAt, 'cam_mode': _spdMode, 'cam_tol': _spdTol,
         'ground': _ground == null ? _groundWhy : 'ok', 'ground_known': _ground?.known, 'ground_points': _ground?.points,
         'learn': {'scale': ls, 'lag': ll, 'cells': _learned.elev.cells.length},
@@ -1142,12 +1140,7 @@ class OsmExpService {
     }
     if (changed || _lastSend == null || now.difference(_lastSend!) >= sendEvery) {
       _lastSend = now;
-      if (collectOnly) {
-        // 只收集資料：不送給 comma，只記錄（cmd = 會送的指令）
-        if (_logOpen) _writeLog(cmd, t, d, v, 'collect');
-      } else {
-        unawaited(_send(gen, cmd, t, d, v));
-      }
+      unawaited(_send(gen, cmd, t, d, v));
     }
     _publish(target: t, d: d);
   }
@@ -1591,21 +1584,21 @@ class OsmExpService {
   void _publish({_Target? target, double? d, String status = ''}) {
     final roadName = _match != null && _roads != null ? _roads!.wayName(_match!.way) : '';
     final s = status.isNotEmpty ? status
-        : _problem ?? (_commaStatus.isNotEmpty && !collectOnly ? _commaStatus
+        : _problem ?? (_commaStatus.isNotEmpty ? _commaStatus
             : _heading == null ? '等待 GPS 航向（開始行駛後）'
             : !_known && _unknownWhy == 'no_road' ? '比對不到道路（不介入）'
             : !_known ? 'GPS 定位太舊（不介入）'
             : d == null ? '前方 ${OsmRoads.maxAheadM.round()} m 內沒有號誌${roadName.isEmpty ? '' : '（$roadName）'}'
             : '前方${target?.kind == roadKindJunction ? '路口' : target?.kind == roadKindRail ? '平交道' : '號誌'} ${d.round()} m'
-              '${collectOnly ? '｜收集資料（不送指令）' : _lastCmd == 'blended' ? '｜E2E' : ''}'
-              '${!collectOnly && _commaOk == true ? '｜comma 已收到' : ''}')
+              '${_lastCmd == 'blended' ? '｜E2E' : ''}'
+              '${_commaOk == true ? '｜comma 已收到' : ''}')
         + (_spd != null && _spdD != null && _spdD! <= OsmCameras.searchM
             ? '｜測速 ${_spd!.limitKph} 前方 ${_spdD!.round()} m${_spdDecider.active ? '（E2E）' : ''}' : '')
         + (_stacked ? '｜上下重疊' : _heightPicked ? '｜高度判斷${_roads != null && _match != null && _roads!.level(_match!.way) > 0 ? '高架' : '平面'}'
             : _adjacent > 0 ? '｜相鄰平行道路' : '')
         + (wantsCamera ? '｜相機${_cameraNote()}' : '');
     state.value = OsmExpState(running: _running, sigM: d, centerM: target?.centerD == null || d == null ? null : d + target!.centerD! - target.d,
-        kind: target == null ? null : kindName(target.kind), road: roadName, mode: collectOnly ? null : _lastCmd, status: s,
-        commaOk: collectOnly ? null : _commaOk);
+        kind: target == null ? null : kindName(target.kind), road: roadName, mode: _lastCmd, status: s,
+        commaOk: _commaOk);
   }
 }

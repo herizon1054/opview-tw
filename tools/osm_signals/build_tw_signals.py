@@ -25,7 +25,7 @@
        tw_signals.json     更新資訊（2026-12-07 追加）：OSM 時間、筆數、大小、SHA-256；
                            GitHub Release 自動更新用（opview-osm repo 的 workflow 發佈，App 先讀這個判斷要不要下載）
 
-用法（Windows，見 README_zh-TW.md）：
+用法（Windows，見專案根目錄 OSM_EXP_MODE_zh-TW.md）：
   python build_tw_signals.py                  # 下載＋產生，輸出在 .\\out
   python build_tw_signals.py --pbf 某檔.pbf    # 用自己的 pbf
   python build_tw_signals.py --force          # 強制重新下載

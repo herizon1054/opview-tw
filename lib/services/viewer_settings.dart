@@ -47,8 +47,7 @@ class ViewerSettings extends ChangeNotifier {
   /// 辨識性能（v2.0.10）：ultra 最高 / high 高（左右兩塊，推論 2 次）、mid 中 / low 低（正中央一塊，推論 1 次）；見 detectorModeParams
   String detectorMode = 'mid';
   /// 動態E2E模式-OSM判定（2026-12-08，預設關閉；lib/services/osm/）：手機 GPS＋OSM 道路資料比對在哪一條路、
-  /// 沿路找前方號誌，依車速決定「實驗模式 / ACC」。目前只收集資料（不送指令、一律記錄、含沒標號誌的路口），
-  /// 見 OsmExpService.collectOnly
+  /// 沿路找前方號誌，依車速決定「E2E / ACC」並送指令給 comma（一律記錄、含沒標號誌的路口）；見 OsmExpService
   bool osmExp = false;
   /// OSM 資料更新來源：GitHub 帳號/repo（Release 有 tw_signals.json / .bin、tw_roads.bin.gz）；空白 = 不自動更新
   String osmRepo = tlOsmRepoDefault;
@@ -63,8 +62,6 @@ class ViewerSettings extends ChangeNotifier {
   bool osmCameraVoice = true;
   /// 彎道提前 E2E（2026-12-17，移植 osm_mapd 彎道建議車速）：true 開（預設）；見 osm_curve.dart CurveDecider
   bool osmCurve = true;
-  /// 速度單位固定公制 km/h（2026-12-01 依使用者取消「公制 km/h」開關）
-  bool get metric => true;
   bool pictureInPicture = false;
   bool tdx = true; // TDX 路況顯示（opview 手機內建抓取：前方車速 + 事件跑馬燈）
   bool autoFullscreen = false; // 連線後自動收起側欄

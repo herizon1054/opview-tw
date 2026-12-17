@@ -511,10 +511,10 @@ class SpHud extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = spScale(width);
-    final metric = state.isMetric;
     final cruiseSet = state.isCruiseSet;
-    final boxW = (metric ? 200.0 : 172.0) * s, boxH = 204.0 * s;
-    final boxX = (60 + (172 - (metric ? 200.0 : 172.0)) / 2) * s, boxY = 45.0 * s;
+    // MAX 框固定公制寬 200（原版英制 172，位置以 172 為基準置中）
+    final boxW = 200.0 * s, boxH = 204.0 * s;
+    final boxX = (60 + (172 - 200.0) / 2) * s, boxY = 45.0 * s;
     final btn = 192.0 * s, icon = 144.0 * s, border = 30.0 * s;
     return IgnorePointer(child: Stack(fit: StackFit.expand, clipBehavior: Clip.hardEdge, children: [
       // 上方漸層
@@ -541,7 +541,7 @@ class SpHud extends StatelessWidget {
       Positioned(left: 0, right: 0, top: (180 - 176 / 2) * s, child: Center(
           child: _text('${state.displaySpeed.round()}', 176 * s, FontWeight.bold, Colors.white))),
       Positioned(left: 0, right: 0, top: (290 - 66 / 2) * s, child: Center(
-          child: _text(metric ? 'km/h' : 'mph', 66 * s, FontWeight.w500, whiteTranslucent))),
+          child: _text('km/h', 66 * s, FontWeight.w500, whiteTranslucent))),
       // 實驗模式鈕（只顯示）
       Positioned(right: border, top: border, width: btn, height: btn, child: DecoratedBox(
         decoration: const BoxDecoration(color: blackTranslucent, shape: BoxShape.circle),

@@ -519,7 +519,7 @@ void main() {
       state.leadOne = _lead(d, 0);
       final o2 = [CameraObject(1, RoadClass.car, d + .5, 0, .7, now)..hits = 2];
       await tester.pumpWidget(MaterialApp(home: Center(child: SizedBox(width: 420, height: 300,
-        child: LaneModelView(state: state, stale: false, metric: true, cameraObjects: () => o2)))));
+        child: LaneModelView(state: state, stale: false, cameraObjects: () => o2)))));
       await tester.pump(const Duration(milliseconds: 50));
       expect(tester.takeException(), isNull, reason: 'lead at $d m');
     }
@@ -539,11 +539,11 @@ void main() {
         CameraObject(i + 1, c, 25.0 + i * 8, i.isEven ? -3.6 : 3.6, .6, now)..hits = 2,
     ];
     await tester.pumpWidget(MaterialApp(home: Center(child: SizedBox(width: 420, height: 300,
-      child: LaneModelView(state: state, stale: false, metric: true, cameraObjects: () => objs)))));
+      child: LaneModelView(state: state, stale: false, cameraObjects: () => objs)))));
     await tester.pump(const Duration(milliseconds: 50));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(MaterialApp(home: SizedBox(width: 420, height: 300,
-      child: LaneModelView(state: state, stale: true, metric: false, cameraObjects: () => objs))));
+      child: LaneModelView(state: state, stale: true, cameraObjects: () => objs))));
     expect(tester.takeException(), isNull);
     state.dispose();
   });

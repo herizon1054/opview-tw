@@ -144,41 +144,6 @@ void main() {
     });
   });
 
-  group('traffic signal', () {
-    SignalHead head(double cx, double h, List<SignalLamp> lamps, {double score = .6, double y0 = .2}) =>
-        SignalHead(score, cx - .01, y0, cx + .01, y0 + h, lamps);
-
-    test('native result parsing', () {
-      final h = signalHeadFromMap({'cls': 'traffic light', 'score': .7, 'x0': .4, 'y0': .1, 'x1': .45, 'y1': .2,
-        'lamps': [{'color': 'red', 'shape': 'color'}, {'color': 'green', 'shape': 'left'}]})!;
-      expect(h.lamps, [const SignalLamp(SignalColor.red, SignalShape.circle),
-        const SignalLamp(SignalColor.green, SignalShape.left)]);
-      expect(signalHeadFromMap({'cls': 'traffic light', 'score': .7}), isNull);
-    });
-
-    test('picks the big head near the vanishing point, ignores the lower part of the image', () {
-      final near = head(.5, .08, [const SignalLamp(SignalColor.red, SignalShape.circle)]);
-      final side = head(.9, .1, [const SignalLamp(SignalColor.green, SignalShape.circle)]);
-      final low = head(.5, .2, [const SignalLamp(SignalColor.green, SignalShape.circle)], y0: .7);
-      expect(pickSignalHead([side, near, low]), same(near));
-    });
-
-    test('shown after two equal readings, expires after ttl', () {
-      final tr = TrafficSignalTracker();
-      final t0 = DateTime(2026, 11, 23);
-      final red = [head(.5, .08, [const SignalLamp(SignalColor.red, SignalShape.circle),
-        const SignalLamp(SignalColor.green, SignalShape.left)])];
-      tr.update(red, t0);
-      expect(tr.view(t0), isNull);
-      tr.update(red, t0.add(const Duration(milliseconds: 400)));
-      final v = tr.view(t0.add(const Duration(milliseconds: 400)))!;
-      expect(v.label, '紅燈 綠←');
-      tr.update([], t0.add(const Duration(milliseconds: 800)));
-      expect(tr.view(t0.add(const Duration(milliseconds: 1500))), isNotNull);
-      expect(tr.view(t0.add(const Duration(milliseconds: 1700))), isNull);
-    });
-  });
-
   group('curve lanes (no OSM)', () {
     // 直行 12 m 後半徑 12 m 左轉 90°
     List<(double, double)> leftTurn() {

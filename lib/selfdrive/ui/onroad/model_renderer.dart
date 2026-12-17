@@ -480,10 +480,8 @@ class ModelRendererPainter extends CustomPainter {
   void _drawLeadBox(Canvas canvas, Offset point, double distance, double vLead, [Rect? body]) {
     // 依短邊縮放：橫向 = 高（與原本相同），直向 = 寬，兩種方向外觀一致
     final scale = (min(contentRect.width, contentRect.height) / 600).clamp(0.6, 2.0);
-    final unit = state.isMetric ? 'km' : 'mph';
-    final conv = state.isMetric ? msToKph : msToMph;
-    final speed = vLead.isFinite ? (max(0.0, vLead) * conv).round().toString() : '—';
-    final label = '${distance.round()} m · $speed $unit';
+    final speed = vLead.isFinite ? (max(0.0, vLead) * msToKph).round().toString() : '—';
+    final label = '${distance.round()} m · $speed km';
     final closing = vLead.isFinite && state.vEgo.isFinite &&
         (state.vEgo - vLead) * msToKph > _leadClosingWarnKph;
 
@@ -521,7 +519,7 @@ class ModelRendererPainter extends CustomPainter {
     canvas.drawLine(Offset(c.dx + gapC, c.dy), Offset(rect.right - width * .18, c.dy), cross);
     canvas.drawLine(Offset(c.dx, rect.top + rect.height * .14), Offset(c.dx, c.dy - gapC), cross);
     canvas.drawLine(Offset(c.dx, c.dy + gapC), Offset(c.dx, rect.bottom - rect.height * .14), cross);
-    // 鎖定框下方：距離（固定公尺）· 前車速度（km 或 mph，不顯示 /h）。車距時間仍在右側儀表卡片。
+    // 鎖定框下方：距離（固定公尺）· 前車速度（km，不顯示 /h）。車距時間仍在右側儀表卡片。
     // 本車比前車快超過 20 km/h：底色改為系統紅色（與 critical 警示同色 0xC92231）。
     // 一律放框下方；只有超出畫面底部時往上收，避免被切掉
     _drawLeadLabel(canvas, label, closing, scale, centerX: point.dx, top: rect.bottom + 8 * scale);

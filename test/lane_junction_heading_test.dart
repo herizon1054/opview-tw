@@ -225,7 +225,7 @@ void main() {
     }
     for (var i = 0; i < 3; i++) {
       await tester.pumpWidget(MaterialApp(home: Center(child: SizedBox(width: 420, height: 300,
-        child: LaneModelView(state: state, stale: false, metric: true, cameraObjects: () => objs)))));
+        child: LaneModelView(state: state, stale: false, cameraObjects: () => objs)))));
       await tester.pump(const Duration(milliseconds: 300));
       expect(tester.takeException(), isNull);
     }

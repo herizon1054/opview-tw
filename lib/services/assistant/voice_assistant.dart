@@ -476,8 +476,7 @@ class VoiceAssistant {
     if (s == null || !s.tdxEnabled) {
       return {'available': false, 'reason': 'TDX 路況顯示沒有開啟（手機顯示設定）'};
     }
-    final metric = s.isMetric;
-    final unit = metric ? 'km/h' : 'mph';
+    const unit = 'km/h'; // 單位固定公制（2026-12-17 英制 mph 移除）
     final next = s.tdxNextSpeedDisplay;
     final rows = s.tdxEventRows;
     final evText = s.tdxEventText;
@@ -512,7 +511,7 @@ class VoiceAssistant {
       if (lanes != null)
         'lane_speeds_inner_to_outer': {'distance': tdxDistText(lanes.d), 'speeds': lanes.speeds},
       if (drop.isNotEmpty) 'speed_drop_warning': drop,
-      if (s.isConnected) 'own_speed': (metric ? s.vEgo * 3.6 : s.vEgo * 2.23694).round(),
+      if (s.isConnected) 'own_speed': (s.vEgo * 3.6).round(),
     };
   }
 
@@ -637,9 +636,8 @@ class VoiceAssistant {
     final cap = RoadCapture.instance;
     final rec = cap.isRecording ? {'recording': true, 'recorded_seconds': cap.elapsed.value} : {'recording': false};
     if (s == null || !s.isConnected) return {'connected_to_comma': false, ...rec};
-    final metric = s.isMetric;
-    final unit = metric ? 'km/h' : 'mph';
-    double conv(double ms) => metric ? ms * 3.6 : ms * 2.23694;
+    const unit = 'km/h'; // 單位固定公制（2026-12-17 英制 mph 移除）
+    double conv(double ms) => ms * 3.6;
     final lead = s.leadDistance;
     final vRel = (s.leadOne?['vRel'] as num?)?.toDouble();
     final headway = s.leadHeadway;

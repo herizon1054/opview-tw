@@ -53,38 +53,16 @@ Future<bool> isInPip() async {
   on PlatformException { return false; }
   on MissingPluginException { return false; }
 }
-// 狀態列（電量、訊號、時間）：主畫面與直向 opview 畫面顯示；橫向 / 全螢幕 / 子母畫面隱藏。
-// 導航列一律隱藏。由 app.dart 的 _SystemUiSync 依目前畫面呼叫 setStatusBarVisible()。
-bool _statusBarWanted = false;
-bool? _statusBarApplied;
+// 狀態列（電量、訊號、時間）的顯示 / 隱藏由 app.dart 的 _SystemUiSync 呼叫
+// parking_system_ui.dart 的 setParkingAppStatusBarVisible()（2026-12-17：這裡原本那份沒人呼叫的 setStatusBarVisible 已移除）。
 
-Future<void> setStatusBarVisible(bool show) async {
-  _statusBarWanted = show;
-  if (_statusBarApplied == show) return;
-  await _applySystemUi();
-}
-
-Future<void> _applySystemUi() async {
-  final show = _statusBarWanted;
+/// 進全螢幕時重新套用 immersive（系統列被手勢或對話框叫出後有時不會自動收回）
+Future<void> reapplyImmersive() async {
   try {
-    if (show) {
-      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: const [SystemUiOverlay.top]);
-      // 黑底白字，和 opview 深色背景一致
-      SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-        statusBarColor: Color(0xFF000000),
-        statusBarIconBrightness: Brightness.light, // Android：白色圖示
-        statusBarBrightness: Brightness.dark,      // iOS
-      ));
-    } else {
-      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    }
-    _statusBarApplied = show;
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   } on PlatformException { /* best-effort */ }
   on MissingPluginException { /* best-effort */ }
 }
-
-/// 重新套用目前的系統列設定（被系統手勢或對話框叫出後有時不會自動收回）
-Future<void> reapplyImmersive() => _applySystemUi();
 /// 以系統瀏覽器開啟網址（OP 設定網頁）
 Future<bool> openUrl(String url) async {
   try { return await _channel.invokeMethod<bool>('openUrl', url) ?? false; }

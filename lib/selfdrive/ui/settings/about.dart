@@ -17,8 +17,8 @@ void _registerLicenses() {
     yield LicenseEntryWithLineBreaks(['opview'], await rootBundle.loadString('assets/licenses/opview_LICENSE.txt'));
     final mit = await rootBundle.loadString('assets/licenses/openpilot_MIT.txt');
     yield LicenseEntryWithLineBreaks(['openpilot'], mit);
-    // v2.0.13：紅綠燈燈色判讀（SignalReader.kt）、追蹤器參考。該 repo 以 openpilot 的 MIT License（Copyright (c) 2018 comma.ai）散布
-    yield LicenseEntryWithLineBreaks(['sunnypilot-carrot-cockpit-tw（紅綠燈判讀）'], mit);
+    // v2.0.13：追蹤器參考（紅綠燈燈色判讀 2026-12-17 已移除）。該 repo 以 openpilot 的 MIT License（Copyright (c) 2018 comma.ai）散布
+    yield LicenseEntryWithLineBreaks(['sunnypilot-carrot-cockpit-tw（追蹤器參考）'], mit);
     // 2026-12-13：介面字型 Outfit（opview 標誌、英文、數字）
     yield LicenseEntryWithLineBreaks(['Outfit（介面字型）'], await rootBundle.loadString('assets/licenses/Outfit_OFL.txt'));
     final apache = await rootBundle.loadString('assets/licenses/apache-2.0.txt');

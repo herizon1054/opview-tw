@@ -98,7 +98,6 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   void _settingsChanged() {
     // 介面配色改變：重建 MaterialApp（主題主色、主畫面）
     if (_paletteVersion != UiPalette.version) setState(() => _paletteVersion = UiPalette.version);
-    _uiState.isMetric = _settings.metric;
     _uiState.tdxEnabled = _settings.tdx;
     _syncTdx();
     // 專業除錯模式：LINE 通知關閉（不讀、不顯示）

@@ -568,8 +568,8 @@ class ObjectDetectionService {
   final intersection = IntersectionCue();
   /// 紅綠燈路口偵測（一律開啟，2026-11-24 起沒有顯示設定）
   bool signalsEnabled = true;
-  /// 這張辨識到的號誌框數 / 其中在前方的框數、原生端判讀時間（log 用；燈色判讀已關閉，應為 0）
-  int lastSignalHeads = 0, lastSignalRead = 0, lastSignalMs = 0;
+  /// 這張辨識到的號誌框數 / 其中在前方的框數（log 用）
+  int lastSignalHeads = 0, lastSignalRead = 0;
   UIState? _state;
   MediaStreamTrack? Function()? _track;
   bool _running = false;
@@ -898,7 +898,6 @@ class ObjectDetectionService {
         'mode': runMode,
         'centerX': vanishingPointX(st),
         'sensorAspect': detectionCamera(st).width / detectionCamera(st).height,
-        'signals': false, // 2026-11-23：燈色不顯示，原生端不判讀燈頭（省時間）；號誌框照常回傳
         if (_signalOnly) 'signalOnly': true,
         if (_signalOnly) 'cropFrac': cropped ? cropFrac : 1.0,
         // 載入模型＋比速的那一張給 30 秒（2026-11-20：實機第一張常超過 8 秒，連兩次逾時就被誤判性能不足）
@@ -949,7 +948,6 @@ class ObjectDetectionService {
       }
       lastSignalHeads = lights;
       lastSignalRead = ahead;
-      lastSignalMs = (res['signalMs'] as num?)?.toInt() ?? 0;
       // 「連續兩張」的時間窗口跟著實際間隔走（2026-12-08：間隔 1.5–1.7 秒時固定 1.5 秒永遠湊不成）
       final prevResult = lastResultAt;
       if (prevResult != null) {

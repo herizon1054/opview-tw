@@ -36,9 +36,6 @@ void main() {
     expect(s.tdxCongestion, 'slow');
     expect(s.tdxEventText, '前方: 施工 外側車道 / 車禍');
 
-    s.isMetric = false;
-    expect(s.tdxNextSpeedDisplay, (62 * kmToMile).round());
-
     // tici: 只有 0 < v <= 150 才顯示
     for (final v in [-1, 0, 151]) {
       s.applyTdx(_tdx(nextSpeed: v));

@@ -109,10 +109,9 @@ Color clusterTargetColor(ClusterTarget t) => switch (t.kind) {
 class ClusterObjectsPainter extends CustomPainter {
   final UIState state;
   final List<List<double>> transform;
-  final bool metric;
   final int _version;
 
-  ClusterObjectsPainter({required this.state, required this.transform, required this.metric})
+  ClusterObjectsPainter({required this.state, required this.transform})
       : _version = state.version;
 
   static const _halfWidthM = 0.9;  // 一般小客車寬約 1.8 m
@@ -207,7 +206,7 @@ class ClusterObjectsPainter extends CustomPainter {
       text = '$dist  ${(t.prob * 100).round()}%';
     } else {
       final v = t.vLead;
-      final spd = v == null ? '' : '  ${(math.max(0.0, v) * (metric ? msToKph : msToMph)).round()}';
+      final spd = v == null ? '' : '  ${(math.max(0.0, v) * msToKph).round()}';
       text = '${t.kind == ClusterTargetKind.lead1 ? 'L1' : 'L2'}${t.radar ? '' : ' V'}  $dist$spd';
     }
     final tp = TextPainter(
@@ -232,16 +231,15 @@ class ClusterObjectsPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(ClusterObjectsPainter old) =>
-      old._version != _version || old.transform != transform || old.metric != metric;
+      old._version != _version || old.transform != transform;
 }
 
 // ─────────────────────────── HUD 資料快照 ───────────────────────────
 
 /// 畫錶時用的資料（建構時從 UIState 取一次，painter 不再讀即時狀態）
 class ClusterSnapshot {
-  final double speed;          // 目前單位
-  final bool metric;
-  final int? setSpeed;         // 巡航設定速度（目前單位），沒設定為 null
+  final double speed;          // km/h
+  final int? setSpeed;         // 巡航設定速度（km/h），沒設定為 null
   final String gear;           // P / R / N / D / S / L / B / -
   final UIStatus status;
   final bool experimental;
@@ -261,7 +259,7 @@ class ClusterSnapshot {
   final double? temp;
   final DateTime now;
 
-  ClusterSnapshot.from(UIState s, {required this.metric})
+  ClusterSnapshot.from(UIState s)
       : speed = s.displaySpeed,
         setSpeed = s.isCruiseSet ? s.setSpeed.round() : null,
         gear = clusterGear(s.gearShifter),
@@ -292,7 +290,7 @@ class ClusterSnapshot {
         now = DateTime.now();
 
   bool get engaged => status == UIStatus.engaged;
-  String get unit => metric ? 'km/h' : 'mph';
+  String get unit => 'km/h';
   String get speedText => speed.round().toString();
 
   /// eGPU 標籤：eGPU（大模型在 eGPU 上跑）/ 載入中 / stock（comma 本機 GPU）/ --（comma 端未更新）
@@ -374,7 +372,6 @@ class ClusterHudView extends StatelessWidget {
   /// 影像（augmented_road_view 的 _videoLayer()）
   final Widget video;
   final bool stale;
-  final bool metric;
   final int hudEvery;
   /// 依相機區大小取得 3D → 2D 投影矩陣（augmented_road_view 的 _getTransform）
   final List<List<double>> Function(double w, double h) transformFor;
@@ -386,7 +383,7 @@ class ClusterHudView extends StatelessWidget {
   final List<CameraObject> Function()? cameraObjects;
 
   const ClusterHudView({super.key, required this.state, required this.style, required this.video,
-    required this.stale, required this.metric, required this.hudEvery, required this.transformFor,
+    required this.stale, required this.hudEvery, required this.transformFor,
     required this.overlays, this.laneModel = false, this.cameraObjects});
 
   @override
@@ -411,12 +408,12 @@ class ClusterHudView extends StatelessWidget {
         path: gemPath,
         radius: round ? cam.height / 2 : radius,
         child: model
-          ? LaneModelView(state: state, stale: stale, metric: metric,
+          ? LaneModelView(state: state, stale: stale,
               cameraObjects: cameraObjects ?? () => const <CameraObject>[])
           : Stack(fit: StackFit.expand, children: [
               video,
               if (!stale) CustomPaint(size: cam.size,
-                painter: ClusterObjectsPainter(state: state, transform: transform, metric: metric)),
+                painter: ClusterObjectsPainter(state: state, transform: transform)),
             ]))),
       // 相機外框（openpilot 啟用狀態色）
       Positioned.fromRect(rect: cam, child: IgnorePointer(child: gemPath != null
@@ -429,13 +426,13 @@ class ClusterHudView extends StatelessWidget {
         every: hudEvery,
         invalidateKey: (style, size, stale, state.status, state.experimentalMode, state.gearShifter,
           state.leftBlinker, state.rightBlinker, state.autoHoldHolding, state.autoHoldPaused,
-          state.egpuActive, state.egpuLoading, state.egpuSeen, metric),
+          state.egpuActive, state.egpuLoading, state.egpuSeen),
         builder: () => CustomPaint(size: size, painter: switch (style) {
-          LandscapeHud.bmw => BmwHudPainter(ClusterSnapshot.from(state, metric: metric), stale: stale),
-          LandscapeHud.benz => BenzHudPainter(ClusterSnapshot.from(state, metric: metric), stale: stale),
-          LandscapeHud.lambo => LamboHudPainter(ClusterSnapshot.from(state, metric: metric), state: state,
+          LandscapeHud.bmw => BmwHudPainter(ClusterSnapshot.from(state), stale: stale),
+          LandscapeHud.benz => BenzHudPainter(ClusterSnapshot.from(state), stale: stale),
+          LandscapeHud.lambo => LamboHudPainter(ClusterSnapshot.from(state), state: state,
               camera: cameraObjects?.call() ?? const <CameraObject>[], stale: stale),
-          _ => JimmyHudPainter(ClusterSnapshot.from(state, metric: metric), stale: stale),
+          _ => JimmyHudPainter(ClusterSnapshot.from(state), stale: stale),
         }))),
       // TDX 路況資訊＋事件列（v2.0.9，cluster_tdx.dart；依樣式拆開擺放）
       if (!stale) ...clusterTdxLayers(style, size, cam, state),
@@ -1015,13 +1012,13 @@ class BenzHudPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final w = size.width, h = size.height;
     final g = BenzGeometry(size);
-    final maxSpeed = s.metric ? 260.0 : 160.0;
+    const maxSpeed = 260.0;
     final speed = stale ? 0.0 : s.speed.clamp(0.0, maxSpeed).toDouble();
 
     // ── 左：車速錶 ──
     _dialFace(canvas, g.left, g.r);
-    final step = s.metric ? 20 : 10;
-    final labelEvery = s.metric ? 40 : 20;
+    const step = 20;
+    const labelEvery = 40;
     for (var v = 0; v <= maxSpeed; v += step) {
       final deg = _start + _sweep * v / maxSpeed;
       final major = v % labelEvery == 0 || v == maxSpeed;
@@ -1577,8 +1574,8 @@ class LamboHudPainter extends CustomPainter {
   void _speedGear(Canvas c, LamboGeometry g) {
     final o = g.left, r = g.r;
     _gaugeFace(c, o, r);
-    final maxSpeed = s.metric ? 200.0 : 120.0;
-    final step = s.metric ? 20 : 10;
+    const maxSpeed = 200.0;
+    const step = 20;
     for (var v = 0; v <= maxSpeed; v += step ~/ 2) {
       final deg = _start + _sweep * v / maxSpeed;
       final major = v % step == 0;

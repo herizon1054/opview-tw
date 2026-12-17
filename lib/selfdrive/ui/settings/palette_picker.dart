@@ -32,9 +32,6 @@ const paletteHelp = '樣式和配色點一下立即套用並記住，兩種樣�
     '・「青綠（預設）」與改版前的配色相同\n'
     '・橫向 HUD（吉米 / BMW / 賓士）的錶面用各自的配色，只有前車 L1 標記跟著主色';
 
-/// 舊名稱（測試與舊呼叫點用）：同 showLayoutPicker
-Future<void> showPalettePicker(BuildContext context, ViewerSettings settings) => showLayoutPicker(context, settings);
-
 Future<void> showLayoutPicker(BuildContext context, ViewerSettings settings) async {
   final scroll = ScrollController();
   await showDialog<void>(

@@ -67,18 +67,18 @@ void main() {
     expect(s.cpuUsagePercent, 24);
     expect(s.maxTempC, 52.4);
     expect(s.egpuSeen && s.egpuPresent && s.egpuActive, isTrue);
-    expect(ClusterSnapshot.from(s, metric: true).egpuText, 'eGPU');
+    expect(ClusterSnapshot.from(s).egpuText, 'eGPU');
 
     s.applyDeviceState({'deviceType': 'tici'}); // 舊版 comma：沒有這些欄位
     expect(s.egpuSeen, isFalse);
     expect(s.memoryUsagePercent, isNull);
-    expect(ClusterSnapshot.from(s, metric: true).egpuText, '--');
+    expect(ClusterSnapshot.from(s).egpuText, '--');
 
     s.applyDeviceState({'opviewEgpu': {'present': false, 'active': false}});
-    expect(ClusterSnapshot.from(s, metric: true).egpuText, 'stock');
+    expect(ClusterSnapshot.from(s).egpuText, 'stock');
 
     s.applySelfdriveState({'enabled': true, 'personality': 'standard'});
-    expect(ClusterSnapshot.from(s, metric: true).personalityText, 'std.');
+    expect(ClusterSnapshot.from(s).personalityText, 'std.');
     s.applySelfdriveState({'enabled': true, 'personality': 2});
     expect(s.personality, 'relaxed');
   });
@@ -102,7 +102,7 @@ void main() {
     expect(clusterLatAccel(2, [0, 10], [0, 1]), 0.0); // 低速視為 0
     expect(clusterLatAccel(10, [], []), 0.0);
     final s = UIState()..aEgo = 0.981;
-    expect(ClusterSnapshot.from(s, metric: true).lonG, closeTo(.1, 1e-9));
+    expect(ClusterSnapshot.from(s).lonG, closeTo(.1, 1e-9));
   });
 
   test('gear letters', () {

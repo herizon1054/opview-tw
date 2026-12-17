@@ -16,9 +16,7 @@ import 'package:opview/services/tdx/tdx_voice.dart' show TdxVoiceItem;
 
 const uiBorderSize = 30;
 const setSpeedNA = 255;
-const kmToMile = 0.621371;
 const msToKph = 3.6;
-const msToMph = 2.23694;
 
 // -- radarState LeadData --
 // 有沒有前車：dragonpilot（dplcc / dp0111pre，舊 cereal）欄位叫 status，
@@ -244,12 +242,8 @@ class UIState extends ChangeNotifier {
   int? get tdxNextSpeedKph =>
       _tdxAlive && _tdxNextSpeedRaw > 0 && _tdxNextSpeedRaw <= 150 ? _tdxNextSpeedRaw : null;
 
-  /// 前方車速（目前單位），無資料為 null
-  int? get tdxNextSpeedDisplay {
-    final v = tdxNextSpeedKph;
-    if (v == null) return null;
-    return isMetric ? v : (v * kmToMile).round();
-  }
+  /// 前方車速（km/h），無資料為 null
+  int? get tdxNextSpeedDisplay => tdxNextSpeedKph;
 
   /// 事件文字，格式與 tici 相同：「目前: a / b」或「前方: a / b」，無事件為空字串
   String get tdxEventText {
@@ -279,13 +273,8 @@ class UIState extends ChangeNotifier {
     return q == null ? null : (d: q.d, len: q.len, open: q.open, avg: q.avg, min: q.min);
   }
 
-  /// 路況卡用的回堵數字（車速為目前單位），沒有為 null
-  ({double d, double len, bool open, int avg, int min})? get tdxQueueInfo {
-    final q = _tdxAlive ? _tdxQueue : null;
-    if (q == null) return null;
-    int u(int kph) => isMetric ? kph : (kph * kmToMile).round();
-    return (d: q.d, len: q.len, open: q.open, avg: u(q.avg), min: u(q.min));
-  }
+  /// 路況卡用的回堵數字（車速 km/h），沒有為 null
+  ({double d, double len, bool open, int avg, int min})? get tdxQueueInfo => tdxQueueKph;
 
   /// 近距離警示觸發中（信心度 0.2 以上的目標在 2–3.25 m 內）：事件列顯示「碰撞注意」，優先於 TDX 事件。
   /// 斷線時不顯示。空字串 = 沒有。
@@ -412,7 +401,7 @@ class UIState extends ChangeNotifier {
     return portrait ? 'AUTO HOLD 自動煞車維持中' : 'AUTO HOLD 維持中';
   }
 
-  String _spd(int kph) => '${isMetric ? kph : (kph * kmToMile).round()}';
+  String _spd(int kph) => '$kph';
 
   /// 國道回堵：「回堵 1.2公里起 3.5公里｜均速 25」/「回堵中 還有 3.5公里以上｜均速 25」，沒有為空字串
   String get tdxQueueText {
@@ -423,12 +412,8 @@ class UIState extends ChangeNotifier {
     return q.d < 50 ? '回堵中 還有 $len｜$avg' : '回堵 ${tdxDistText(q.d)}起 $len｜$avg';
   }
 
-  /// 前方偵測器各車道車速（目前單位，依 LaneID 由內而外），沒有為 null
-  ({double d, List<int> speeds})? get tdxLanes {
-    final l = _tdxAlive ? _tdxLanes : null;
-    if (l == null) return null;
-    return (d: l.d, speeds: [for (final v in l.speeds) isMetric ? v : (v * kmToMile).round()]);
-  }
+  /// 前方偵測器各車道車速（km/h，依 LaneID 由內而外），沒有為 null
+  ({double d, List<int> speeds})? get tdxLanes => _tdxAlive ? _tdxLanes : null;
 
   /// 國道車速驟降：回堵起點在前方 2 公里內，且本車比回堵最慢路段快 40 km/h 以上。沒有為空字串。
   String get tdxDropText {
@@ -436,9 +421,8 @@ class UIState extends ChangeNotifier {
     if (q == null || q.d > tdxDropAheadM) return '';
     if (vEgo * 3.6 - q.min < tdxDropDeltaKph) return '';
     // 格式（2026-11-13）：「車速驟降 前方1.5公里 降至25km」
-    final unit = isMetric ? 'km' : 'mph';
-    return q.d < 50 ? '車速驟降 已進入回堵 降至${_spd(q.min)}$unit'
-        : '車速驟降 前方${tdxDistText(q.d)} 降至${_spd(q.min)}$unit';
+    return q.d < 50 ? '車速驟降 已進入回堵 降至${_spd(q.min)}km'
+        : '車速驟降 前方${tdxDistText(q.d)} 降至${_spd(q.min)}km';
   }
 
   /// 車速驟降開始時發出一次（app.dart 播單聲嗶）；同一段回堵 tdxDropBeepCooldown 內不重複
@@ -534,9 +518,6 @@ class UIState extends ChangeNotifier {
   // deviceState / roadCameraState — for camera intrinsics lookup
   String deviceType = '';
   String sensor = '';
-
-  // is_metric (default true, like stock)
-  bool isMetric = true;
 
   // active camera: 'road' or 'wideRoad' (switches on experimental mode)
   String streamType = 'road';
@@ -800,11 +781,10 @@ class UIState extends ChangeNotifier {
 
   // -- derived values --
 
-  /// display speed in current unit (km/h or mph)
+  /// display speed（km/h；2026-12-17 起英制 mph 移除，單位固定公制）
   double get displaySpeed {
     final v = vEgoClusterSeen ? vEgoCluster : vEgo;
-    final conv = isMetric ? msToKph : msToMph;
-    final s = v * conv;
+    final s = v * msToKph;
     return s > 0 ? s : 0;
   }
 
@@ -814,12 +794,8 @@ class UIState extends ChangeNotifier {
   /// is cruise actively set
   bool get isCruiseSet => _rawSetSpeed > 0 && _rawSetSpeed < setSpeedNA;
 
-  /// cruise set speed in current unit
-  double get setSpeed {
-    final s = _rawSetSpeed;
-    if (!isCruiseSet) return s;
-    return isMetric ? s : s * kmToMile;
-  }
+  /// cruise set speed（km/h）
+  double get setSpeed => _rawSetSpeed;
 
   /// is cruise available (not -1)
   bool get isCruiseAvailable => _rawSetSpeed != -1;

@@ -302,7 +302,7 @@ class _ReplayTestPageState extends State<ReplayTestPage> {
     return Column(children: [
       Expanded(child: Stack(fit: StackFit.expand, children: [
         ListenableBuilder(listenable: _st, builder: (_, __) => LaneModelView(
-          state: _st, stale: false, metric: true,
+          state: _st, stale: false,
           cameraObjects: _detecting ? () => _svc.objects() : () => const <CameraObject>[])),
         Positioned(left: 8, top: 8, right: 8, child: IgnorePointer(child: Row(
           crossAxisAlignment: CrossAxisAlignment.start, children: [

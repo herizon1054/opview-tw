@@ -625,7 +625,7 @@ const _helpAbout = 'opview 是 openpilot 的手機顯示 App，原始碼公開�
     '・openpilot（設計參考）：MIT License，Copyright (c) 2018 comma.ai\n'
     '・flutter_webrtc 1.3.0：MIT License\n'
     '・影像辨識模型 EfficientDet-Lite0（Google MediaPipe）、EfficientDet-Lite1（Google Coral test_data，移除後處理）、LiteRT（Google）：Apache License 2.0\n'
-    '・紅綠燈燈色判讀、追蹤器參考 sunnypilot-carrot-cockpit-tw v0.6.5：MIT License\n'
+    '・追蹤器參考 sunnypilot-carrot-cockpit-tw v0.6.5：MIT License\n'
     '・停車資料：交通部 TDX；新北市、新竹市政府開放資料（政府資料開放授權條款第 1 版）\n\n'
     '【注意】\n'
     '・按「開源授權」查看全部套件的授權全文\n'

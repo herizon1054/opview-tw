@@ -1,7 +1,6 @@
 import 'package:flutter/services.dart';
 
-/// Self-contained status-bar control for app.dart, including older opview hosts
-/// whose viewer_system.dart does not expose setStatusBarVisible.
+/// 狀態列顯示 / 隱藏（app.dart 的 _SystemUiSync 用）。
 bool? _applied;
 Future<void>? _pending;
 bool _wanted = false;

@@ -171,7 +171,7 @@ class DashboardCard extends StatelessWidget {
           ])),
           Expanded(flex: 3, child: CustomPaint(
             painter: _GaugePainter(stale ? 0 : state.displaySpeed,
-              state.isMetric ? 160 : 100, color),
+              160, color),
             child: Center(child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
               // P / R / N 檔：車速數字改成擋位大寫字母（P 紅、R 綠、N 白），
               // 單位隱藏（高度用透明佔位，版面不跳動）
@@ -182,7 +182,7 @@ class DashboardCard extends StatelessWidget {
               ] else ...[
                 Text(stale ? '—' : '${state.displaySpeed.round()}',
                   style: TextStyle(fontSize: h * .42, fontWeight: FontWeight.w700, height: 1)),
-                Text(state.isMetric ? 'km/h' : 'mph',
+                Text('km/h',
                   style: TextStyle(fontSize: h * .10, color: Colors.white70)),
               ],
               SizedBox(height: gaps * .5625),

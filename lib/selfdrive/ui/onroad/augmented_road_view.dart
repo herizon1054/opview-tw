@@ -476,7 +476,6 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
             style: style,
             video: _videoLayer(),
             stale: _stale,
-            metric: st.isMetric,
             hudEvery: widget.settings?.hudEvery ?? 4,
             transformFor: _getTransform,
             laneModel: _model3d,
@@ -759,7 +758,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
               // layer 0 + 1a: video + model overlay（「3D 道路畫面」：改成三線道 3D 模型，不畫相機與路徑）
               if (_model3d && !widget.pip)
                 Positioned.fromRect(rect: contentRect, child: ClipRect(child: LaneModelView(
-                  state: widget.uiState, stale: _stale, metric: widget.uiState.isMetric,
+                  state: widget.uiState, stale: _stale,
                   cameraObjects: () => ObjectDetectionService.instance.objects())))
               else
                 _videoLayer(),
@@ -802,7 +801,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                           ThrottledHud(
                             version: widget.uiState.version,
                             every: widget.settings?.hudEvery ?? 4,
-                            invalidateKey: (screenW, screenH, _stale, widget.uiState.isMetric,
+                            invalidateKey: (screenW, screenH, _stale,
                               widget.uiState.modernOverlay, widget.uiState.status,
                               widget.uiState.experimentalMode, widget.uiState.alertSize,
                               widget.uiState.leadDistance != null, widget.settings?.layout,
@@ -930,7 +929,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
             child: ThrottledHud(
               version: widget.uiState.version,
               every: widget.settings?.hudEvery ?? 4,
-              invalidateKey: (_stale, widget.uiState.isMetric, widget.uiState.modernOverlay,
+              invalidateKey: (_stale, widget.uiState.modernOverlay,
                 widget.uiState.status, widget.uiState.experimentalMode,
                 widget.uiState.alertSize, widget.uiState.alertText1, widget.uiState.leadDistance != null,
                 widget.uiState.tdxNextSpeedDisplay, widget.uiState.tdxCongestion,

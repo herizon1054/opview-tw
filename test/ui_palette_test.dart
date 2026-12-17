@@ -93,7 +93,7 @@ void main() {
     final settings = ViewerSettings();
     await settings.load();
     await tester.pumpWidget(MaterialApp(theme: ThemeData.dark(), home: Scaffold(body: Builder(
-        builder: (context) => TextButton(onPressed: () => showPalettePicker(context, settings),
+        builder: (context) => TextButton(onPressed: () => showLayoutPicker(context, settings),
             child: const Text('open'))))));
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();

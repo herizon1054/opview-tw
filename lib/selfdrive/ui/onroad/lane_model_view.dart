@@ -289,9 +289,8 @@ List<SceneObject> buildLaneScene(UIState s, List<CameraObject> camera, {DateTime
 class LaneModelView extends StatefulWidget {
   final UIState state;
   final bool stale;
-  final bool metric;
   final List<CameraObject> Function() cameraObjects;
-  const LaneModelView({super.key, required this.state, required this.stale, required this.metric,
+  const LaneModelView({super.key, required this.state, required this.stale,
     required this.cameraObjects});
   @override
   State<LaneModelView> createState() => _LaneModelViewState();
@@ -312,7 +311,7 @@ class _LaneModelViewState extends State<LaneModelView> {
     final scene = widget.stale ? const <SceneObject>[] : buildLaneScene(widget.state, widget.cameraObjects(), now: now);
     // 號誌路口（2026-11-23）：服務沒在執行時是 false
     return RepaintBoundary(child: CustomPaint(painter: LaneModelPainter(
-      state: widget.state, scene: scene, odo: _odo, stale: widget.stale, metric: widget.metric,
+      state: widget.state, scene: scene, odo: _odo, stale: widget.stale,
       blinkOn: now.millisecondsSinceEpoch % 800 < 450, phase: now.millisecondsSinceEpoch % 4000 / 4000,
       signalAhead: !widget.stale && ObjectDetectionService.instance.signalAhead(widget.state.vEgo, now))));
   }
@@ -1524,13 +1523,13 @@ class LaneModelPainter extends CustomPainter {
   final UIState state;
   final List<SceneObject> scene;
   final double odo;
-  final bool stale, metric, blinkOn;
+  final bool stale, blinkOn;
   /// 動畫相位 0–1（4 秒一圈）：前車狙擊鏡外圈旋轉
   final double phase;
   /// 前方有號誌路口（2026-11-23，號誌框；燈色不顯示）
   final bool signalAhead;
   LaneModelPainter({required this.state, required this.scene, required this.odo, required this.stale,
-    required this.metric, required this.blinkOn, this.phase = 0, this.signalAhead = false});
+    required this.blinkOn, this.phase = 0, this.signalAhead = false});
 
   /// 車道線畫到 50 m（2026-11-20：原本 90 m；追車視角不需要看太遠，遠處車道線也最不穩）
   static const _far = 50.0;
@@ -1955,7 +1954,7 @@ class LaneModelPainter extends CustomPainter {
       if (scopeTop != null && scopeTop < top.dy) labelAt = Offset(top.dx, scopeTop);
     }
     // 標籤：距離（+ 相機辨識的車種）
-    final dist = metric ? '${o.d.round()} m' : '${(o.d * 3.28084).round()} ft';
+    final dist = '${o.d.round()} m';
     final cls = o.classified ? roadClassLabel(o.cls) : '未分類';
     final color = mark ?? (o.kind == SceneKind.lead2 ? const Color(0xFFFFB547) : const Color(0xFFE6ECF4));
     return _Label(cls.isEmpty ? dist : '$cls $dist', labelAt, color, lead,

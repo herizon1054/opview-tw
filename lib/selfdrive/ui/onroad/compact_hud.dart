@@ -17,7 +17,7 @@ class CompactHud extends StatelessWidget {
     );
     return IgnorePointer(child: Stack(children: [
       Positioned(top: 3*u, left: 3*u, child: pill(stale ? '—' :
-        '${state.displaySpeed.round()} ${state.isMetric ? "km/h" : "mph"}', 12)),
+        '${state.displaySpeed.round()} km/h', 12)),
       Positioned(top: 3*u, right: 3*u, child: pill(
         'MAX ${!stale && state.isCruiseSet ? state.setSpeed.round() : "—"}', 8)),
       if (!stale && state.leadDistance != null)

@@ -138,7 +138,7 @@ class _OfflinePerfTestPageState extends State<OfflinePerfTestPage> {
       ),
       body: Stack(fit: StackFit.expand, children: [
         ListenableBuilder(listenable: _st, builder: (_, __) => LaneModelView(
-          state: _st, stale: false, metric: true, cameraObjects: () => _svc.objects())),
+          state: _st, stale: false, cameraObjects: () => _svc.objects())),
         Positioned(left: 12, right: 12, top: 12, child: IgnorePointer(child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(color: const Color(0xCC101722), borderRadius: BorderRadius.circular(8)),

@@ -53,7 +53,6 @@ void main() {
     final restored = ViewerSettings();
     await restored.load();
     expect(restored.layout, ViewerLayout.detailed);
-    expect(restored.metric, true); // 單位固定 km/h
     expect(restored.pictureInPicture, false); // v23：PiP 功能取消，load() 一律關閉
     expect(restored.brightness, .3);
     expect(restored.hudEvery, 1);
