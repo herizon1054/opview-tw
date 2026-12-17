@@ -102,7 +102,7 @@
 //      第二版（依使用者「改成距離開關分成關閉 短 中 長 預設是關閉 目前的設定值設為中」）：設定改成「彎道提前 E2E 距離」
 //      off / short / mid / long（預設 off；第一版算法 = mid），參數見 osm_curve.dart curveDistParams；exp.curve.on 改記選項
 //      第三版（依使用者「彎道很急我的車速又太快就應該提前切」「先換側向 g」）：拿掉「連續 15 m」改成整個彎至少轉 6°；
-//      進入條件改成預估側向加速度 v² × |k| > 0.25 g ≈ 2.45 m/s²（CurveDecider.latAccelMaxG / latAccelMax；先 2.5、2.0 m/s²、0.3 g，使用者 2026-12-17 改 0.25 g）；記錄 exp.curve.lat、lat_max（m/s²）、lat_max_g
+//      進入條件改成預估側向加速度 v² × |k| > 0.3 g ≈ 2.94 m/s²（CurveDecider.latAccelMaxG / latAccelMax；先 2.5、2.0 m/s²、0.3 g、0.25 g，使用者 2026-12-17 改回 0.3 g）；記錄 exp.curve.lat、lat_max（m/s²）、lat_max_g
 //   測速照相容許值（依使用者「車速改為 -5~+15 以5為單位」「追加測試選項不管車速多少就警示 但是不切換e2e」「測速不切換e2e就叫測試模式」）：
 //      −5 / 0 / +5 / +10 / +15，另加 camTolTest（不管車速到提前距離就語音提示一次、不受 40 km/h 限制、不送 E2E）；
 //      記錄 exp.spdcam.test、spdcam_voice.test
