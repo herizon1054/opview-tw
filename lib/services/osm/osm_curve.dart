@@ -138,9 +138,17 @@ class CurvePt {
 }
 
 /// 急彎前切 E2E（2026-12-17，opview 自己的判斷）
-///   急彎：前方 500 m 內半徑 <= [sharpR]（200 m，|k| >= 0.005），而且連續 [sustainM]（15 m）以上都這麼彎
-///     （單一節點的小折角不算：±10 m 弦長下 3° 折角的尖峰就有 |k| ≈ 0.005，只有 1～2 m 寬）
-///   進入：車速比該點建議車速 √(2.0 / |k|) 高 [marginKph]（5 km/h）以上，而且距離 <= 進入距離
+///   急彎（2026-12-17 第三版，依使用者「彎道很急、車速又太快就提前切」）：
+///     一個彎 = 同方向、|k| >= [OsmCurve.sigK]（半徑 400 m 內）連成的一段；整段轉角 Σ|k|·1 m >= [minTurnDeg]（6°）才算彎，
+///     彎裡半徑 <= [sharpR]（200 m，|k| >= 0.005）的點都拿來判斷（最急那點的建議車速最低，最先觸發）
+///     （OSM 畫線的小折點通常只轉 1～4°：±10 m 弦長下 3° 折角的尖峰也有 |k| ≈ 0.005，所以用轉角濾掉）
+///     刻意分歧：第一、二版是「|k| >= 0.005 連續 15 m 以上」，那是看彎多長不是多急，
+///       瑞竹路、建國路橋上下這種轉 7～11° 的短彎都被擋掉；使用者要求改看急度
+///   進入（2026-12-17 第三版，依使用者「先換側向 g」）：用地圖曲率和目前車速預估的側向加速度 v² × |k|
+///     超過 [latAccelMax]（[latAccelMaxG] 0.3 g × 9.80665 ≈ 2.94 m/s²），而且距離 <= 進入距離
+///     （第一、二版是「車速比建議車速 √(2.0 / |k|) 快 5 km/h」，換算約 2.3～2.7 m/s²，隨半徑變；改成一個 g 門檻比較好懂、好調；使用者先定 2.5 m/s²、改 2.0 m/s²，最後定 0.3 g）
+///     提前距離照舊用建議車速 √(2.0 / |k|) 算（門檻只決定切不切）
+///     預估值不是量到的 g：量到的要進彎才有，那時已經來不及提前切
 ///     進入距離 = 車速 × [latencyS] 2 s ＋ (v² − vt²) / (2 × [decelMps2] 0.8)，上限 [capM] 400 m（和測速照相同一套算法，沒有緩衝秒數）
 ///   維持：進入後維持到通過「符合條件的最遠那點」[passM]（10 m）；中途減速也不解除；彎道還沒過、車速還高 → 一路延長
 ///   解除：通過、設定關、上下重疊分不出哪一層（[block]）→ 交回 comma
@@ -160,8 +168,12 @@ const curveDistParams = <String, CurveDistParams>{
 class CurveDecider {
   static const sharpR = 200.0;
   static const sharpK = 1 / sharpR;
-  static const sustainM = 15.0;
-  static const marginKph = 5.0;
+  /// 一個彎至少要轉幾度才算（第三版）
+  static const minTurnDeg = 6.0;
+  /// 預估側向加速度門檻：[latAccelMaxG] 0.3 g，換算成 m/s²（× 標準重力 9.80665）≈ 2.94 m/s²；超過就切 E2E
+  static const latAccelMaxG = 0.3;
+  static const gravity = 9.80665;
+  static const latAccelMax = latAccelMaxG * gravity;
   /// 「中」的參數（第一版的固定值）
   static const latencyS = 2.0;
   static const decelMps2 = .8;
@@ -187,6 +199,9 @@ class CurveDecider {
     return math.min(d, pr.capM);
   }
 
+  /// 用地圖曲率 [k]（1/m）和車速 [v]（m/s）預估的側向加速度（m/s²）
+  static double latAccel(double v, double k) => v * v * k.abs();
+
   void reset() {
     active = _pending = false;
     _pendingT = 0;
@@ -195,24 +210,28 @@ class CurveDecider {
     why = 'none';
   }
 
-  /// 從曲率陣列挑出急彎點（連續 [sustainM] 以上 |k| >= [sharpK]、同號）；[odo0] = 陣列第 0 點的里程
+  /// 從曲率陣列挑出急彎點（第三版）：同號、|k| >= [OsmCurve.sigK] 連成一段，整段轉角 >= [minTurnDeg]，
+  /// 取段內 |k| >= [sharpK] 的點；[odo0] = 陣列第 0 點的里程
   static List<CurvePt> sharpPoints(CurveInfo info, double odo0) {
     final k = info.k;
     final out = <CurvePt>[];
-    final need = (sustainM / OsmCurve.resampleM).round();
+    final minTurn = minTurnDeg * math.pi / 180;
     var i = 0;
     while (i < k.length) {
-      if (k[i].abs() < sharpK || i * OsmCurve.resampleM > OsmCurve.profileM) {
+      if (k[i].abs() < OsmCurve.sigK || i * OsmCurve.resampleM > OsmCurve.profileM) {
         i++;
         continue;
       }
       var j = i;
-      while (j + 1 < k.length && k[j + 1].abs() >= sharpK && k[j + 1].sign == k[i].sign) {
+      var turn = k[i].abs() * OsmCurve.resampleM;
+      while (j + 1 < k.length && k[j + 1].abs() >= OsmCurve.sigK && k[j + 1].sign == k[i].sign) {
         j++;
+        turn += k[j].abs() * OsmCurve.resampleM;
       }
-      if (j - i + 1 >= need) {
+      if (turn >= minTurn - 1e-9) {
         for (var p = i; p <= j; p++) {
           if (p * OsmCurve.resampleM > OsmCurve.profileM) break;
+          if (k[p].abs() < sharpK) continue;
           out.add(CurvePt(odo0 + p * OsmCurve.resampleM, k[p], OsmCurve.turnSpeed(k[p].abs())));
         }
       }
@@ -237,7 +256,7 @@ class CurveDecider {
       for (final p in pts) {
         final r = p.odo - odo;
         if (r < -passM) continue;
-        if (v * 3.6 <= p.vt * 3.6 + marginKph) continue;
+        if (latAccel(v, p.k) <= latAccelMax) continue;
         anyFast = true;
         final need = enterM(v, p.vt, dist: dist) - r;
         if (need >= 0) {

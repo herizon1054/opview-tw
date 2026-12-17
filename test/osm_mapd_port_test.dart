@@ -132,6 +132,12 @@ OsmRoads _map() => _build([
         ..._line(0, 12000, 0, 300, step: 50),
         ..._line(300, 12000, 3, 300, step: 50).skip(1),
       ]),
+      // W8 短彎（像瑞竹路 44 巷附近）：往北 300 m → 兩個 3.5° 折點相隔 10 m（共轉 7°）→ 直線 300 m
+      _W('短彎路', 0, [
+        ..._line(0, 15000, 0, 300, step: 50),
+        (300 + 10 * math.cos(3.5 * math.pi / 180), 15000 - 10 * math.sin(3.5 * math.pi / 180), 0),
+        ..._line(300 + 10 * math.cos(3.5 * math.pi / 180), 15000 - 10 * math.sin(3.5 * math.pi / 180), 353, 300, step: 50).skip(1),
+      ]),
     ]);
 
 RoadMatch _start(OsmRoads r, int way) => RoadMatch(way, r.wayFirst(way), 0, 1, 0, 0, null, 1);
@@ -223,10 +229,42 @@ void main() {
       expect(OsmCurve.turnSpeed(c.maxK.abs()) * 3.6, closeTo(50.9, 3)); // 圓弧用 5° 一點的折線畫，略彎一點
       expect(c.maxD, inInclusiveRange(100, 260));
     });
-    test('直路 3° 小折角：曲率有尖峰，但不算急彎點（要連續 15 m）', () {
+    test('直路 3° 小折角：曲率有尖峰，但整個彎轉不到 6°，不算急彎點', () {
       final c = OsmCurve.analyze(r, _start(r, 7))!;
       expect(c.maxK.abs(), greaterThan(.004));
       expect(CurveDecider.sharpPoints(c, 0), isEmpty);
+    });
+    test('短彎共轉 7°（第三版）：舊版連續 15 m 擋掉，新版算急彎；預估側向加速度超過門檻就切', () {
+      final c = OsmCurve.analyze(r, _start(r, 8))!;
+      final pts = CurveDecider.sharpPoints(c, 0);
+      expect(pts, isNotEmpty);
+      // 舊版條件：|k| >= 0.005 連續不到 15 m
+      var run = 0, best = 0;
+      for (final k in c.k) {
+        run = k.abs() >= CurveDecider.sharpK ? run + 1 : 0;
+        best = math.max(best, run);
+      }
+      expect(best, lessThan(15));
+      final vt = pts.map((p) => p.vt).reduce(math.min);
+      expect(vt * 3.6, inInclusiveRange(35, 72.1)); // 半徑 200 m 以內
+      for (final p in pts) {
+        expect(p.odo, inInclusiveRange(285, 325));
+      }
+      // 預估側向加速度（車速² × 最急曲率）超過門檻（2.0 m/s²）、在提前距離內 → 切
+      final kMax = pts.map((p) => p.k.abs()).reduce(math.max);
+      final d = CurveDecider();
+      final v = math.sqrt(CurveDecider.latAccelMax * 1.05 / kMax);
+      expect(CurveDecider.latAccel(v, kMax), closeTo(CurveDecider.latAccelMax * 1.05, 1e-9));
+      for (var i = 0; i < 10; i++) {
+        d.update(.1, 300 - CurveDecider.enterM(v, vt) + 5, v, pts);
+      }
+      expect(d.active, isTrue);
+      // 門檻的 95% → 不切
+      final d2 = CurveDecider();
+      for (var i = 0; i < 10; i++) {
+        d2.update(.1, 280, math.sqrt(CurveDecider.latAccelMax * .95 / kMax), pts);
+      }
+      expect([d2.active, d2.why], [false, 'under']);
     });
   });
 
@@ -273,7 +311,7 @@ void main() {
       expect(d.active, isFalse);
       expect(d.holdOdo, isNull);
     });
-    test('車速不比建議車速快 5 km/h：不切（under）', () {
+    test('預估側向加速度不到門檻：不切（under）', () {
       final d = CurveDecider();
       for (var i = 0; i < 20; i++) {
         d.update(.1, 450 + i * 1.25, 12.5, pts); // 45 km/h（最急處建議約 49～51 km/h）
