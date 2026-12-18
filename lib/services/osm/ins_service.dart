@@ -191,6 +191,12 @@ class InsService {
     return t == null ? (null, 'no_pose') : fuser.voteD15(t);
   }
 
+  /// [heightD15] 這 15 秒窗實際涵蓋幾秒（2026-12-18，俯仰偏差學習算行駛距離用；歷史不到兩筆 = null）
+  double? heightD15SpanS() {
+    final h = fuser.altHist;
+    return h.length < 2 ? null : h.last.$1 - h.first.$1;
+  }
+
   /// 現在的輸出（推算到現在的 comma 時間）
   InsState? state() {
     final t = PoseService.instance.commaNowS();

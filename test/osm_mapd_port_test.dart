@@ -295,6 +295,59 @@ void main() {
     });
   });
 
+  group('③ OSM 折點過濾（2026-12-18：國3 龍井交流道主線短 way 左偏又偏回，50 m 弦長量成半徑 150～190 m）', () {
+    // 照航向表（每 1 m 一個航向，度）畫路徑，起點 (_lat0, _lon0)
+    List<(double, double, double)> path(double Function(double d) hdg, double len) {
+      var n = 0.0, e = 0.0;
+      final out = <(double, double, double)>[(_lat0, _lon0, 0)];
+      for (var d = 1.0; d <= len; d++) {
+        final b = hdg(d - .5) * math.pi / 180;
+        n += math.cos(b);
+        e += math.sin(b);
+        out.add((_lat0 + n / _ky, _lon0 + e / _kxAt, d));
+      }
+      return out;
+    }
+    CurveInfo info(List<(double, double, double)> p, double chord, {bool fast = true}) {
+      final k = OsmCurve.resampled(p, chord: chord);
+      return CurveInfo(curK: 0, maxK: 0, maxD: 0, tslMps: null, pathM: p.last.$3, k: k, chordM: chord, fastRoad: fast);
+    }
+    // 不過濾的版本（弦長 10 m 不套折點過濾，曲率照用 50 m 量的）
+    CurveInfo noFilter(CurveInfo c) =>
+        CurveInfo(curK: c.curK, maxK: c.maxK, maxD: c.maxD, tslMps: c.tslMps, pathM: c.pathM, k: c.k, chordM: OsmCurve.chordM);
+
+    test('主線 37° → 60 m 長的一段 55° → 回到 37°：不過濾是急彎點，過濾後沒有', () {
+      final c = info(path((d) => d >= 300 && d < 360 ? 55.0 : 37.0, 560), 50);
+      expect(CurveDecider.sharpPoints(noFilter(c), 0), isNotEmpty);
+      expect(CurveDecider.sharpPoints(c, 0), isEmpty);
+    });
+    test('左偏 19° 再右偏 13.5°（淨 5.5°，way 34637 → 34640 → 102663）：也濾掉', () {
+      final c = info(path((d) => d < 300 ? 212.6 : d < 360 ? 231.6 : 218.1, 560), 50);
+      expect(CurveDecider.sharpPoints(noFilter(c), 0), isNotEmpty);
+      expect(CurveDecider.sharpPoints(c, 0), isEmpty);
+    });
+    test('真的彎（半徑 150 m 轉 20°、之後直路）照樣算', () {
+      double h(double d) => d < 300 ? 0.0 : d < 352 ? (d - 300) / 150 * 180 / math.pi : 52 / 150 * 180 / math.pi;
+      final c = info(path(h, 560), 50);
+      expect(CurveDecider.sharpPoints(c, 0), isNotEmpty);
+    });
+    test('一般道路的真 S 彎（各轉 30°，半徑 120 m）照樣算：折點過濾只用在高速公路 / 快速道路主線', () {
+      final a = 30 * math.pi / 180 * 120; // 弧長
+      double h(double d) {
+        if (d < 250) return 0;
+        if (d < 250 + a) return (d - 250) / 120 * 180 / math.pi;
+        if (d < 250 + 2 * a) return 30 - (d - 250 - a) / 120 * 180 / math.pi;
+        return 0;
+      }
+      final c = info(path(h, 560), 50, fast: false);
+      expect(CurveDecider.sharpPoints(c, 0), isNotEmpty);
+    });
+    test('弦長 10 m（70 km/h 以下）不套折點過濾', () {
+      final c = info(path((d) => d >= 300 && d < 360 ? 55.0 : 37.0, 560), 10);
+      expect(CurveDecider.sharpPoints(c, 0), isNotEmpty);
+    });
+  });
+
   group('③ 急彎前切 E2E（CurveDecider）', () {
     // 從 100 m 處算（整段彎道都在 550 m 內）；里程 = 離山路起點的距離
     final c = OsmCurve.analyze(r, RoadMatch(6, r.wayFirst(6) + 2, 0, 1, 0, 0, null, 1))!;

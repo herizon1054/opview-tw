@@ -374,7 +374,7 @@ void main() {
     });
     test('2026-12-17 ④ comma 俯仰 15 秒爬升 4.2 m（沒有氣壓計、GPS 不用）→ 連三票選高架；下降 → 平面', () {
       StackHeightResolver w() {
-        final h = StackHeightResolver();
+        final h = StackHeightResolver(usePoseD15: true);
         for (var i = 0; i < 12; i++) {
           h.observe(r, g, surface, 30, 5, i.toDouble());
         }
@@ -406,7 +406,8 @@ void main() {
         }
         return h;
       }
-      for (final (d, why) in [(3.0, 'ok'), (5.0, 'pose_bad'), (null, 'stale'), (null, 'short'), (null, 'no_pose'), (null, 'no_init')]) {
+      for (final (d, why) in [(3.0, 'ok'), (5.0, 'pose_bad'), (null, 'stale'), (null, 'short'), (null, 'no_pose'), (null, 'no_init'),
+          (null, 'no_bias'), (null, 'no_dist')]) {
         final h = w();
         for (var t = 13; t < 17; t++) {
           expect(h.resolve(r, g, amb, 37, 5, t.toDouble(), poseD15: d, poseWhy: why), isNull, reason: why);
@@ -425,6 +426,17 @@ void main() {
         m = hb.resolve(r, g, amb, 37, 5, t.toDouble(), baroH: 48, baroD15: -4, poseD15: 4, poseWhy: 'ok');
       }
       expect([r.wayName(m!.way), hb.last.src], ['中山路', 'd15']);
+    });
+    test('2026-12-18 ④ 預設關：值照記（p_why = off），不投', () {
+      final h = StackHeightResolver();
+      expect(h.usePoseD15, isFalse);
+      for (var i = 0; i < 12; i++) {
+        h.observe(r, g, surface, 30, 5, i.toDouble());
+      }
+      for (var t = 13; t < 17; t++) {
+        expect(h.resolve(r, g, amb, 37, 5, t.toDouble(), poseD15: 6.0, poseWhy: 'ok'), isNull);
+      }
+      expect([h.last.vote, h.last.toLog()['p_d15'], h.last.toLog()['p_why']], [null, 6.0, 'off']);
     });
     test('記錄欄位', () {
       final h = warmed();

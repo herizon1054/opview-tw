@@ -674,7 +674,7 @@ class VehicleEkf {
 
 /// GPS 延遲估計結果
 class GpsLagEstimate {
-  const GpsLagEstimate(this.lagSec, this.corr, this.n, this.egoStd);
+  const GpsLagEstimate(this.lagSec, this.corr, this.n, this.egoStd, {this.sharp, this.maxLag = 2.0, this.step = 0.05});
   /// GPS 車速比 comma vEgo 落後幾秒（以「收到 GPS 的時間」為準；= 定位整體延遲）
   final double lagSec;
   /// 正規化互相關（0～1，越高越可信；< 0.8 不採用）
@@ -683,6 +683,16 @@ class GpsLagEstimate {
   final int n;
   /// 這段時間 vEgo 的標準差（m/s；車速沒變化時估不出來）
   final double egoStd;
+  /// 峰值尖不尖（2026-12-18）：corr(最佳 τ) − max(corr(最佳 τ ± [sharpOffsetS]))；只記錄（log 的 lag_sharp），不拿來判斷。
+  /// 車速接近一條斜線（上匝道加速、長下坡滑行）時整條相關曲線都約 1.0，這個值會接近 0。兩邊都超出搜尋範圍 = null
+  final double? sharp;
+  /// 搜尋範圍上限與間隔（LagLearner 用來判斷「估到邊界」）
+  final double maxLag, step;
+
+  static const sharpOffsetS = 0.3;
+
+  /// 最佳 τ 落在搜尋上限（≥ maxLag − step）：真正的延遲可能更大，也可能是相關曲線太平、雜訊把峰值推到邊界
+  bool get atEdge => lagSec >= maxLag - step - 1e-9;
 }
 
 /// 用 comma vEgo（[ego]：單調時間秒, m/s，每 0.1 秒）和 GPS 車速（[gps]：收到時間, m/s）估 GPS 延遲：
@@ -716,6 +726,8 @@ GpsLagEstimate? estimateGpsLag(List<(double, double)> ego, List<(double, double)
   final gd = gv.map((x) => x - gm).toList();
   final gss = gd.fold(0.0, (a, b) => a + b * b);
   var best = -2.0, bestTau = 0.0, bestStd = 0.0;
+  // 2026-12-18：每個 τ 的相關值（算峰值尖不尖用）
+  final corrs = <(double, double)>[];
   for (var tau = 0.0; tau <= maxLag + 1e-9; tau += step) {
     final ev = [for (final e in g) egoAt(e.$1 - tau)];
     final em = mean(ev);
@@ -727,6 +739,7 @@ GpsLagEstimate? estimateGpsLag(List<(double, double)> ego, List<(double, double)
     }
     if (sxx <= 0 || gss <= 0) continue;
     final c = sxy / math.sqrt(sxx * gss);
+    corrs.add((tau, c));
     if (c > best) {
       best = c;
       bestTau = tau;
@@ -734,7 +747,18 @@ GpsLagEstimate? estimateGpsLag(List<(double, double)> ego, List<(double, double)
     }
   }
   if (best < -1 || bestStd < minEgoStd) return null;
-  return GpsLagEstimate(bestTau, best, g.length, bestStd);
+  double? side(double t) {
+    if (t < -1e-9 || t > maxLag + 1e-9) return null;
+    (double, double)? nb;
+    for (final e in corrs) {
+      if (nb == null || (e.$1 - t).abs() < (nb.$1 - t).abs()) nb = e;
+    }
+    return nb == null || (nb.$1 - t).abs() > step ? null : nb.$2;
+  }
+  final lo = side(bestTau - GpsLagEstimate.sharpOffsetS), hi = side(bestTau + GpsLagEstimate.sharpOffsetS);
+  final nbMax = lo == null ? hi : hi == null ? lo : math.max(lo, hi);
+  return GpsLagEstimate(bestTau, best, g.length, bestStd,
+      sharp: nbMax == null ? null : best - nbMax, maxLag: maxLag, step: step);
 }
 
 /// 道路比對用的位置來源（2026-12-13 第二步，v2.1.0）：平常用 EKF，EKF 不可靠時自動退回手機 GPS，恢復後自動切回。

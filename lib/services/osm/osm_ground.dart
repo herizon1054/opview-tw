@@ -60,6 +60,13 @@
 //      投高架、下降 > 3.5 m 投平面；和 ③ 一樣要同時有平面與高架候選、連 [needVotes] 票、選定後保持 [holdS]。
 //      沒訂到姿態 / 姿態斷了 / 慣導重置 / 歷史不到 12 秒 / 窗內有姿態不可用 → 不投（記錄 p_why）。
 //      設定 [StackHeightResolver.usePoseD15]（預設開）。記錄：exp.height 的 p_d15、p_why，投出來時 src = pose。
+//
+// 2026-12-18（依使用者「依照你建議的去修改程式並推ci」，見 opview慣導記錄分析_20261218.md 第 3、4 節）：
+//   12/17 晚、12/18 早的記錄：comma 俯仰有約 +1.05° 偏差，平面路 15 秒「爬升」平均 +3.4～3.6 m，高速時原始 |d15| > 3.5 m 佔 94～100%，
+//   ④ 一旦遇到分不出的上下重疊，多半會投錯成高架（這兩趟 ambiguous 從沒為 true，所以還沒出事）。
+//   現在傳進來的 [poseD15] 改成 osm_exp_service 扣掉學到的俯仰偏差與地面高變化之後的值（osm_learn.dart PitchBiasLearner），
+//   偏差還沒學到 → poseWhy = no_bias（不投）。修正後回放誤觸發剩 0.7～2.1%，但還沒在真正分不出的上下層實車確認過，
+//   所以 [usePoseD15] 預設改成關：值照樣算、照樣記（p_d15、p_why = off），確認方向對了再打開。
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
@@ -186,9 +193,9 @@ class HeightInfo {
 
 class StackHeightResolver {
   /// [useGpsAlt]：GPS 高度要不要投票（2026-12-17 起預設不用，見檔頭）
-  StackHeightResolver({this.useGpsAlt = false, this.usePoseD15 = true});
+  StackHeightResolver({this.useGpsAlt = false, this.usePoseD15 = false});
   final bool useGpsAlt;
-  /// [usePoseD15]：comma 俯仰 15 秒變化要不要投票（2026-12-17 起預設開，見檔頭 ④）
+  /// [usePoseD15]：comma 俯仰 15 秒變化要不要投票（2026-12-17 預設開；2026-12-18 改預設關，等扣偏差後的值實車確認，見檔頭）
   final bool usePoseD15;
   /// ④ comma 俯仰 15 秒變化的門檻（m），和氣壓 15 秒變化同一個值
   static const poseD15M = 3.5;

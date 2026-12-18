@@ -13,6 +13,12 @@
 //   上限 min(道路速限, 144 km/h)；osm_mapd computeCurvatureAndTurnSpeed，側向加速度預設 2.0 m/s²）。
 //
 // 急彎前切 E2E（opview 自己的判斷，osm_mapd 只把建議車速交給 sunnypilot 的速度控制、不切模式）：見 [CurveDecider]
+//
+// 2026-12-18（依使用者「依照你建議的去修改程式並推ci」）：OSM 折點過濾（[CurveDecider] _isJog，刻意分歧，osm_mapd 沒有）。
+//   12/18 早國3 龍井交流道附近兩次誤切（08:10:55 32 m/s、08:32:58 29 m/s，各 blended 約 13 / 16 秒），重新查證後原因
+//   不是路徑預測走進匝道（walkAhead 一直在主線：11513 → 102662 → 34638、34637 → 34640 → 102663），
+//   而是主線橋頭 / 橋尾 60 m 左右的短 way 畫線左偏又偏回（實際車頭只轉 1～2°），50 m 弦長量成半徑 190 / 153 m。
+//   高速公路 / 快速道路主線、70 km/h 以上：彎道前後各延伸 2 倍弦長算淨轉角，淨轉角 < 6° 而且這個彎轉不到 25° → 不算彎。
 import 'dart:math' as math;
 
 import 'osm_roads.dart';
@@ -126,13 +132,15 @@ class OsmCurve {
       final cap = lim > 0 && lim / 3.6 < capMps ? lim / 3.6 : capMps;
       tsl = turnSpeed(maxAbs, cap: cap);
     }
-    return CurveInfo(curK: cur, maxK: maxSigned, maxD: maxD, tslMps: tsl, pathM: path.last.$3, k: k, limitKph: lim, chordM: chord);
+    final cls = roads.wayClass(m.way);
+    return CurveInfo(curK: cur, maxK: maxSigned, maxD: maxD, tslMps: tsl, pathM: path.last.$3, k: k, limitKph: lim, chordM: chord,
+        fastRoad: cls == 0 || cls == 1);
   }
 }
 
 class CurveInfo {
   const CurveInfo({required this.curK, required this.maxK, required this.maxD, required this.tslMps,
-      required this.pathM, required this.k, this.limitKph = 0, this.chordM = OsmCurve.chordM});
+      required this.pathM, required this.k, this.limitKph = 0, this.chordM = OsmCurve.chordM, this.fastRoad = false});
   /// 目前曲率（第 [chordM] m；1/m，正 = 左彎）
   final double curK;
   /// 500 m 內最急的曲率（有號）與距離（m）
@@ -147,6 +155,8 @@ class CurveInfo {
   final int limitKph;
   /// 這次用的弦長（m）
   final double chordM;
+  /// 目前在高速公路 / 快速道路主線（道路等級 0 / 1；2026-12-18 折點過濾只在這種路上用）
+  final bool fastRoad;
 }
 
 /// 急彎點（[CurveDecider] 用）：在里程 [odo]（m）、曲率 [k]、建議車速 [vt]（m/s，不受速限限制）
@@ -188,6 +198,10 @@ class CurveDecider {
   static const sharpK = 1 / sharpR;
   /// 一個彎至少要轉幾度才算（第三版）
   static const minTurnDeg = 6.0;
+  /// OSM 折點過濾（2026-12-18）：弦長加長時（> [OsmCurve.chordM]），彎道前後各延伸 [jogExtChords] 倍弦長算「淨轉角」，
+  /// 淨轉角 < [minTurnDeg]（或方向相反）而且這個彎本身轉不到 [jogMaxTurnDeg] → 當成 OSM 畫線的折點（左一下右一下），不算彎
+  static const jogExtChords = 2.0;
+  static const jogMaxTurnDeg = 25.0;
   /// 預估側向加速度門檻：[latAccelMaxG] 0.35 g，換算成 m/s²（× 標準重力 9.80665）≈ 3.43 m/s²；超過就切 E2E
   static const latAccelMaxG = 0.35;
   static const gravity = 9.80665;
@@ -246,7 +260,7 @@ class CurveDecider {
         j++;
         turn += k[j].abs() * OsmCurve.resampleM;
       }
-      if (turn >= minTurn - 1e-9) {
+      if (turn >= minTurn - 1e-9 && !_isJog(info, i, j, turn)) {
         for (var p = i; p <= j; p++) {
           if (p * OsmCurve.resampleM > OsmCurve.profileM) break;
           if (k[p].abs() < sharpK) continue;
@@ -256,6 +270,27 @@ class CurveDecider {
       i = j + 1;
     }
     return out;
+  }
+
+  /// OSM 折點（2026-12-18，依使用者「依照你建議的去修改程式並推ci」）：國3 龍井交流道附近兩次誤切（12/18 早 08:10:55、08:32:58）
+  /// 不是路徑走進匝道，而是主線在橋頭 / 橋尾有一段 60 m 左右的短 way，OSM 畫線左偏 10～19° 又偏回來
+  /// （way 102662 航向 46.7°、前後 36.7° / 約 37°；way 34640 航向 231.6°、前後 212.6° / 218.1°），實際車頭只轉 1～2°，
+  /// 50 m 弦長量成半徑 190 m / 153 m。真的彎前後延伸兩倍弦長，淨轉角還是整個彎的角度；折點左右抵消，淨轉角接近 0。
+  /// 只在高速公路 / 快速道路主線（[CurveInfo.fastRoad]）、弦長加長時（70 km/h 以上）用，市區 ±10 m 弦長、一般道路、匝道照舊；
+  /// 轉 [jogMaxTurnDeg]（25°）以上的彎不過濾。限制原因：只看地圖分不出「很短的真 S 彎」和「畫線折點」，
+  /// 山路的 S 彎（各轉 30°、半徑 120 m）在 50 m 弦長下也會左右抵消；高速公路主線沒有這種彎
+  static bool _isJog(CurveInfo info, int i, int j, double turn) {
+    if (!info.fastRoad || info.chordM <= OsmCurve.chordM + 1e-9) return false;
+    if (turn >= jogMaxTurnDeg * math.pi / 180) return false;
+    final k = info.k;
+    final ext = (info.chordM * jogExtChords / OsmCurve.resampleM).round();
+    final a = math.max(0, i - ext), b = math.min(k.length - 1, j + ext);
+    var net = 0.0;
+    for (var p = a; p <= b; p++) {
+      net += k[p] * OsmCurve.resampleM;
+    }
+    final sgn = k[i].sign;
+    return net * sgn < minTurnDeg * math.pi / 180;
   }
 
   /// [odo]：現在里程；[v]：m/s；[pts]：急彎點（[sharpPoints]）；[dist]：距離選項（off = 關閉）；[block]：不判斷的原因（null = 照常）

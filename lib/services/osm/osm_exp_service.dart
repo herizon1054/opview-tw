@@ -122,6 +122,12 @@
 // 2026-12-17（依使用者「用 comma 俯仰算出的「15 秒內升降超過 3.5 m」來補這一票 照做並推送跑 ci」）：
 //   慣導 15 秒高度變化（comma 俯仰 × 車速，InsService.heightD15）投上下重疊選層的票（osm_ground.dart ④，預設開），
 //   記錄 exp.height 的 p_d15、p_why，投出來時 src = pose。exp.ins 其他輸出照舊只記錄。
+// 2026-12-18（依使用者「依照你建議的去修改程式並推ci」，見 opview慣導記錄分析_20261218.md）：
+//   ④ 的 15 秒高度變化先扣掉 comma 俯仰偏差和地面高變化再投票（osm_learn.dart PitchBiasLearner，跨行程保存）：
+//   每筆定位記 (時間, 里程, 地面高, 是不是可信平面路)，平面路收偏差樣本；修正值 = d15 − 15 秒行駛距離 × tan(偏差) − 地面高 15 秒變化
+//   （地面高不知道就只扣偏差），偏差還沒學到 → p_why = no_bias（不投）。④ 預設改關（osm_ground.dart usePoseD15 = false），
+//   修正值照樣算、照樣記（exp.pb、exp.height 的 p_d15 / p_why = off），實車確認後再打開。
+//   GPS 延遲學習加「估到上限 / 額外延遲 ≥ 0.8 秒不可信」與每次最多改 0.1 秒（osm_learn.dart LagLearner），ekf_stats 多記 lag_sharp。
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -261,6 +267,17 @@ class OsmExpService {
   BaroService get _baro => BaroService.instance;
   OsmLearned _learned = OsmLearned();
   final _lagLearn = LagLearner();
+  // 2026-12-18：comma 俯仰偏差學習（osm_learn.dart PitchBiasLearner）
+  final _pitch = PitchBiasLearner();
+  /// 俯仰偏差用的定位歷史：(時間 ms, 里程 m, 地面高 m, 這筆是不是可信平面路)，留 [pitchHistMs]
+  final _pbHist = <(int, double, double?, bool)>[];
+  Map<String, Object?>? _pbLog;
+  static const pitchHistMs = 20000;
+  /// 收偏差樣本的最低車速（m/s）
+  static const pitchMinSpeed = 8.0;
+  /// 歷史兩筆之間斷超過這麼久（ms）就不收樣本
+  static const pitchMaxGapMs = 3000;
+  DateTime? _learnPitchAt;
   DateTime? _learnElevAt, _learnSaveAt;
   static const learnElevEvery = Duration(seconds: 60);
   static const learnSaveEvery = Duration(seconds: 60);
@@ -477,7 +494,12 @@ class OsmExpService {
     _ekf.extraLagSec = ll ?? 0.0;
     _lagLearn.applied = ll ?? 0.0;
     _lagLearn.chain.clear();
-    _learnElevAt = _learnSaveAt = null;
+    final lp = _learned.pitchFor(today);
+    _pitch.reset();
+    _pitch.saved = lp;
+    _pbHist.clear();
+    _pbLog = null;
+    _learnElevAt = _learnSaveAt = _learnPitchAt = null;
     _ekf.reset();
     InsService.instance.reset();
     _ekfMatch = null;
@@ -492,7 +514,7 @@ class OsmExpService {
         'signals': _signals?.length, 'junctions': junctions,
         'cameras': _spdCams?.length, 'cameras_at': _spdCams?.generatedAt, 'cam_mode': _spdMode, 'cam_tol': _spdTol,
         'ground': _ground == null ? _groundWhy : 'ok', 'ground_known': _ground?.known, 'ground_points': _ground?.points,
-        'learn': {'scale': ls, 'lag': ll, 'cells': _learned.elev.cells.length},
+        'learn': {'scale': ls, 'lag': ll, 'pitch': lp, 'cells': _learned.elev.cells.length},
         'enter_cam': {'latency_s': CameraDecider.latencyS, 'decel': CameraDecider.decelMps2, 'buffer_s': CameraDecider.bufferS,
           'cap_fast_m': CameraDecider.capFastM, 'cap_m': CameraDecider.capM, 'exit_s': CameraDecider.exitS},
       }));
@@ -554,6 +576,7 @@ class OsmExpService {
     _baro.stop();
     _baro.onInfo = null;
     _learnScale();
+    _learnPitch(DateTime.now(), force: true);
     unawaited(_learned.save());
     _cmdSrc = null;
     ObjectDetectionService.instance.signalPaused = false;
@@ -666,9 +689,10 @@ class OsmExpService {
         final ts = now.millisecondsSinceEpoch / 1000;
         // 2026-12-16 第三輪：氣壓高度 / 15 秒變化（沒有氣壓計 = null）、跨行程學習的 GPS 偏差（這趟樣本不夠時用）
         final bh = _baro.track.h(ts), bd = _baro.track.d15(ts);
+        // 2026-12-18：俯仰偏差學習 + 修正後的 15 秒高度變化（每筆定位都算，平面路收樣本）
+        final (pd, pw) = _pitchStep(roads, g, m, now);
         if (m.ambiguous) {
-          // 2026-12-17：comma 俯仰 15 秒變化（慣導）也投票（osm_ground.dart ④）
-          final (pd, pw) = InsService.instance.heightD15();
+          // 2026-12-17：comma 俯仰 15 秒變化（慣導）也投票（osm_ground.dart ④）；2026-12-18 起用扣掉偏差與地面變化的值
           final r = _height.resolve(roads, g, m, _alt, _vAcc, ts, baroH: bh, baroD15: bd,
               learnedBias: _learned.elev.get(lat, lon, learnDay(now)), posErr: _posErr, poseD15: pd, poseWhy: pw);
           if (r != null) {
@@ -833,7 +857,7 @@ class OsmExpService {
         'scale': _r3(loc?.speedScale), 'scale_std': _r3(_ekf.initialized ? _ekf.speedScaleSigma : null), 'spd_n': _ekfSpd,
         'src_ekf': _srcEkfN, 'src_gps': _srcGpsN, 'gated': _ekfGated, 'stale_fix': _ekfStale,
         'old_fix': _pos.oldFixes,
-        'lag_applied': _r(_ekf.extraLagSec), 'lag_why': _lagLearn.lastWhy, 'lag_extra': _r(_lagLearn.lastExtra),
+        'lag_applied': _r(_ekf.extraLagSec), 'lag_why': _lagLearn.lastWhy, 'lag_extra': _r(_lagLearn.lastExtra), 'lag_sharp': _r3(_lagLearn.lastSharp),
         'lag_chain': _lagLearn.chain.length, 'age_med': _r(ageMed.isFinite ? ageMed : null)});
     }
     _ekfUpd = _ekfRej = _ekfReset = _ekfSpd = 0;
@@ -860,10 +884,79 @@ class OsmExpService {
         }
       }
     }
+    _learnPitch(now);
     if (_learned.dirty && (_learnSaveAt == null || now.difference(_learnSaveAt!) >= learnSaveEvery)) {
       _learnSaveAt = now;
       unawaited(_learned.save());
     }
+  }
+
+  /// 俯仰偏差：這趟樣本夠了就每 [learnElevEvery] 保存一次（[force] = 結束時不管間隔）
+  void _learnPitch(DateTime now, {bool force = false}) {
+    if (!_pitch.tripReady) return;
+    if (!force && _learnPitchAt != null && now.difference(_learnPitchAt!) < learnElevEvery) return;
+    final b = _pitch.bias;
+    if (b == null) return;
+    _learnPitchAt = now;
+    if (_learned.putPitch(b, learnDay(now)) && _logOpen) {
+      OsmExpLog.instance.write('learn_upd', {'kind': 'pitch', 'v': _r3(b), 'n': _pitch.samples.length});
+    }
+  }
+
+  /// 俯仰偏差（2026-12-18）：記這筆定位的歷史，可信平面路收一個偏差樣本，
+  /// 回傳給 ④ 投票的「修正後 15 秒高度變化」與原因（ok / no_bias / no_dist / InsService.heightD15 的原因）
+  (double?, String) _pitchStep(OsmRoads roads, OsmGround g, RoadMatch m, DateTime now) {
+    final ms = now.millisecondsSinceEpoch;
+    final gnd = g.on(m);
+    final flat = !m.ambiguous && roads.level(m.way) == 0 && !roads.isBridgeOrTunnel(m.way) && _speed() > pitchMinSpeed;
+    _pbHist.add((ms, _odo, gnd, flat));
+    while (_pbHist.isNotEmpty && ms - _pbHist.first.$1 > pitchHistMs) {
+      _pbHist.removeAt(0);
+    }
+    final ins = InsService.instance;
+    final (pd, pw) = ins.heightD15();
+    final span = ins.heightD15SpanS();
+    double? dist, dGnd;
+    var allFlat = false;
+    if (pd != null && span != null && span.isFinite && span >= 10) {
+      final t0 = ms - (span * 1000).round();
+      var i0 = -1;
+      for (var i = 0; i < _pbHist.length; i++) {
+        if (i0 < 0 || (_pbHist[i].$1 - t0).abs() < (_pbHist[i0].$1 - t0).abs()) i0 = i;
+      }
+      if (i0 >= 0 && (_pbHist[i0].$1 - t0).abs() <= 2000) {
+        final h0 = _pbHist[i0];
+        dist = _odo - h0.$2;
+        if (gnd != null && h0.$3 != null) dGnd = gnd - h0.$3!;
+        allFlat = true;
+        for (var i = i0; i < _pbHist.length; i++) {
+          final h = _pbHist[i];
+          if (!h.$4 || h.$3 == null || (i > i0 && h.$1 - _pbHist[i - 1].$1 > pitchMaxGapMs)) {
+            allFlat = false;
+            break;
+          }
+        }
+      }
+    }
+    String sWhy;
+    if (pd == null || pw != 'ok') {
+      sWhy = pw;
+    } else if (dist == null) {
+      sWhy = 'no_hist';
+    } else if (!allFlat || dGnd == null) {
+      sWhy = 'not_flat';
+    } else {
+      _pitch.add(pd, dGnd, dist);
+      sWhy = _pitch.lastWhy;
+    }
+    final pdc = pd == null || dist == null ? null : _pitch.correct(pd, dist, dGnd);
+    final why = pd == null ? pw : dist == null ? 'no_dist' : pdc == null ? 'no_bias' : pw;
+    _pbLog = {
+      'b': _r3(_pitch.bias), 'src': _pitch.src, 'n': _pitch.samples.length, 'saved': _r3(_pitch.saved),
+      'd15': _r(pd), 'd15c': _r(pdc), 'dist': _r(dist), 'dgnd': _r(dGnd), 'span': _r(span),
+      's': _r3(_pitch.lastSample), 's_why': sWhy, 'why': why,
+    };
+    return (pdc, why);
   }
 
   /// EKF 車速比例收斂（標準差 < 0.01）就記下來
@@ -1464,6 +1557,9 @@ class OsmExpService {
       'pose': _poseLog(ui),
       // 2026-12-17：慣導（移植 Candy gps_ins_fuser，ins_fuser.dart）：GPS 斷訊 / 凍住時推算的位置與高度。只記錄，不參與選層
       'ins': InsService.instance.log(ekfLat: ekf?.lat, ekfLon: ekf?.lon, gpsAlt: _alt),
+      // 2026-12-18：comma 俯仰偏差學習（b = 用的偏差度、src = trip / saved、n = 這趟樣本數、d15c = 修正後 15 秒高度變化、
+      // s / s_why = 這筆樣本與沒收的原因、why = 給 ④ 的原因）
+      if (_pbLog != null) 'pb': _pbLog,
       if (_ground != null && m != null && roads != null) 'elev': _elevLog(_ground!, roads, m),
       'pos_src': _tun.active ? 'tunnel' : _ekfDr ? 'ekf_dr' : _src.useEkf ? 'ekf' : 'gps', 'pos_why': _src.why,
       'heading': _r(_heading), 'v': _r(v), 'v_src': ui != null && ui.isConnected ? 'vEgo' : 'gps',
