@@ -96,7 +96,7 @@ class _TdxMarqueeState extends State<TdxMarquee> with SingleTickerProviderStateM
     painter.dispose();
     final available = widget.bare
         ? maxPill - (widget.showIcon ? _icon + _iconGap : 0)
-        : maxPill - 2 * _padH - _icon - _iconGap - 2; // 2 = 邊框
+        : maxPill - 2 * _padH - _icon - _iconGap - 2 * (_strong ? 2 : 1); // 左右邊框（醒目樣式 2 dp；2026-12-18 修正：原本固定扣 2，捲動時溢出 2 dp）
     final scrolling = textWidth > available;
     // 動畫控制不能在 build 中途改，排到這一幀之後
     WidgetsBinding.instance.addPostFrameCallback((_) {

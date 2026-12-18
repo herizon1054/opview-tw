@@ -154,11 +154,22 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   void _addDetectListeners() {
     ObjectDetectionService.instance.fallback.addListener(_onDetectFallback);
     ObjectDetectionService.instance.downgrade.addListener(_onDetectDowngrade);
+    OsmExpService.instance.state.addListener(_onOsmExp);
+    _onOsmExp();
   }
 
   void _removeDetectListeners() {
     ObjectDetectionService.instance.fallback.removeListener(_onDetectFallback);
     ObjectDetectionService.instance.downgrade.removeListener(_onDetectDowngrade);
+    OsmExpService.instance.state.removeListener(_onOsmExp);
+  }
+
+  /// 動態E2E模式-OSM判定要不要 comma 切實驗模式 → UIState.osmE2E（右上角實驗模式符號，2026-12-18）
+  void _onOsmExp() {
+    final want = (widget.settings?.osmExp ?? false) && OsmExpService.instance.state.value.wantsE2E;
+    if (want == widget.uiState.osmE2E) return;
+    widget.uiState.osmE2E = want;
+    if (mounted) setState(() {});
   }
 
   /// 辨識性能太慢：自動降一級（最高 → 高 → 中 → 低）並提示
@@ -219,6 +230,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
       ObjectDetectionService.instance.ensure(false); // 停止車型辨識
       ObjectDetectionService.instance.monitor3d(false);
       OsmExpService.instance.ensure(false); // 停止 動態E2E模式-OSM判定
+      widget.uiState.osmE2E = false;
     }
     super.dispose();
   }
@@ -639,15 +651,16 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   // 2026-11-12 版面統一：警示列直向、橫向都疊在道路畫面上方置中（直向原本在下方資訊區）。
   // 碰撞注意（紅）> 巡航解除（藍，2026-11-14）> 車速驟降（黃）> TDX 事件；國道資訊改在路況卡（_routeCard / PortraitPanel）。
   // 儀表介面的車速驟降、TDX 事件在路況卡，警示列只有碰撞注意與巡航解除。
-  Widget _tdxMarquee(double scale, double screenW, bool portrait) {
+  /// [rightInset]：右側讓位寬度（直向右上角實驗模式符號亮著時，警示列畫到符號左邊就停，不覆蓋符號；2026-12-18）
+  Widget _tdxMarquee(double scale, double screenW, bool portrait, {double rightInset = 0}) {
     final modern = widget.uiState.modernOverlay;
     final banner = widget.uiState.eventBannerFor(portrait: portrait);
     if (banner.text.isEmpty) return const SizedBox.shrink();
     // 橫向：v20 字級 ×1.3（約 22.4），最寬畫面 70%（上限 560dp）；直向影像只有約 244 dp 高，字級 16、最寬扣左右邊距
-    final maxW = portrait ? screenW - 24 : (screenW * .7 < 560 ? screenW * .7 : 560.0);
+    final maxW = portrait ? screenW - 24 - rightInset : (screenW * .7 < 560 ? screenW * .7 : 560.0);
     return Positioned(
       top: modern ? (portrait ? 8 : 12) : 300 * scale + 6,
-      left: 12, right: 12,
+      left: 12, right: 12 + rightInset,
       child: IgnorePointer(child: RepaintBoundary(
         child: TdxMarquee(text: banner.text, collision: banner.collision, warn: banner.warn, disengage: banner.disengage,
           hold: banner.hold,
@@ -722,21 +735,29 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
         // HUD 層內縮同樣寬度（Padding），盲點光暈、路徑裁切區也跟著內縮，版面相對位置不變。
         final borderSize = widget.pip ? 3 * scale : widget.uiState.modernOverlay ? modernBorderSize : uiBorderSize * scale;
         // 實驗模式圖示（直向、橫向唯一的實驗模式標示，openpilot HUD 圖案）：直向 34 dp，橫向依短邊縮放（36~56 dp）。
-        //   直向：道路畫面左側中上（圖示中心在畫面高度 35%），左緣 12
+        //   2026-12-18：動態E2E模式-OSM判定要 comma 切實驗模式（E2E）時出現，交回 comma 判斷就消失
+        //   （UIState.e2eBadge = osmE2E；實驗模式開關已取消，不再依開關顯示）。
+        //   直向：道路畫面右上角（2026-12-18 由左側中上移來），和上方跑馬燈警示列同一列（垂直置中對齊），
+        //         符號亮著時警示列畫到符號左邊就停（_tdxMarquee rightInset），不覆蓋符號；符號沒亮時警示列照舊全寬
         //   橫向：右上角（同 openpilot）。全螢幕時右上角是叫回按鈕 → 排在按鈕下方；
-        //   起步提醒圈、車輛資訊框再往下排（_rightStackTop），互不重疊
+        //   起步提醒圈、車輛資訊框再往下排（直向、橫向都一樣），互不重疊
         // 專業除錯模式（直向）：sunnypilot 道路畫面元件（HUD、雷達點、前車目標、方向燈 / 盲點、轉向角 / 橫向加速度），見 sp_onroad.dart
         final spDebug = portrait && !widget.pip && !_stale && (widget.settings?.debugMode ?? false);
         // 專業除錯模式改用 sunnypilot HUD 右上角的實驗模式鈕（SpHud），不顯示 opview 的實驗模式圖示
-        final expShown = !widget.pip && !_stale && widget.uiState.experimentalMode && !spDebug;
+        final expShown = !widget.pip && !_stale && widget.uiState.e2eBadge && !spDebug;
         final expSize = portrait ? 34.0 : (88 * scale).clamp(36.0, 56.0).toDouble();
         final hudH = screenH - 2 * borderSize;
-        final expTop = portrait ? hudH * .35 - expSize / 2 : _rightTop;
-        // 右上角由上往下：全螢幕叫回按鈕（橫向全螢幕）→ 實驗模式圖示（橫向）→ 車輛資訊框（詳細介面）→ 起步提醒圈，
-        // 上方警示列出現時一起往下讓位（2026-11-13：原本資訊框與起步提醒圈都貼右上角 12 dp，會疊在一起）
-        final rightBelow = !portrait && expShown ? _rightTop + expSize + 8 : null;
         final bannerOn = widget.uiState.eventBannerFor(portrait: portrait).text.isNotEmpty;
         final bannerBottom = portrait ? 8.0 + 16 * 2.2 : _landscapeBannerBottom;
+        // 直向：與警示列（上緣 8、高 16 × 2.2）垂直置中
+        final expTop = portrait ? 8.0 + (16 * 2.2 - expSize) / 2 : _rightTop;
+        // 直向符號亮著時，警示列右側讓出符號寬度 + 8 dp 間距
+        final marqueeInset = portrait && expShown && widget.uiState.modernOverlay ? expSize + 8 : 0.0;
+        // 動態E2E模式-OSM判定的「號誌 85 m」：直向維持原本左側中上（實驗模式圖示原本的位置下方），橫向接在圖示下方
+        final osmTop = portrait ? hudH * .35 + expSize / 2 + 8 : expTop + expSize + 8;
+        // 右上角由上往下：全螢幕叫回按鈕（橫向全螢幕）→ 實驗模式圖示 → 車輛資訊框（詳細介面）→ 起步提醒圈，
+        // 上方警示列出現時一起往下讓位（2026-11-13：原本資訊框與起步提醒圈都貼右上角 12 dp，會疊在一起）
+        final rightBelow = expShown ? expTop + expSize + 8 : null;
         final detailed = widget.settings?.layout == ViewerLayout.detailed;
         final detailsTop = max(rightBelow ?? (portrait ? 12.0 : _rightTop), bannerOn ? bannerBottom + 6 : 0.0);
         final stopGoMinTop = detailed ? detailsTop + VehicleDetails.height + 8 : (rightBelow ?? 0.0);
@@ -803,7 +824,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                             every: widget.settings?.hudEvery ?? 4,
                             invalidateKey: (screenW, screenH, _stale,
                               widget.uiState.modernOverlay, widget.uiState.status,
-                              widget.uiState.experimentalMode, widget.uiState.alertSize,
+                              widget.uiState.e2eBadge, widget.uiState.alertSize,
                               widget.uiState.leadDistance != null, widget.settings?.layout,
                               widget.uiState.tdxNextSpeedDisplay, widget.uiState.tdxCongestion,
                               widget.uiState.tdxEnabled,
@@ -820,7 +841,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                           ),
                         ],
                         if (!widget.pip && _showDetails && widget.uiState.alertSize == 0) _details(),
-                        if (!widget.pip) _tdxMarquee(scale, screenW, portrait),
+                        if (!widget.pip) _tdxMarquee(scale, screenW, portrait, rightInset: marqueeInset),
                         if (!widget.pip && !portrait && widget.uiState.modernOverlay && !_stale) _routeCard(screenW),
                         // comma 事件（接管方向盤等 alert）：直向、橫向都貼在道路畫面底部。
                         // 直向影像只有約 244 dp 高，依短邊算的 scale 太小 → 改用寬度 / 1500（字約 16 sp），
@@ -833,13 +854,12 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                             StopGoAlerts.instance.leadDepartEnabled || StopGoAlerts.instance.standstillTimerEnabled))
                           Positioned.fill(child: StopGoOverlay(state: widget.uiState, screenH: screenH,
                               minTop: stopGoMinTop)),
-                        // 實驗模式圖示：道路畫面左側中上
+                        // 實驗模式圖示：道路畫面右上角（comma 實際在 E2E 才出現）
                         if (expShown)
-                          Positioned(top: expTop, left: portrait ? 12 : null, right: portrait ? null : 12,
-                            child: ExperimentalBadge(size: expSize)),
-                        // 動態E2E模式-OSM判定（2026-12-08）：實驗模式圖示下方「號誌 85 m」
+                          Positioned(top: expTop, right: 12, child: ExperimentalBadge(size: expSize)),
+                        // 動態E2E模式-OSM判定（2026-12-08）：「號誌 85 m」，直向在左側中上、橫向在實驗模式圖示下方
                         if (!widget.pip && (widget.settings?.osmExp ?? false))
-                          Positioned(top: expTop + expSize + 8, left: portrait ? 12 : null, right: portrait ? null : 12,
+                          Positioned(top: osmTop, left: portrait ? 12 : null, right: portrait ? null : 12,
                             child: OsmExpBadge(scale: portrait ? 1.0 : (scale * 1.6).clamp(1.0, 1.4).toDouble())),
                       ],
                     ),
@@ -930,7 +950,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
               version: widget.uiState.version,
               every: widget.settings?.hudEvery ?? 4,
               invalidateKey: (_stale, widget.uiState.modernOverlay,
-                widget.uiState.status, widget.uiState.experimentalMode,
+                widget.uiState.status, widget.uiState.e2eBadge,
                 widget.uiState.alertSize, widget.uiState.alertText1, widget.uiState.leadDistance != null,
                 widget.uiState.tdxNextSpeedDisplay, widget.uiState.tdxCongestion,
                 widget.uiState.tdxEventText, widget.uiState.collisionText, widget.uiState.gearShifter,

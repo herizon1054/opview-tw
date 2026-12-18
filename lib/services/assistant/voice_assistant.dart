@@ -648,7 +648,7 @@ class VoiceAssistant {
       'speed_unit': unit,
       'gear': s.gearShifter,
       'openpilot_engaged': s.enabled,
-      'experimental_mode': s.experimentalMode,
+      'experimental_mode': s.e2eBadge, // 2026-12-18：同右上角符號，看 OSM 判定（實驗模式開關已取消）
       if (s.personality.isNotEmpty) 'following_personality': s.personality,
       if (s.isCruiseSet) 'set_speed': s.setSpeed.round(),
       'current_alert': alert.isEmpty ? '沒有' : alert,

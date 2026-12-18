@@ -94,6 +94,17 @@ void main() {
       expect(state.selfdriveHasExperimentalField, true);
     });
 
+    // 2026-12-18：右上角實驗模式符號只看 OSM 判定（實驗模式開關已取消）
+    test('e2eBadge follows the OSM decision only', () {
+      expect(state.e2eBadge, false);
+      state.applySelfdriveState({'experimentalMode': true});
+      expect(state.e2eBadge, false, reason: '不看實驗模式開關');
+      state.osmE2E = true;
+      expect(state.e2eBadge, true);
+      state.osmE2E = false;
+      expect(state.e2eBadge, false);
+    });
+
     // 2026-12-05：新版 upstream 的 selfdriveState 沒有 experimentalMode（路線顏色改依 commaLongControl）
     test('detects selfdriveState without experimentalMode (new upstream)', () {
       expect(state.selfdriveHasExperimentalField, isNull);

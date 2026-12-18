@@ -264,7 +264,7 @@ class ClusterSnapshot {
         setSpeed = s.isCruiseSet ? s.setSpeed.round() : null,
         gear = clusterGear(s.gearShifter),
         status = s.status,
-        experimental = s.experimentalMode,
+        experimental = s.e2eBadge,  // OSM 判定要切實驗模式（2026-12-18）
         leftBlinker = s.leftBlinker,
         rightBlinker = s.rightBlinker,
         leftBlindspot = s.leftBlindspot,
@@ -424,7 +424,7 @@ class ClusterHudView extends StatelessWidget {
       IgnorePointer(child: ThrottledHud(
         version: state.version,
         every: hudEvery,
-        invalidateKey: (style, size, stale, state.status, state.experimentalMode, state.gearShifter,
+        invalidateKey: (style, size, stale, state.status, state.e2eBadge, state.gearShifter,
           state.leftBlinker, state.rightBlinker, state.autoHoldHolding, state.autoHoldPaused,
           state.egpuActive, state.egpuLoading, state.egpuSeen),
         builder: () => CustomPaint(size: size, painter: switch (style) {

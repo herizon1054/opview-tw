@@ -542,13 +542,13 @@ class SpHud extends StatelessWidget {
           child: _text('${state.displaySpeed.round()}', 176 * s, FontWeight.bold, Colors.white))),
       Positioned(left: 0, right: 0, top: (290 - 66 / 2) * s, child: Center(
           child: _text('km/h', 66 * s, FontWeight.w500, whiteTranslucent))),
-      // 實驗模式鈕（只顯示）
+      // 實驗模式鈕（只顯示；2026-12-18 起看 OSM 判定要不要切實驗模式）
       Positioned(right: border, top: border, width: btn, height: btn, child: DecoratedBox(
         decoration: const BoxDecoration(color: blackTranslucent, shape: BoxShape.circle),
         child: Center(child: Opacity(
           opacity: state.engageable || state.enabled ? 1 : 180 / 255,
-          child: Image.asset(state.experimentalMode ? expAsset : wheelAsset, width: icon, height: icon,
-              errorBuilder: (context, error, stack) => Icon(state.experimentalMode ? Icons.science : Icons.trip_origin,
+          child: Image.asset(state.e2eBadge ? expAsset : wheelAsset, width: icon, height: icon,
+              errorBuilder: (context, error, stack) => Icon(state.e2eBadge ? Icons.science : Icons.trip_origin,
                   color: Colors.white, size: icon * .8)),
         )),
       )),

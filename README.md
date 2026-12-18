@@ -83,7 +83,7 @@ opview 在手機上即時顯示 [openpilot](https://github.com/commaai/openpilot
   - 長條螢幕自動拉開；錶內顯示加速度、G 值、跟車時距、comma 溫度 / CPU / eGPU。
   - 詳見 [LANDSCAPE_HUD_zh-TW.md](LANDSCAPE_HUD_zh-TW.md)。
 - **道路畫面**：
-  - **實驗模式圖示**：開啟實驗模式時顯示 openpilot HUD 的實驗模式圖案（黑色半透明圓底）。直向在道路畫面左側中上；橫向在右上角（全螢幕時排在叫回按鈕下方，起步提醒圈、車輛資訊框往下讓位）。
+  - **實驗模式圖示**：動態E2E模式-OSM判定要 comma 切實驗模式（E2E）時顯示 openpilot HUD 的實驗模式圖案（黑色半透明圓底），交回 comma 判斷就消失（見 [E2E_BADGE_zh-TW.md](E2E_BADGE_zh-TW.md)）。直向、橫向都在道路畫面右上角（直向和跑馬燈警示列同一列，符號亮著時警示列畫到符號左邊就停；橫向全螢幕時排在叫回按鈕下方；起步提醒圈、車輛資訊框往下讓位）。
   - **路徑與車道**：預測路徑、車道線、道路邊緣。
     - 彩虹模式（顯示設定）：儀表介面的路徑改為沿路徑排列的彩虹色帶，持續流動；原版介面不受影響。
   - **前車**：
@@ -365,7 +365,7 @@ scripts/release.sh 0.3.0      # 指定版本
 │   │       ├── alert_renderer.dart        # comma 事件（道路畫面底部）
 │   │       ├── blindspot_glow.dart        # 盲點黃色光暈
 │   │       ├── portrait_panel.dart        # 直向資訊區
-│   │       ├── experimental_badge.dart    # 實驗模式圖示（直向左側中上、橫向右上角）
+│   │       ├── experimental_badge.dart    # 實驗模式圖示（直向、橫向都在右上角；OSM 判定要切時亮）
 │   │       ├── tdx_marquee.dart           # TDX 跑馬燈
 │   │       └── stop_go_overlay.dart       # 起步提醒／停等計時圓形提示
 │   ├── system/webrtc/                     # WebRTC client、webrtcd API、生命週期佇列

@@ -9,7 +9,7 @@
 | ② 儀表卡片 | MAX｜車速｜前車距離 / 車頭時距；兩側方向燈 | 道路畫面下方 | 畫面下方置中 |
 | ③ 路況卡 `TdxRouteCard` | 前方車速＋分級；TDX 事件（捲動）；國道再加車速驟降或回堵、車道車速各一行 | 儀表卡片下方（× 1.3） | 左上角，opview 標題與警示列下方（寬 ≤ 300，2026-11-13 加了事件、驟降兩行後放寬） |
 | ④ LINE / 停車 | — | 路況卡下方 | 不顯示（同前） |
-| 實驗模式圖示 | openpilot HUD 圖案 `selfdrive/assets/icons/experimental.png` | 道路畫面左側中上 | 右上角 |
+| 實驗模式圖示 | openpilot HUD 圖案 `selfdrive/assets/icons/experimental.png` | 道路畫面右上角，和警示列同一列（2026-12-18 由左側中上移來，見 E2E_BADGE_zh-TW.md） | 右上角 |
 
 ## 跟之前不同的地方
 - 直向的事件列從下方資訊區移到道路畫面上方（與橫向相同），出現 / 消失不再推動卡片與 LINE。

@@ -167,6 +167,8 @@ class OsmExpState {
   final String status;
   /// comma 最近一次有沒有收下（null = 還沒送過）
   final bool? commaOk;
+  /// 目前要 comma 切實驗模式（E2E）：送 'blended' 且 comma 沒有拒收（右上角實驗模式符號用，2026-12-18）
+  bool get wantsE2E => running && mode == 'blended' && commaOk != false;
 }
 
 /// 前方目標（號誌 / 路口）
