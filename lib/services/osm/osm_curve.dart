@@ -9,7 +9,7 @@
 //     70～90 km/h 線性加長到 ±50 m，90 km/h 以上 ±50 m。osm_mapd 固定 ±10 m，高速公路主線 OSM 畫線的 7～10° 折點
 //     會量成半徑 55～90 m 的「急彎」而誤切；弦長拉長後折點量成半徑 200 m 以上或側向加速度不到門檻，
 //     真的圓弧（弧長 > 2 × 弦長）量到的半徑不變，匝道環道照樣切。前方 [弦長] m 內量不到曲率（高速時提前距離遠大於這段）
-//   目前曲率 = 第 [弦長] m 那點；500 m 內 |k| 最大的點 → 建議過彎車速 √(2.0 / |k|)（|k| > 0.0025、半徑 < 400 m 才算；
+//   目前曲率 = 第 [弦長] m 那點；700 m 內（2026-12-19 前 500 m）|k| 最大的點 → 建議過彎車速 √(2.0 / |k|)（|k| > 0.0025、半徑 < 400 m 才算；
 //   上限 min(道路速限, 144 km/h)；osm_mapd computeCurvatureAndTurnSpeed，側向加速度預設 2.0 m/s²）。
 //
 // 急彎前切 E2E（opview 自己的判斷，osm_mapd 只把建議車速交給 sunnypilot 的速度控制、不切模式）：見 [CurveDecider]
@@ -40,15 +40,16 @@ class OsmCurve {
     return (chordM + (chordMaxM - chordM) * (kph - chordLowKph) / (chordHighKph - chordLowKph)).roundToDouble();
   }
   /// 曲率算到多遠（m）、找最急彎到多遠（m）
-  static const calcM = 550.0;
-  static const profileM = 500.0;
+  /// 2026-12-19：550 / 500 → 760 / 700（「長」上限 600 m ＋ 延遲距離，看得到才切得到；calcM = profileM ＋ 最長弦長 50 m ＋ 10 m）
+  static const calcM = 760.0;
+  static const profileM = 700.0;
   /// 顯著彎道門檻（|k|，半徑 400 m）
   static const sigK = 0.0025;
   /// 目標側向加速度（m/s²）、建議車速上限（m/s，144 km/h）
   static const latAccel = 2.0;
   static const capMps = 40.0;
-  /// 最多接幾條路（osm_mapd traceUpcomingPath 12 段）
-  static const maxHops = 12;
+  /// 最多接幾條路（osm_mapd traceUpcomingPath 12 段；2026-12-19 改 24：看 700 m，國道橋段常切成幾十 m 的短 way）
+  static const maxHops = 24;
   /// 地球半徑（m，osm_mapd geo.EarthRadiusM）
   static const earthR = 6371008.8;
 
@@ -143,7 +144,7 @@ class CurveInfo {
       required this.pathM, required this.k, this.limitKph = 0, this.chordM = OsmCurve.chordM, this.fastRoad = false});
   /// 目前曲率（第 [chordM] m；1/m，正 = 左彎）
   final double curK;
-  /// 500 m 內最急的曲率（有號）與距離（m）
+  /// [OsmCurve.profileM]（700 m）內最急的曲率（有號）與距離（m）
   final double maxK, maxD;
   /// 建議過彎車速（m/s；|k| <= 0.0025 = null）
   final double? tslMps;
@@ -178,6 +179,7 @@ class CurvePt {
 ///     提前距離照舊用建議車速 √(2.0 / |k|) 算（門檻只決定切不切）
 ///     預估值不是量到的 g：量到的要進彎才有，那時已經來不及提前切
 ///     進入距離 = 車速 × [latencyS] 2 s ＋ (v² − vt²) / (2 × [decelMps2] 0.8)，上限 [capM] 400 m（和測速照相同一套算法，沒有緩衝秒數）
+///     2026-12-19 起改成「延遲距離 ＋ 比例 × 預留距離」，見 [curveDistParams] 上方說明
 ///   維持：進入後維持到通過「符合條件的最遠那點」[passM]（10 m）；中途減速也不解除；彎道還沒過、車速還高 → 一路延長
 ///   解除：通過、設定關、上下重疊分不出哪一層（[block]）→ 交回 comma
 ///   防彈跳：進入 / 解除都要連續 [confirmS]（0.5 s）
@@ -185,12 +187,21 @@ class CurvePt {
 const curveDistOptions = ['off', 'short', 'mid', 'long'];
 const curveDistDefault = 'off';
 
-/// 各距離選項的提前距離參數：提前距離 = 車速 × [latencyS] ＋ 以 [decelMps2] 減到建議車速的距離，最多 [capM]
-typedef CurveDistParams = ({double latencyS, double decelMps2, double capM});
+/// 各距離選項（2026-12-19，依使用者「彎道前e2e距離似乎短中長被延遲影響很大 目前長距離會被延遲影響到跟短距離一樣
+/// 幫我按比例重新設定並納入延遲計算」）：
+///   提前距離 = 車速 × 延遲秒數 ＋ min(比例 × 預留距離, 上限)
+///   預留距離 = 車速 × [CurveDecider.reactS] 1 s ＋ (v² − vt²) / (2 × [CurveDecider.decelMps2] 0.8)（= 舊版「中」扣掉 1 秒）
+///   延遲秒數（三段相同，另外加，不吃掉比例）= 防彈跳 [CurveDecider.confirmS] 0.5 s ＋ 判斷週期 [CurveDecider.evalS] 0.1 s
+///     ＋ 指令送到 comma 的來回時間（實測中位數，還沒量到用 [CurveDecider.rttDefaultS] 0.15 s）＋ comma 反應 [CurveDecider.commaReactS] 0.6 s
+///   短 / 中 / 長 = 預留距離 × 0.6 / 1.0 / 1.5，上限 240 / 400 / 600 m（也是 0.6 : 1 : 1.5）
+///   舊版：短 1 秒 1.2 m/s² 最多 250 m、中 2 秒 0.8 m/s² 最多 400 m、長 3 秒 0.6 m/s² 最多 500 m。
+///   問題：① 長的上限 500 m 剛好等於找急彎的範圍 500 m，90 km/h 以上長和中幾乎一樣遠；
+///         ② 防彈跳、送指令、comma 反應這些延遲沒有算進去，三段都被同樣的秒數吃掉，記錄裡實際切換比算的晚約 0.5～1.8 秒。
+typedef CurveDistParams = ({double ratio, double capM});
 const curveDistParams = <String, CurveDistParams>{
-  'short': (latencyS: 1.0, decelMps2: 1.2, capM: 250.0),
-  'mid': (latencyS: 2.0, decelMps2: .8, capM: 400.0),
-  'long': (latencyS: 3.0, decelMps2: .6, capM: 500.0),
+  'short': (ratio: 0.6, capM: 240.0),
+  'mid': (ratio: 1.0, capM: 400.0),
+  'long': (ratio: 1.5, capM: 600.0),
 };
 
 class CurveDecider {
@@ -206,12 +217,22 @@ class CurveDecider {
   static const latAccelMaxG = 0.35;
   static const gravity = 9.80665;
   static const latAccelMax = latAccelMaxG * gravity;
-  /// 「中」的參數（第一版的固定值）
-  static const latencyS = 2.0;
+  /// 預留距離的反應時間與減速度（2026-12-19；「中」= 舊版扣掉延遲的部分）
+  static const reactS = 1.0;
   static const decelMps2 = .8;
-  static const capM = 400.0;
   static const passM = 10.0;
   static const confirmS = .5;
+  /// 延遲（2026-12-19）：判斷週期（osm_exp_service 每 0.1 s 一次）、送指令來回時間預設、comma 反應
+  /// commaReactS = comma 規劃器讀到指令（20 Hz）＋ E2E 開始減速的時間，估計值（opview 收不到 comma 的回報，量不到）
+  static const evalS = .1;
+  static const rttDefaultS = .15;
+  static const rttMaxS = 1.0;
+  static const commaReactS = .6;
+  /// 延遲秒數（[rttS] = 實測送指令來回時間，null = 用預設）
+  static double delayS({double? rttS}) {
+    final rtt = rttS == null || !rttS.isFinite ? rttDefaultS : rttS.clamp(0.0, rttMaxS).toDouble();
+    return confirmS + evalS + rtt + commaReactS;
+  }
 
   bool active = false;
   bool _pending = false;
@@ -223,12 +244,20 @@ class CurveDecider {
   /// 這次判斷最急迫的點（log、送 comma 用）
   CurvePt? crit;
 
-  /// 提前距離（m）：[v] 車速、[vt] 建議過彎車速（m/s）；[dist] 距離選項（short / mid / long，其他當 mid）
-  static double enterM(double v, double vt, {String dist = 'mid'}) {
-    final pr = curveDistParams[dist] ?? curveDistParams['mid']!;
+  /// 預留距離（m，還沒乘比例、不含延遲）
+  static double leadM(double v, double vt) {
     final vv = math.max(v, 0.0);
-    final d = vv * pr.latencyS + math.max(0.0, vv * vv - vt * vt) / (2 * pr.decelMps2);
-    return math.min(d, pr.capM);
+    return vv * reactS + math.max(0.0, vv * vv - vt * vt) / (2 * decelMps2);
+  }
+
+  /// 延遲距離（m）：車速 × [delayS]
+  static double delayM(double v, {double? rttS}) => math.max(v, 0.0) * delayS(rttS: rttS);
+
+  /// 提前距離（m）：[v] 車速、[vt] 建議過彎車速（m/s）；[dist] 距離選項（short / mid / long，其他當 mid）；
+  /// [rttS] 送指令來回時間（秒，null = 預設）。= 延遲距離 ＋ min(比例 × 預留距離, 上限)
+  static double enterM(double v, double vt, {String dist = 'mid', double? rttS}) {
+    final pr = curveDistParams[dist] ?? curveDistParams['mid']!;
+    return delayM(v, rttS: rttS) + math.min(pr.ratio * leadM(v, vt), pr.capM);
   }
 
   /// 用地圖曲率 [k]（1/m）和車速 [v]（m/s）預估的側向加速度（m/s²）
@@ -294,7 +323,7 @@ class CurveDecider {
   }
 
   /// [odo]：現在里程；[v]：m/s；[pts]：急彎點（[sharpPoints]）；[dist]：距離選項（off = 關閉）；[block]：不判斷的原因（null = 照常）
-  void update(double dt, double odo, double v, List<CurvePt> pts, {String dist = 'mid', String? block}) {
+  void update(double dt, double odo, double v, List<CurvePt> pts, {String dist = 'mid', String? block, double? rttS}) {
     var cand = false;
     crit = null;
     if (dist == 'off' || !curveDistParams.containsKey(dist)) {
@@ -311,7 +340,7 @@ class CurveDecider {
         if (r < -passM) continue;
         if (latAccel(v, p.k) <= latAccelMax) continue;
         anyFast = true;
-        final need = enterM(v, p.vt, dist: dist) - r;
+        final need = enterM(v, p.vt, dist: dist, rttS: rttS) - r;
         if (need >= 0) {
           cand = true;
           if (far == null || p.odo > far) far = p.odo;

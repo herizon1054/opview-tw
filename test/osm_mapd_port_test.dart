@@ -220,8 +220,8 @@ void main() {
       expect(c.maxD, inInclusiveRange(400, 560));
       expect(c.curK.abs(), lessThan(1e-6)); // 起點還在直線上
       expect(c.tslMps! * 3.6, closeTo(40, .01));
-      expect(c.k.length, 551); // 1 m 一點，算到 550 m
-      expect(c.pathM, greaterThan(550));
+      expect(c.k.length, 761); // 1 m 一點，算到 760 m（2026-12-19 前 550 m）
+      expect(c.pathM, greaterThan(760));
     });
     test('從彎道前 100 m 開始：建議車速 √(2 / 0.01) ≈ 50.9 km/h（沒有速限時）', () {
       // 沒有速限的版本：直接拿曲率算
@@ -355,14 +355,15 @@ void main() {
     test('急彎點：在彎道裡、建議車速 48～72 km/h', () {
       expect(pts, isNotEmpty);
       expect(pts.first.odo, greaterThan(490));
-      expect(pts.last.odo, inInclusiveRange(590, 670)); // 只看前方 500 m
+      expect(pts.last.odo, inInclusiveRange(590, 670)); // 彎道到這裡結束
       for (final p in pts) {
         expect(p.vt * 3.6, inInclusiveRange(48, 72.1));
       }
     });
-    test('進入距離：90 km/h、建議 51 km/h → 50 + (25² − 14.1²) / 1.6 ≈ 266 m；上限 400 m', () {
-      expect(CurveDecider.enterM(25, math.sqrt(200)), closeTo(50 + (625 - 200) / 1.6, .01));
-      expect(CurveDecider.enterM(40, 10), 400);
+    test('進入距離（2026-12-19）：90 km/h、建議 51 km/h → 延遲 25 × 1.35 ＋ 預留 25 + (25² − 14.1²) / 1.6 ≈ 324 m；預留上限 400 m', () {
+      expect(CurveDecider.delayS(), closeTo(.5 + .1 + .15 + .6, 1e-9));
+      expect(CurveDecider.enterM(25, math.sqrt(200)), closeTo(25 * 1.35 + 25 + (625 - 200) / 1.6, .01));
+      expect(CurveDecider.enterM(40, 10), closeTo(40 * 1.35 + 400, 1e-9));
     });
     test('90 km/h 開過去：遠時 far → 進入距離內 0.5 s 後切 E2E → 減速也維持 → 通過彎道 10 m 後交回', () {
       final d = CurveDecider();
@@ -421,15 +422,27 @@ void main() {
 
   group('彎道提前 E2E 距離（第二版：關閉 / 短 / 中 / 長）', () {
     final pts = CurveDecider.sharpPoints(OsmCurve.analyze(r, RoadMatch(6, r.wayFirst(6) + 2, 0, 1, 0, 0, null, 1))!, 100);
-    test('提前距離：中 = 第一版；短 < 中 < 長；上限 250 / 400 / 500 m', () {
-      double e(double kph, double r, String dist) => CurveDecider.enterM(kph / 3.6, math.sqrt(2.0 * r), dist: dist);
-      // 90 km/h 進半徑 100 m（建議約 51 km/h）
-      expect(e(90, 100, 'short'), closeTo(25 + (625 - 200) / 2.4, .01));
-      expect(e(90, 100, 'mid'), closeTo(50 + (625 - 200) / 1.6, .01));
-      expect(e(90, 100, 'long'), closeTo(75 + (625 - 200) / 1.2, .01));
+    test('2026-12-19 提前距離 = 延遲距離 ＋ 比例 × 預留距離：短 0.6、中 1.0、長 1.5；預留上限 240 / 400 / 600 m', () {
+      double e(double kph, double r, String dist, {double? rtt}) =>
+          CurveDecider.enterM(kph / 3.6, math.sqrt(2.0 * r), dist: dist, rttS: rtt);
+      // 90 km/h 進半徑 100 m（建議約 51 km/h）：延遲 25 × 1.35 = 33.75 m、預留 25 + 425 / 1.6 = 290.6 m
+      const lead = 25 + (625 - 200) / 1.6, lag = 25 * 1.35;
+      expect(CurveDecider.leadM(25, math.sqrt(200)), closeTo(lead, .01));
+      expect(e(90, 100, 'short'), closeTo(lag + .6 * lead, .01));
+      expect(e(90, 100, 'mid'), closeTo(lag + lead, .01));
+      expect(e(90, 100, 'long'), closeTo(lag + 1.5 * lead, .01));
       expect(CurveDecider.enterM(25, math.sqrt(200)), e(90, 100, 'mid')); // 沒給選項 = 中
       expect(CurveDecider.enterM(25, math.sqrt(200), dist: 'xx'), e(90, 100, 'mid'));
-      expect([for (final d in ['short', 'mid', 'long']) CurveDecider.enterM(45, 5, dist: d)], [250, 400, 500]);
+      expect([for (final d in ['short', 'mid', 'long']) CurveDecider.enterM(45, 5, dist: d) - 45 * 1.35],
+          [closeTo(240, 1e-9), closeTo(400, 1e-9), closeTo(600, 1e-9)]);
+      // 延遲變大（送指令來回 0.6 s）：三段都加同樣的 25 × 0.45 m，扣掉延遲後仍是 0.6 : 1 : 1.5
+      final lag2 = 25 * CurveDecider.delayS(rttS: .6);
+      expect(lag2 - lag, closeTo(25 * .45, 1e-9));
+      expect((e(90, 100, 'long', rtt: .6) - lag2) / (e(90, 100, 'mid', rtt: .6) - lag2), closeTo(1.5, 1e-9));
+      expect((e(90, 100, 'short', rtt: .6) - lag2) / (e(90, 100, 'mid', rtt: .6) - lag2), closeTo(.6, 1e-9));
+      // 來回時間上限 1 s、NaN 用預設
+      expect(CurveDecider.delayS(rttS: 5), CurveDecider.delayS(rttS: 1));
+      expect(CurveDecider.delayS(rttS: double.nan), CurveDecider.delayS());
       for (final (kph, r) in [(60.0, 50.0), (80.0, 200.0), (110.0, 150.0)]) {
         expect(e(kph, r, 'short'), lessThan(e(kph, r, 'mid')));
         expect(e(kph, r, 'mid'), lessThan(e(kph, r, 'long')));

@@ -858,9 +858,10 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                         if (expShown)
                           Positioned(top: expTop, right: 12, child: ExperimentalBadge(size: expSize)),
                         // 動態E2E模式-OSM判定（2026-12-08）：「號誌 85 m」，直向在左側中上、橫向在實驗模式圖示下方
+                        // 2026-12-19：下面多「測速」「彎道」標籤；橫向貼右邊時靠右對齊
                         if (!widget.pip && (widget.settings?.osmExp ?? false))
                           Positioned(top: osmTop, left: portrait ? 12 : null, right: portrait ? null : 12,
-                            child: OsmExpBadge(scale: portrait ? 1.0 : (scale * 1.6).clamp(1.0, 1.4).toDouble())),
+                            child: OsmExpBadge(scale: portrait ? 1.0 : (scale * 1.6).clamp(1.0, 1.4).toDouble(), alignEnd: !portrait)),
                       ],
                     ),
                   ),
