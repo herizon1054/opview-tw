@@ -440,13 +440,34 @@ class OsmExpService {
     });
   }
 
+  /// 2026-12-20：_start 停在「沒有 OSM 資料」（沒開計時器）；資料下載完由 [_retryNoData] 重新開始
+  bool _noData = false;
+
+  void _retryNoData() {
+    scheduleMicrotask(() {
+      if (_noData && _want && _running && _timer == null) {
+        _noData = false;
+        debugPrint('[opview] 動態E2E-OSM：OSM 資料已更新，重新開始');
+        unawaited(_start());
+      }
+    });
+  }
+
   Future<void> _start() async {
     _running = true;
     final gen = ++_gen;
     _publish(status: '載入道路資料…');
     unawaited(OsmUpdater.instance.refresh().then((_) => OsmUpdater.instance.maybeCheck(_osmRepo)));
-    OsmUpdater.instance.onRoadsUpdated = () => _dataTried = false;
-    OsmUpdater.instance.onUpdated = () => _dataTried = false;
+    // 2026-12-20：一開始沒有 OSM 資料、停在「沒有 OSM 資料」時，按「檢查更新」下載完要自己重新開始
+    // （原本 _running 還是 true、計時器沒開，要關掉功能或重連 comma 才會跑）
+    OsmUpdater.instance.onRoadsUpdated = () {
+      _dataTried = false;
+      _retryNoData();
+    };
+    OsmUpdater.instance.onUpdated = () {
+      _dataTried = false;
+      _retryNoData();
+    };
     OsmUpdater.instance.onCamerasUpdated = () => _camsTried = false;
     if (!_dataTried) {
       _dataTried = true;
@@ -471,9 +492,11 @@ class OsmExpService {
     }
     if (gen != _gen) return;
     if (_roads == null && _signals == null) {
+      _noData = true;
       _publish(status: '沒有 OSM 資料，請按「檢查更新」');
       return;
     }
+    _noData = false;
     try {
       var perm = await Geolocator.checkPermission();
       if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
@@ -550,7 +573,11 @@ class OsmExpService {
 
   void _stop() {
     _running = false;
+    _noData = false;
     _gen++;
+    // 2026-12-20：停止時還在送的那筆回來會直接 return，留下的補送是舊的（舊 gen、舊指令）；
+    // 不清掉的話，下次開始送完第一筆會把舊指令（可能是 blended）補送出去
+    _resend = null;
     _timer?.cancel();
     _timer = null;
     _gpsSub?.cancel();
@@ -1445,6 +1472,7 @@ class OsmExpService {
   String? _highLimitWhy;
 
   Future<void> _send(int gen, String? cmd, _Target? t, double? d, double v) async {
+    if (gen != _gen) return; // 2026-12-20：已停止 / 重新開始的舊指令不送
     final host = _host;
     final now = DateTime.now();
     String? result;
