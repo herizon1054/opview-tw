@@ -53,8 +53,8 @@ class ViewerSettings extends ChangeNotifier {
   bool osmExp = false;
   /// OSM 資料更新來源：GitHub 帳號/repo（Release 有 tw_signals.json / .bin、tw_roads.bin.gz）；空白 = 不自動更新
   String osmRepo = tlOsmRepoDefault;
-  /// 路口號誌 E2E 切換距離（2026-12-09）：short 短（40 km/h 30 m ～ 90 km/h 150 m）、mid 中（40 ～ 160 m，預設）、
-  /// long 長（50 ～ 170 m）；見 ExpDecider.enterProfiles
+  /// 路口號誌 E2E 切換距離（2026-12-09）：short 短、mid 中（預設）、long 長；見 ExpDecider.enterProfiles / longM
+  /// （2026-12-21 起短 = 40 km/h 40 m ～ 90 km/h 160 m、中 = 50 ～ 170 m、長 = 依車速計算）
   String osmEnterDist = 'mid';
   /// 測速照相提前 E2E（2026-12-16）：off 關、fast 只在國道 / 快速道路（預設）、all 所有道路；見 osm_cameras.dart
   String osmCamera = 'fast';

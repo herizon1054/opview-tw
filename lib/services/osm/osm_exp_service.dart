@@ -1266,7 +1266,8 @@ class OsmExpService {
     // 暫停掃描：已確認路口，或車速 >= 相機目標的上限（模型不釋放）
     od.signalPaused = _camConf != null || camFast;
     // 重疊 / 相鄰道路：照 OSM 距離，>= 70 km/h 要相機確認過（ExpDecider.stackedOsmKph）
-    _decider.update(dt, d, v, targetId: t?.id, stacked: (_stacked || _adjacent > 0) && _known, camera: _camera, limitKph: limit);
+    _decider.update(dt, d, v, targetId: t?.id, stacked: (_stacked || _adjacent > 0) && _known, camera: _camera, limitKph: limit,
+        rttS: _rttS);
     // 2026-12-16：測速照相（和號誌各自判斷；沒有車速上限）
     final st = _spd;
     if (st != null && _spdNow(st) < -(st.cam.isSection ? st.cam.sectionLenM : 0) - CameraDecider.exitM(v) - 30) _spd = null;
@@ -1676,7 +1677,7 @@ class OsmExpService {
         'id': t.id, 'd': _r(d), 'center': t.centerD == null || d == null ? null : _r(d + t.centerD! - t.d),
         'kind': kindName(t.kind), 'road': t.road, 'src': t.src, 'hold': identical(t, _hold),
       },
-      'enter_m': _r(ExpDecider.enterM(v, profile: _decider.profile)), 'enter_profile': _decider.profile, 'cmd': cmd, 'why': _decider.why,
+      'enter_m': _r(ExpDecider.enterM(v, profile: _decider.profile, rttS: _rttS)), 'enter_profile': _decider.profile, 'cmd': cmd, 'why': _decider.why,
       'active': _decider.active, 'active_id': _decider.activeId, 'speed_ok': _decider.speedOk,
       'http': result, 'http_ms': _lastRttMs?.round(),
     });

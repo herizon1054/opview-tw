@@ -273,14 +273,18 @@ const _helpOsmExp = '接近有號誌的路口時切到 E2E，過路口 10 m 交�
     '・檔名就是開始時間，例 20261216-113000.jsonl\n'
     '・分享：帳號與工具 →「OSM 判定記錄」';
 
-const _helpOsmEnterDist = '離有號誌的路口多遠開始切到 E2E，依車速插值。\n\n'
-    '【40 km/h ～ 90 km/h】\n'
-    '・短：30 m ～ 150 m（60 km/h 78 m）\n'
-    '・中（預設）：40 m ～ 160 m（60 km/h 88 m）\n'
-    '・長：50 m ～ 170 m（60 km/h 98 m）\n\n'
+const _helpOsmEnterDist = '離有號誌的路口多遠開始切到 E2E。\n\n'
+    '【短、中：40 km/h ～ 90 km/h 依車速插值】\n'
+    '・短：40 m ～ 160 m（60 km/h 88 m）\n'
+    '・中（預設）：50 m ～ 170 m（60 km/h 98 m）\n'
+    '・40 以下、90 以上用兩端的距離\n\n'
+    '【長：依車速計算】\n'
+    '延遲距離 ＋ 車速 × 1 秒 ＋ 以 1.0 m/s² 停下來的距離\n'
+    '・延遲距離 = 車速 × 約 1.35 秒（確認 0.5 秒、判斷 0.1 秒、送指令到 comma、comma 開始減速，和彎道同一套）\n'
+    '・至少和中一樣，最多 300 m（前方只找 300 m 內的號誌）\n'
+    '・30 km/h 約 54 m、50 km/h 約 129 m、60 km/h 約 178 m、70 km/h 約 235 m、80 km/h 約 299 m\n\n'
     '【注意】\n'
-    '・40 以下、90 以上用兩端的距離\n'
-    '・要連續 0.5 秒才切，實際會晚一點';
+    '・短、中要連續 0.5 秒才切，實際會晚一點；長已經把這段算進去';
 
 const _helpOsmCamera = '前方有測速照相、而且車速超過它的速限時，提前切到 E2E，通過測速點 3 秒後交回。\n\n'
     '【提前距離（依車速和速限動態計算）】\n'
@@ -1196,7 +1200,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
   static const _accelOptions = <(String, String)>[
     ('auto', '自動（最佳配置）'), ('npu', 'NPU'), ('gpu', 'GPU'), ('cpu', 'CPU')];
   static const _osmDistOptions = <(String, String)>[
-    ('short', '短（30～150 m）'), ('mid', '中（40～160 m，預設）'), ('long', '長（50～170 m）')];
+    ('short', '短（40～160 m）'), ('mid', '中（50～170 m，預設）'), ('long', '長（依車速計算，最多 300 m）')];
   static const _osmCameraOptions = <(String, String)>[
     ('off', '關'), ('fast', '國道 / 快速道路（預設）'), ('all', '所有道路')];
   static const _osmCameraTolOptions = <(int, String)>[
@@ -1490,7 +1494,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
           if (settings.osmExp || test) ...[
             _choice<String>(context, indent: true, title: '路口號誌 E2E 切換距離', help: _helpOsmEnterDist,
               value: settings.osmEnterDist, options: _osmDistOptions,
-              short: (v) => switch (v) { 'short' => '短 30～150 m', 'long' => '長 50～170 m', _ => '中 40～160 m' },
+              short: (v) => switch (v) { 'short' => '短 40～160 m', 'long' => '長 依車速計算', _ => '中 50～170 m' },
               onChanged: settings.setOsmEnterDist),
             _choice<String>(context, indent: true, title: '測速照相提前 E2E', help: _helpOsmCamera,
               value: settings.osmCamera, options: _osmCameraOptions,
