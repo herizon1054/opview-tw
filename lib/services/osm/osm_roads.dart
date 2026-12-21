@@ -621,7 +621,7 @@ class OsmRoads {
 /// 動態 E2E 模式判斷（2026-12-08 第三版，2026-12-09 更新，依使用者「動態E2E模式-OSM判定」）
 ///   目標：有號誌的路口 / 號誌（路口號誌、行人穿越號誌、平交道）；沒標號誌的路口要相機確認看到號誌才算（osm_exp_service.dart）
 ///   進入：距離 <= 進入距離，依車速直線插值 40 km/h ～ 90 km/h（設定三段：短 30～150 m、中 40～160 m（預設）、長 50～170 m）
-///   （2026-12-21 起：短 40～160 m、中 50～170 m（預設）、長依車速計算，見 [ExpDecider.longM]）
+///   （2026-12-21 起：短 40～160 m、中 50～170 m（預設）各再加延遲距離、長依車速計算，見 [ExpDecider.longM]）
 ///   維持：進入後一直維持到通過 [passM]（10 m；中途不因車速變慢、進入距離變短而解除）
 ///     2026-12-16 修正：「已進入就維持」只對進入時的同一個目標有效。原本通過號誌 12 m 後目標換成下一個號誌，
 ///     active 仍為 true，E2E 會一路維持到下一個號誌（不管多遠，車速 > 約 14.4 km/h 時防彈跳救不回來）。
@@ -638,8 +638,15 @@ class ExpDecider {
   // 2026-12-21（依使用者「號誌距離 本來的長距離改成中距離 中距離改成短距離 長距離請用計算的」）：
   //   短 = 舊的中 40 → 160 m、中 = 舊的長 50 → 170 m（插值照舊）；舊的短 30 → 150 m 不再使用。
   //   長 = 依車速計算 [longM]：延遲距離（和彎道同一套 [CurveDecider.delayS]，約 1.35 s）＋ 車速 × [longReactS] 1 s
-  //     ＋ 停下來的距離 v² / (2 × [longDecelMps2] 1.0 m/s²)；至少等於中、最多 [OsmRoads.maxAheadM] 300 m（前方只找 300 m 內的號誌）
+  //     ＋ 停下來的距離 v² / (2 × [longDecelMps2] 1.0 m/s²)；至少等於中（第二版起中含延遲距離）、最多 [OsmRoads.maxAheadM] 300 m（前方只找 300 m 內的號誌）
   //   減速度用 1.0（彎道用 0.8）：號誌是要停到 0，0.8 時約 75 km/h 就碰到 300 m 上限，1.0 到約 80 km/h 都還分得出來
+  // 2026-12-21 第二版（依使用者「因為我感覺實驗模式切換時機點都有點晚」「照這樣改」）：
+  //   短、中也加上延遲距離（車速 × [CurveDecider.delayS] 約 1.35 s，和彎道、長同一套），長本來就有、不重複加。
+  //   實車記錄 12/21 21:06–21:31：號誌送出時離號誌都比設定的距離少約車速 × 0.5 s（40 m 設定在 34～35 m 才送），
+  //   原因是進入要連續符合 [confirmS] 0.5 s（防彈跳），短、中的表沒有把這 0.5 s 和之後送指令、comma 反應算進去。
+  //   延遲距離裡已含這 0.5 s，所以防彈跳照留、送出時剛好在表上的距離。
+  //   另外：新的目標要「還沒過」（d > 0）才開始算進入；已經過了的號誌只用來維持（照舊到過 [passM] 10 m）。
+  //   原本 d >= −10 m 就能進入，相機在路口中央或剛過才確認的路口（12/21 21:23:54 −7.7 m、21:27:05 −5.0 m）也會切 E2E。
   static const enterKph = [40.0, 90.0];
   static const enterProfiles = <String, List<double>>{
     'short': [40.0, 160.0],
@@ -652,7 +659,7 @@ class ExpDecider {
   static double longM(double v, {double? rttS}) {
     final vv = math.max(v, 0.0);
     final d = CurveDecider.delayM(vv, rttS: rttS) + vv * longReactS + vv * vv / (2 * longDecelMps2);
-    return d.clamp(_interp(vv, enterProfiles['mid']!), OsmRoads.maxAheadM).toDouble();
+    return d.clamp(enterM(vv, profile: 'mid', rttS: rttS), OsmRoads.maxAheadM).toDouble();
   }
   static const defaultProfile = 'mid';
   /// 插值表（長沒有表，回傳中的表）
@@ -682,10 +689,10 @@ class ExpDecider {
   /// 2026-12-16：目前「維持中」的目標 id（只有這個目標能用 active 維持；換目標要重新符合進入距離）
   String? activeId;
 
-  /// 進入距離（m）：短 / 中 = 車速（m/s）線性插值 [enterKph] → [enterProfiles]，兩端夾住；長 = [longM]
+  /// 進入距離（m）：短 / 中 = 延遲距離 ＋ 車速（m/s）線性插值 [enterKph] → [enterProfiles]（兩端夾住）；長 = [longM]
   static double enterM(double v, {String profile = defaultProfile, double? rttS}) {
     if (profile == 'long') return longM(v, rttS: rttS);
-    return _interp(v, enterDistOf(profile));
+    return CurveDecider.delayM(v, rttS: rttS) + _interp(v, enterDistOf(profile));
   }
 
   static double _interp(double v, List<double> enterDist) {
@@ -715,7 +722,8 @@ class ExpDecider {
     // 已進入：維持到通過 passM（只限同一個目標）；未進入或換了目標：距離 <= 進入距離
     //   沒給 targetId（null == null）維持原本行為；服務端只有在 d 也是 null 時才會傳 null
     final same = active && targetId == activeId;
-    final osm = d != null && d >= -passM && (same || d <= enter);
+    // 2026-12-21：新的目標要還沒過（d > 0）才進入；維持中的同一個目標到過 passM 才放
+    final osm = d != null && (same ? d >= -passM : d > 0 && d <= enter);
     final cand = stacked ? osm && (camera || v * 3.6 < stackedOsmKph) : osm;
     lastCamera = stacked && camera;
     if (cand == _pending) {

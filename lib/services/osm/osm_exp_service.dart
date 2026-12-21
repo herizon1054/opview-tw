@@ -1254,7 +1254,7 @@ class OsmExpService {
       if (_logOpen) OsmExpLog.instance.write('cam_conf', {'on': false, 'target': conf.id, 'd': _r(_dNow(conf))});
       _camConf = _camConfAt = null;
     } else if (conf == null && !camFast && _camSeen && ct != null && cd != null && cd <= camConfirmMaxM &&
-        cd >= -ExpDecider.passM) {
+        cd > 0) { // 2026-12-21：已經過的路口不確認（原本 >= −10 m，路口中央 / 剛過才確認也會切 E2E）
       _camConf = ct;
       _camConfAt = now;
       od.intersection.clear();

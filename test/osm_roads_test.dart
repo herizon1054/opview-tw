@@ -99,17 +99,20 @@ void main() {
     expect(n, '平交道路');
     expect(sum(a), [300, null, roadKindRail]);
   });
-  test('ExpDecider 第三版：進入距離直線插值（2026-12-21 短 40 km/h 40 m ～ 90 km/h 160 m）、維持到通過 10 m', () {
+  test('ExpDecider 第三版：進入距離直線插值（2026-12-21 短 40 km/h 40 m ～ 90 km/h 160 m ＋ 延遲距離）、維持到通過 10 m', () {
+    // 2026-12-21 第二版：短、中 = 表 ＋ 車速 × 1.35 s（延遲距離，含防彈跳 0.5 s）
     expect([for (final k in [40, 50, 60, 70, 74, 78, 30, 85, 90, 100]) ExpDecider.enterM(k / 3.6, profile: 'short').round()],
-        [40, 64, 88, 112, 122, 131, 40, 148, 160, 160]);
-    expect([for (final k in [40, 60, 90, 100]) ExpDecider.enterM(k / 3.6).round()], [50, 98, 170, 170]); // 中（預設）
+        [55, 83, 111, 138, 149, 160, 51, 180, 194, 198]);
+    expect([for (final k in [40, 60, 90, 100]) ExpDecider.enterM(k / 3.6).round()], [65, 121, 204, 208]); // 中（預設）
+    expect(ExpDecider.enterM(60 / 3.6, profile: 'short') - 88, closeTo(60 / 3.6 * 1.35, 1e-9));
     // 長（2026-12-21 依車速計算）：延遲 1.35 s ＋ 1 s ＋ v² / 2.0，至少等於中、最多 300 m
     expect([for (final k in [30, 40, 50, 60, 70, 80, 90]) ExpDecider.enterM(k / 3.6, profile: 'long').round()],
-        [54, 88, 129, 178, 235, 299, 300]);
-    expect(ExpDecider.enterM(20 / 3.6, profile: 'long'), 50); // 太慢：至少等於中
-    // 送指令來回時間變長：長跟著變長，短、中不變
-    expect(ExpDecider.enterM(60 / 3.6, profile: 'long', rttS: .65), closeTo(ExpDecider.enterM(60 / 3.6, profile: 'long') + 60 / 3.6 * .5, 1e-9));
-    expect(ExpDecider.enterM(60 / 3.6, profile: 'mid', rttS: .65), closeTo(98, 1e-9));
+        [61, 88, 129, 178, 235, 299, 300]);
+    expect(ExpDecider.enterM(20 / 3.6, profile: 'long'), closeTo(50 + 20 / 3.6 * 1.35, 1e-9)); // 太慢：至少等於中
+    // 送指令來回時間變長：三段都加同樣的距離（2026-12-21 第二版起短、中也算延遲）
+    for (final p in ['short', 'mid', 'long']) {
+      expect(ExpDecider.enterM(60 / 3.6, profile: p, rttS: .65), closeTo(ExpDecider.enterM(60 / 3.6, profile: p) + 60 / 3.6 * .5, 1e-9));
+    }
     for (final k in [30, 50, 70, 90]) {
       expect(ExpDecider.enterM(k / 3.6, profile: 'short'), lessThanOrEqualTo(ExpDecider.enterM(k / 3.6, profile: 'mid')));
       expect(ExpDecider.enterM(k / 3.6, profile: 'mid'), lessThanOrEqualTo(ExpDecider.enterM(k / 3.6, profile: 'long')));
@@ -129,10 +132,13 @@ void main() {
       }
       return first == null ? null : (first.round(), last!.round());
     }
-    expect(approach(50), (57, -17)); // 2026-12-21 短改成 40～160 m：都多 10 m
-    expect(approach(70)!.$1, 102);
-    expect(approach(40)!.$1, 34);
-    expect(approach(78)!.$1, 120);
+    // 2026-12-21 第二版：連續符合 0.5 s 才送 → 送出點 = 進入距離 − 車速 × 0.5 s
+    //   = 表 ＋ 車速 × 0.85 s（延遲距離 1.35 s 扣掉防彈跳 0.5 s）：防彈跳照留，送出時剛好比表多出之後的延遲
+    for (final kph in [40.0, 50.0, 70.0, 78.0]) {
+      final v = kph / 3.6;
+      expect(approach(kph)!.$1, closeTo(ExpDecider.enterM(v, profile: 'short') - v * ExpDecider.confirmS, v * .05 + 1), reason: '$kph');
+    }
+    expect(approach(50), (76, -17));
     expect(approach(85), isNull);
     final d = ExpDecider()..profile = 'short';
     for (var k = 0; k < 20; k++) {
@@ -205,6 +211,30 @@ void main() {
     expect(run(85, ExpDecider.maxKph), isNull);
     expect(run(85, ExpDecider.maxKphHigh), 'blended');
     expect(run(92, ExpDecider.maxKphHigh), isNull);
-    expect(ExpDecider.enterM(90 / 3.6, profile: 'short').round(), 160);
+    expect(ExpDecider.enterM(90 / 3.6, profile: 'short').round(), 194);
+  });
+  test('2026-12-21 已經過的新目標不進入（原本 d >= −10 m 就會切）；維持中的同一個目標照舊到過 10 m', () {
+    final d = ExpDecider();
+    for (var k = 0; k < 20; k++) {
+      d.update(.05, -5, 40 / 3.6, targetId: 'a');
+    }
+    expect(d.command, isNull);
+    for (var k = 0; k < 20; k++) {
+      d.update(.05, 0, 40 / 3.6, targetId: 'a');
+    }
+    expect(d.command, isNull, reason: 'd = 0 也不算還沒過');
+    final h = ExpDecider();
+    for (var k = 0; k < 20; k++) {
+      h.update(.05, 20, 40 / 3.6, targetId: 'b');
+    }
+    expect(h.command, 'blended');
+    for (var k = 0; k < 20; k++) {
+      h.update(.05, -8, 40 / 3.6, targetId: 'b');
+    }
+    expect(h.command, 'blended', reason: '同一個目標維持到過 10 m');
+    for (var k = 0; k < 20; k++) {
+      h.update(.05, -8, 40 / 3.6, targetId: 'c');
+    }
+    expect(h.command, isNull, reason: '換成已經過的新目標：不維持');
   });
 }
