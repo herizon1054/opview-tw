@@ -342,6 +342,8 @@ class OsmExpService {
   static const camConfirmMaxM = 130.0;
   /// 觸發相機的號誌（上下重疊 / 相鄰平行道路時，各候選道路前方最近的號誌；沒有 = null）
   _Target? _camTarget;
+  // 2026-12-22：前方最近「沒標號誌」的路口（不論相機設定），只送給 comma 的 jn_m（dp1.0_crazy 紅綠燈停等的路口先驗），不影響 E2E 切換
+  _Target? _jn;
   /// 2026-12-09：相機確認過的前方路口（重疊 / 相鄰道路兩次看到號誌）。確認後暫停掃描，過路口 10 m 或逾時才解除、恢復掃描
   _Target? _camConf;
   DateTime? _camConfAt;
@@ -604,6 +606,7 @@ class OsmExpService {
     _camera = false;
     _camWantUntil = null;
     _camTarget = null;
+    _jn = null;
     _camConf = _camConfAt = null;
     _spd = null;
     _spdD = null;
@@ -750,6 +753,7 @@ class OsmExpService {
       }
       _stacked = false;
       _camTarget = null;
+      _jn = null;
       _adjacent = m?.adjacent.length ?? 0;
       if (m != null && (m.ambiguous || m.adjacent.isNotEmpty)) {
         // 上下重疊 / 相鄰平行道路：各候選道路往前找路口或號誌（2026-12-09：含沒標號誌的路口；國道上的不算），
@@ -784,10 +788,15 @@ class OsmExpService {
             _trustOdo = odoAtFix;
           }
         }
-        RoadAhead? sig, jn;
+        RoadAhead? sig, jn, jnAny;
         for (final c in layers) {
           final a = roads.ahead(c);
           if (a != null && (sig == null || a.d < sig.d)) sig = a;
+          // 2026-12-22：給 comma 的 jn_m（不看 junctions 設定；國道交流道匯入點不算）
+          if (!_motorway(roads, c)) {
+            final b = roads.ahead(c, junctions: true);
+            if (b != null && b.kind == roadKindJunction && (jnAny == null || b.d < jnAny.d)) jnAny = b;
+          }
           // 國道（motorway / motorway_link）沒有平面路口：交流道匯入點不算無號誌路口
           if (junctions && !_motorway(roads, c)) {
             final b = roads.ahead(c, junctions: true);
@@ -797,6 +806,10 @@ class OsmExpService {
         if (sig != null) {
           final c = roads.centerOf(sig.point);
           t = _Target(c != null ? 'c$c' : 'p${sig.point}', sig.d, sig.centerD, sig.kind, sig.road, src, odoAtFix);
+        }
+        if (jnAny != null) {
+          final c = roads.centerOf(jnAny.point);
+          _jn = _Target(c != null ? 'c$c' : 'p${jnAny.point}', jnAny.d, jnAny.centerD, jnAny.kind, jnAny.road, 'junction', odoAtFix);
         }
         // 一般道路：前方沒標號誌的路口比有號誌的近 → 這個路口開相機（重疊 / 相鄰道路上面已經選好相機目標）
         if (_camTarget == null && jn != null && (sig == null || jn.d < sig.d)) {
@@ -1363,6 +1376,7 @@ class OsmExpService {
     _stacked = false;
     _adjacent = 0;
     _camTarget = null;
+    _jn = null;
     _heightPicked = false;
     _spdFind(roads, m, _odo, src: 'tunnel');
     final a = roads.ahead(m);
@@ -1498,6 +1512,7 @@ class OsmExpService {
         'curve_kph': _curveDecider.crit == null ? null : _r(_curveDecider.crit!.vt * 3.6),
         'sig_m': _r(d), 'center_m': t?.centerD == null || d == null ? null : _r(d + (t!.centerD! - t.d)),
         'kind': t == null ? null : kindName(t.kind), 'road': t?.road ?? '', 'src': t?.src,
+        'jn_m': _jn == null ? null : _r(_dNow(_jn!)),
       });
       final sw = Stopwatch()..start();
       try {
