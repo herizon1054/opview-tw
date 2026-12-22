@@ -1,6 +1,6 @@
 // App 自動更新（2026-11-19）
 //
-// 原始碼 repo（herizon1054/opview）是私人的，Release 附件下載需要登入；
+// 原始碼 repo（herizon1054/opview-tw，2026-12-22 由 opview 改名）是私人的，Release 附件下載需要登入；
 // 所以 CI 另外把 APK 發佈到「公開」的 herizon1054/opview-releases（只放 APK，不放原始碼），
 // App 不需要任何 GitHub token。
 //

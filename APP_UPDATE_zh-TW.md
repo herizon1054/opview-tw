@@ -5,7 +5,7 @@
 ## 架構
 
 ```
-herizon1054/opview（私人，原始碼）
+herizon1054/opview-tw（私人，原始碼；2026-12-22 由 herizon1054/opview 改名）
    └─ 推送標籤 vX.Y.Z → GitHub Actions（release.yml）
         ├─ 建置、固定金鑰簽章 APK
         ├─ 私人 repo 的 Release（原本就有）
@@ -26,7 +26,7 @@ herizon1054/opview（私人，原始碼）
 ## 一次性設定
 
 ### 1. 原始碼 repo 改成私人
-GitHub → `herizon1054/opview` → Settings → General → 最下方 Danger Zone → **Change repository visibility** → Private
+GitHub → `herizon1054/opview-tw` → Settings → General → 最下方 Danger Zone → **Change repository visibility** → Private
 
 > 私人 repo 的 GitHub Actions 每月有免費分鐘數限制（Free 方案 2,000 分鐘）。CI 每次推送都會跑，若不夠用，可以把 `ci.yml` 改成只在 PR 或手動時跑。
 
