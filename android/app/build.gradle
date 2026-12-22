@@ -60,6 +60,14 @@ android {
     buildTypes {
         release {
             signingConfig = keystorePropertiesFile.exists() ? signingConfigs.release : signingConfigs.debug
+            // 2026-12-22：release 只打包 ARM 的原生程式庫（拿掉 x86_64，約 45 MB；只有模擬器和 Intel 裝置用得到）。
+            // Flutter Gradle 外掛沒用 --split-per-abi 時會把每個 buildType 的 abiFilters 設成 arm、arm64、x86_64，
+            // 而 buildType 和 defaultConfig 的 abiFilters 是合併的，所以要在這裡清掉重設（外掛先套用，這段後執行）。
+            // 外掛（WebRTC、LiteRT 等）帶的 x86_64 .so 也一起濾掉。debug 不動（模擬器還能跑）。
+            ndk {
+                abiFilters.clear()
+                abiFilters.addAll(["arm64-v8a", "armeabi-v7a"])
+            }
             // 車種辨識：LiteRT 走 JNI，保留 org.tensorflow.lite 類別（R8 縮減時不能改名 / 移除）
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
