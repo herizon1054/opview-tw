@@ -374,7 +374,7 @@ class _HomePageState extends State<HomePage> {
     final car = ParkedCar.instance;
     if (car.recording) return '記錄位置中…';
     final s = car.spot;
-    final t = s == null ? null : s.timeText(DateTime.now());
+    final t = s?.timeText(DateTime.now());
     // 這次記錄失敗：按鈕仍會開上一筆記錄，小字標明沿用哪一筆
     if (car.lastError != null) return t == null ? '記錄失敗：${car.lastError}' : '記錄失敗，沿用 $t';
     return t == null ? '尚未記錄（P 檔自動記錄）' : '$t 記錄';
