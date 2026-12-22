@@ -25,6 +25,26 @@ die() { echo -e "${RED}error:${NC} $*" >&2; exit 1; }
 
 command -v git >/dev/null || die "git not found on PATH"
 
+# 遠端檢查（2026-12-22）：原始碼 repo 改名 herizon1054/opview → herizon1054/opview-tw，
+# 舊名字已經被另一個「公開」repo 用掉，GitHub 不會再轉址；origin 還是舊網址的話，分支和標籤會推到那個公開 repo。
+#   ・origin 是舊的 herizon1054/opview → 自動改成 opview-tw（https / ssh 照原本的格式）
+#   ・origin 是其他 repo → 停止，不推送
+expected_repo="herizon1054/opview-tw"
+origin_url="$(git remote get-url origin 2>/dev/null || true)"
+origin_repo="$(echo "$origin_url" | sed -E 's#^(git@github\.com:|ssh://git@github\.com/|https://([^@/]+@)?github\.com/)##; s#\.git$##; s#/$##' | tr 'A-Z' 'a-z')"
+if [[ "$origin_repo" == "herizon1054/opview" ]]; then
+  if [[ "$origin_url" == git@* || "$origin_url" == ssh://* ]]; then
+    new_url="git@github.com:${expected_repo}.git"
+  else
+    new_url="https://github.com/${expected_repo}.git"
+  fi
+  git remote set-url origin "$new_url"
+  log "origin 原本是改名前的 herizon1054/opview，已改成 $new_url"
+  origin_repo="$expected_repo"
+fi
+[[ "$origin_repo" == "$expected_repo" ]] ||
+  die "origin 是 ${origin_url:-（沒有設定）}，不是 ${expected_repo}，為了不推到別的 repo 先停止。請執行：git remote set-url origin https://github.com/${expected_repo}.git"
+
 [[ -z "$(git status --porcelain)" ]] || die "working tree is dirty — commit or stash first"
 
 branch="$(git branch --show-current)"
