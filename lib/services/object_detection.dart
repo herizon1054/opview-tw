@@ -523,6 +523,9 @@ class ObjectDetectionService {
   bool signalPaused = false;
   /// 背景號誌偵測的「前方號誌」框最小高度（整張畫面比例）：720p 約 5 列 ≈ 0.35 m 高的號誌在 120 m 左右
   static const signalOnlyMinH = .007;
+  /// 背景號誌偵測的號誌框分數門檻（2026-12-22 依使用者「相機偵測的機率調整高一點 意思就是不需要百分百肯定有號誌」：0.4 → 0.3；
+  /// 白天原生端最低只回 0.3 以上（dayMinScore），夜間 0.2。仍要連續兩張才算看到）
+  static const signalOnlyMinScore = .3;
   /// 背景號誌偵測：做完一張到下一張的等待；停車（< 0.5 m/s）時
   static const signalOnlyGap = Duration(milliseconds: 150);
   static const signalOnlyStoppedGap = Duration(seconds: 3);
@@ -941,7 +944,7 @@ class ObjectDetectionService {
         lights++;
         double n(Object? v) => (v as num?)?.toDouble() ?? 0;
         final isAhead = IntersectionCue.aheadBox(n(o['score']), n(o['x0']), n(o['y0']), n(o['x1']), n(o['y1']), centerX: cx,
-            minH: _signalOnly ? signalOnlyMinH : .012, maxBottom: maxBottom);
+            minH: _signalOnly ? signalOnlyMinH : .012, maxBottom: maxBottom, minScore: _signalOnly ? signalOnlyMinScore : .4);
         if (isAhead) ahead++;
         double r3(double v) => (v * 1000).roundToDouble() / 1000;
         boxes.add([r3(n(o['score'])), r3(n(o['x0'])), r3(n(o['y0'])), r3(n(o['x1'])), r3(n(o['y1'])), isAhead ? 1 : 0]);

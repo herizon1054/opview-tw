@@ -340,6 +340,28 @@ class OsmExpService {
   /// 2026-12-09：相機確認時，目標路口最遠要在這個距離內（號誌框在 720p 約 80–130 m 才認得到；
   /// 實車 17:23:59 在 200 m 外就「確認」，看到的其實是別的號誌）
   static const camConfirmMaxM = 130.0;
+  /// 2026-12-22（依使用者「路口偵測號誌提早開啟偵測 加入網路與模型辨識延遲時間」、
+  /// 「還是維持路口相機偵測距離拉長 不直接放行」）：沒標號誌的路口照舊要相機確認，偵測距離依車速和辨識延遲拉長。
+  /// 開始掃描 = 進入距離 ＋ 車速 ×（確認延遲 ＋ [camStartS]），至少 [cameraAheadM]、最多 300 m
+  /// [camStartS]：相機從開始到第一張結果（載入模型、第一張比較慢；估計值）
+  static const camStartS = 2.0;
+  /// 相機確認距離上限 = 進入距離 ＋ 車速 × 確認延遲，至少 [camConfirmMaxM]、最多這個（再遠容易認錯別的號誌，見上）
+  static const camConfirmMaxLongM = 160.0;
+  /// 確認延遲（秒）= 2 ×（最近 10 張每張的處理時間中位數）：連續兩張才算看到，第一張擷取到第二張出結果
+  final _camCycleRecent = <double>[];
+  double get _camLatS {
+    if (_camCycleRecent.length < 3) return 1.2;
+    final m = _median(_camCycleRecent) / 1000;
+    return (2 * m).clamp(.6, 3.0).toDouble();
+  }
+  double _camScanM(double v) => camScanM(v, latS: _camLatS, profile: _decider.profile, rttS: _rttS);
+  double _camConfM(double v) => camConfM(v, latS: _camLatS, profile: _decider.profile, rttS: _rttS);
+  @visibleForTesting
+  static double camScanM(double v, {required double latS, String profile = ExpDecider.defaultProfile, double? rttS}) =>
+      (ExpDecider.enterM(v, profile: profile, rttS: rttS) + v * (latS + camStartS)).clamp(cameraAheadM, 300.0).toDouble();
+  @visibleForTesting
+  static double camConfM(double v, {required double latS, String profile = ExpDecider.defaultProfile, double? rttS}) =>
+      (ExpDecider.enterM(v, profile: profile, rttS: rttS) + v * latS).clamp(camConfirmMaxM, camConfirmMaxLongM).toDouble();
   /// 觸發相機的號誌（上下重疊 / 相鄰平行道路時，各候選道路前方最近的號誌；沒有 = null）
   _Target? _camTarget;
   // 2026-12-22：前方最近「沒標號誌」的路口（不論相機設定），只送給 comma 的 jn_m（dp1.0_crazy 紅綠燈停等的路口先驗），不影響 E2E 切換
@@ -1253,7 +1275,9 @@ class OsmExpService {
     final limit = _limitKph(t);
     final fast = v * 3.6 >= limit;
     final camFast = fast || (camLimit != null && v * 3.6 >= camLimit);
-    if (!camFast && _fixAt != null && now.difference(_fixAt!) <= fixStale && cd != null && cd <= cameraAheadM && cd >= -ExpDecider.passM) {
+    // 2026-12-22：相機依車速和辨識延遲提早開始掃描、確認距離也加上延遲（所有相機目標：沒標號誌的路口、上下層、相鄰道路）
+    final scanM = _camScanM(v);
+    if (!camFast && _fixAt != null && now.difference(_fixAt!) <= fixStale && cd != null && cd <= scanM && cd >= -ExpDecider.passM) {
       _camWantUntil = now.add(cameraLinger);
     }
     // signalAhead 每 tick 都要呼叫（累計看到號誌後開過的距離；背景偵測時沒有別人呼叫）
@@ -1266,7 +1290,7 @@ class OsmExpService {
       debugPrint('[opview] 背景號誌偵測：路口確認解除（${_dNow(conf) < -ExpDecider.passM ? '已過路口' : '逾時'}），恢復掃描');
       if (_logOpen) OsmExpLog.instance.write('cam_conf', {'on': false, 'target': conf.id, 'd': _r(_dNow(conf))});
       _camConf = _camConfAt = null;
-    } else if (conf == null && !camFast && _camSeen && ct != null && cd != null && cd <= camConfirmMaxM &&
+    } else if (conf == null && !camFast && _camSeen && ct != null && cd != null && cd <= _camConfM(v) &&
         cd > 0) { // 2026-12-21：已經過的路口不確認（原本 >= −10 m，路口中央 / 剛過才確認也會切 E2E）
       _camConf = ct;
       _camConfAt = now;
@@ -1685,6 +1709,8 @@ class OsmExpService {
       if (_camTarget != null) 'cam_target': {'id': _camTarget!.id, 'd': _r(_dNow(_camTarget!)), 'src': _camTarget!.src}, if (_stacked) 'cam_running': ObjectDetectionService.instance.running,
       'cam_want': wantsCamera, 'cam_seen': _camSeen, 'limit': _limitKph(_lastT), if (_highLimitWhy != null) 'limit_by': _highLimitWhy,
       if (_stacked) 'cam_bg': ObjectDetectionService.instance.signalOnly,
+      // 2026-12-22：相機提早偵測——確認延遲（秒）、開始掃描 / 確認距離上限（m）
+      if (_camTarget != null) 'cam_early': {'lat': _r(_camLatS), 'scan_m': _r(_camScanM(v)), 'conf_m': _r(_camConfM(v))},
       if (_stacked && ObjectDetectionService.instance.signalOnly) 'cam_model': ObjectDetectionService.instance.signalOnlyModel,
       if (_stacked) 'cam_ms': ObjectDetectionService.instance.lastTotalMs,
       if (hint != null) 'tdx': [hint.$1, hint.$2],
@@ -1777,6 +1803,11 @@ class OsmExpService {
       if (v != null && v.isFinite) l.add(v);
     }
     add(_camCycle, 'cycle_ms');
+    final cyc = n('cycle_ms');
+    if (cyc != null && cyc.isFinite) {
+      _camCycleRecent.add(cyc);
+      if (_camCycleRecent.length > 10) _camCycleRecent.removeAt(0);
+    }
     add(_camInfer, 'infer_ms');
     add(_camNative, 'native_ms');
     add(_camCapture, 'capture_ms');
