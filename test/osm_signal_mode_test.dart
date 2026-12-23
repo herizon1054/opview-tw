@@ -163,6 +163,18 @@ void main() {
     }
     expect(find.textContaining('延遲'), findsNothing);
     expect(find.textContaining('300'), findsNothing);
+    await tester.tap(find.text('中（50～170 m，預設）'));
+    await tester.pumpAndSettle();
+    // 彎道提前 E2E 距離也只列距離（2026-12-24）
+    final curve = find.text('彎道提前 E2E 距離');
+    await tester.ensureVisible(curve);
+    await tester.tap(curve);
+    await tester.pumpAndSettle();
+    for (final t in ['短（最多 240 m）', '中（最多 400 m）', '長（最多 600 m）']) {
+      expect(find.text(t), findsOneWidget, reason: t);
+    }
+    expect(find.textContaining('延遲'), findsNothing);
+    expect(find.textContaining('預留'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     settings.dispose();
   });
