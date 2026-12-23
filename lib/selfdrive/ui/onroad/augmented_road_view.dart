@@ -462,7 +462,8 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     // 動態E2E模式-OSM判定（2026-12-08）：連上 comma 就執行（不需要道路畫面）
     OsmExpService.instance.ensure((s?.osmExp ?? false) && widget.uiState.isConnected, host: widget.opHost?.call(),
         ui: widget.uiState, osmRepo: s?.osmRepo, enterProfile: s?.osmEnterDist, cameraMode: s?.osmCamera,
-        cameraTolKph: s?.osmCameraTol, cameraVoice: s?.osmCameraVoice, curveDist: s?.osmCurveDist);
+        cameraTolKph: s?.osmCameraTol, cameraVoice: s?.osmCameraVoice, curveDist: s?.osmCurveDist,
+        signalMode: s?.osmSignalMode);
   }
 
   MediaStreamTrack? _videoTrack() {

@@ -33,6 +33,7 @@ import 'package:opview/services/tdx/tdx_traffic_service.dart';
 import 'package:opview/services/osm/osm_cameras.dart' show camTolTest;
 import 'package:opview/services/osm/osm_update.dart';
 import 'package:opview/services/osm/osm_exp_service.dart';
+import 'package:opview/services/osm/osm_signal_mode.dart';
 import 'package:opview/services/osm/osm_exp_log.dart';
 import 'package:opview/services/parking/parking_config.dart';
 import 'package:opview/services/line_notifications.dart';
@@ -247,11 +248,22 @@ const _helpObjectDetection = '道路畫面改成三線道 3D 模型。周圍車�
     '・夜間、逆光、被遮住的車輛可能認不出來\n'
     '・會增加手機耗電與發熱，可在「駕駛輔助 → 辨識硬體」改用 NPU 或 GPU 分擔\n'
     '・裝置性能不足時自動關閉並切回道路畫面，狀態列顯示原因（條件見【自動關閉】）';
+const _helpOsmSignalMode = '號誌、平交道、路口要不要切 E2E。測速照相、彎道照各自的設定。\n\n'
+    '【三種模式】\n'
+    '・關閉：號誌、平交道、路口都不切，也不為路口開相機\n'
+    '・號誌、平交道、路口偵測（預設）：有號誌的路口和平交道照距離切；沒標號誌的路口要相機看到號誌才切\n'
+    '・全部路口（不用相機）：所有路口都照距離切，不開相機；市區巷口也算，E2E 會開得比較久\n\n'
+    '【全部路口的例外】\n'
+    '・國道交流道匯入點不算路口\n'
+    '・高架 / 平面分不出哪一層時，不算沒標號誌的路口\n'
+    '・高架 / 平行道路 70 km/h 以上沒有相機確認，不切';
+
 const _helpOsmExp = '接近有號誌的路口時切到 E2E，過路口 10 m 交回 comma 自己判斷。\n\n'
     '【判斷】\n'
     '・GPS＋OSM 道路資料判斷所在道路，往前找 300 m\n'
     '・目標：路口號誌、行人穿越號誌、平交道\n'
     '・沒標號誌的路口：相機看到號誌兩次才算（背景偵測分數 0.3 以上就算看到）\n'
+    '・可改成關閉或全部路口，見「路口號誌 E2E 切換」\n'
     '・切換距離見「路口號誌 E2E 切換距離」\n'
     '・80 km/h 以上不切（省道號誌 90 km/h）\n\n'
     '【高架 / 平行道路】\n'
@@ -1233,7 +1245,8 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
       case SettingsPage.assist:
         final accel = settings.detectorAccel == 'auto' ? '自動' : settings.detectorAccel.toUpperCase();
         return (settings.osmExp
-            ? 'OSM 判定開・距離 ${_osmDistShort(settings.osmEnterDist)}・辨識 $accel'
+            ? !settings.osmSignalMode.enabled ? 'OSM 判定開・路口號誌關・辨識 $accel'
+                : 'OSM 判定開・${settings.osmSignalMode.short}・距離 ${_osmDistShort(settings.osmEnterDist)}・辨識 $accel'
             : 'OSM 判定關・辨識 $accel', false);
       case SettingsPage.traffic:
         if (!ParkingConfig.instance.hasCredentials) return ('尚未設定 TDX 金鑰', true);
@@ -1495,6 +1508,12 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
                     ? OsmExpService.instance.state.value.status : '連上 comma 後運作',
             value: settings.osmExp, onChanged: settings.setOsmExp),
           if (settings.osmExp || test) ...[
+            // 路口號誌 E2E 切換三選一（2026-12-23）：關閉 / 號誌、平交道、路口偵測（預設）/ 全部路口（不用相機）
+            _choice<OsmSignalMode>(context, indent: true, title: '路口號誌 E2E 切換', help: _helpOsmSignalMode,
+              value: settings.osmSignalMode, options: [for (final m in OsmSignalMode.values) (m, m.label)],
+              short: (v) => v.short,
+              onChanged: settings.setOsmSignalMode),
+            if (settings.osmSignalMode.enabled || test)
             _choice<String>(context, indent: true, title: '路口號誌 E2E 切換距離', help: _helpOsmEnterDist,
               value: settings.osmEnterDist, options: _osmDistOptions,
               short: (v) => switch (v) { 'short' => '短 40～160 m＋延遲', 'long' => '長 依車速計算', _ => '中 50～170 m＋延遲' },

@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:opview/services/osm/osm_cameras.dart' show camTolOptions, camTolDefault;
 import 'package:opview/services/osm/osm_curve.dart' show curveDistOptions, curveDistDefault;
+import 'package:opview/services/osm/osm_signal_mode.dart';
 import 'package:opview/services/osm/osm_update.dart' show tlOsmRepoDefault, OsmUpdater;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'viewer_system.dart' as system;
@@ -56,6 +57,9 @@ class ViewerSettings extends ChangeNotifier {
   /// 路口號誌 E2E 切換距離（2026-12-09）：short 短、mid 中（預設）、long 長；見 ExpDecider.enterProfiles / longM
   /// （2026-12-21 起短 = 40 km/h 40 m ～ 90 km/h 160 m、中 = 50 ～ 170 m、長 = 依車速計算）
   String osmEnterDist = 'mid';
+  /// 路口號誌 E2E 切換（2026-12-23，osm_signal_mode.dart）：off 關閉 / signal 號誌、平交道、路口偵測（預設，原本的行為）/
+  /// all 全部路口（不用相機）。只管號誌 / 平交道 / 路口；測速照相、彎道照各自的設定
+  OsmSignalMode osmSignalMode = OsmSignalMode.defaultMode;
   /// 測速照相提前 E2E（2026-12-16）：off 關、fast 只在國道 / 快速道路（預設）、all 所有道路；見 osm_cameras.dart
   String osmCamera = 'fast';
   /// 測速照相超速容許值（km/h，2026-12-16）：觸發速度 = 測速點速限 ＋ 這個值
@@ -137,6 +141,7 @@ class ViewerSettings extends ChangeNotifier {
     final mode = prefs.getString('viewer_detector_mode');
     detectorMode = const ['ultra', 'high', 'mid', 'low'].contains(mode) ? mode! : 'mid';
     osmExp = prefs.getBool('viewer_osm_exp') ?? false;
+    osmSignalMode = OsmSignalMode.parse(prefs.getString('viewer_osm_signal_mode')); // 沒存過 = 號誌、平交道、路口偵測
     osmRepo = prefs.getString('viewer_osm_repo') ?? tlOsmRepoDefault;
     osmEnterDist = prefs.getString('viewer_osm_enter_dist') ?? 'mid';
     if (!const {'short', 'mid', 'long'}.contains(osmEnterDist)) osmEnterDist = 'mid';
@@ -212,6 +217,10 @@ class ViewerSettings extends ChangeNotifier {
 
   void setDetectorAccel(String value) {
     detectorAccel = value; _prefs?.setString('viewer_detector_accel', value); notifyListeners();
+  }
+  void setOsmSignalMode(OsmSignalMode value) {
+    if (value == osmSignalMode) return;
+    osmSignalMode = value; _prefs?.setString('viewer_osm_signal_mode', value.name); notifyListeners();
   }
   void setOsmExp(bool value) {
     osmExp = value; _prefs?.setBool('viewer_osm_exp', value); notifyListeners();

@@ -24,6 +24,10 @@
 //      或 (b) 一般道路前方 [cameraAheadM] m 內有沒標號誌的路口（比有號誌的近）。國道上沒標號誌的路口不算；
 //      不需要開啟「3D 道路畫面」——背景只偵測號誌框：中央地平線以上兩塊（Lite1 太慢退 Lite0）；
 //      兩次看到（框下緣在地平線以上）→ 確認前方路口、暫停掃描，過路口 10 m 或 90 秒後恢復；離開後 30 秒停止
+// 2026-12-23：路口號誌 E2E 切換三選一（設定「路口號誌 E2E 切換」，osm_signal_mode.dart）：
+//   關閉（號誌 / 平交道 / 路口都不切、不為路口開相機）/ 號誌、平交道、路口偵測（上面這套，預設）/
+//   全部路口（沒標號誌的路口也直接照距離切 E2E，完全不開背景相機；上下重疊分不出哪一層時不加沒標號誌的路口；
+//   重疊 / 相鄰道路 >= 70 km/h 沒相機確認 → 不切）。測速照相、彎道不受影響
 // comma 分支沒有這個端點（404）：狀態顯示「分支不支援」，30 秒後再試。
 // 記錄：一律記錄到 osm_logs/<時間>/<時間>.jsonl（舊版叫 exp.jsonl；只保留 3 天；osm_exp_log.dart）：exp（每 0.5 秒）、exp_cmd（指令改變）、cam（每張相機辨識）
 // GPS 融合 EKF（2026-12-12 第一步：影子模式，vehicle_ekf.dart）：每 0.1 秒用 vEgo＋egoYawRate 推算、每筆 GPS 更新（含延遲補償）；
@@ -151,6 +155,7 @@ import 'package:opview/services/osm/osm_ground.dart';
 import 'package:opview/services/osm/osm_roads.dart';
 import 'package:opview/services/osm/tunnel_dr.dart';
 import 'package:opview/services/osm/osm_signals.dart';
+import 'package:opview/services/osm/osm_signal_mode.dart';
 import 'package:opview/services/osm/osm_update.dart';
 import 'package:opview/services/osm/osm_exp_log.dart';
 import 'package:opview/services/osm/vehicle_ekf.dart';
@@ -439,8 +444,9 @@ class OsmExpService {
 
   /// 道路畫面每次 build 呼叫；啟停延到下一個 microtask（不在 build 中改 ValueNotifier）
   void ensure(bool want, {String? host, UIState? ui, bool? junctions, bool? log, String? osmRepo, String? enterProfile,
-      String? cameraMode, int? cameraTolKph, bool? cameraVoice, String? curveDist}) {
+      String? cameraMode, int? cameraTolKph, bool? cameraVoice, String? curveDist, OsmSignalMode? signalMode}) {
     _host = host;
+    if (signalMode != null && signalMode != _sigMode) _setSignalMode(signalMode); // 路口號誌 E2E 切換（2026-12-23）
     if (curveDist != null && curveDistOptions.contains(curveDist)) _curveDist = curveDist; // 彎道提前 E2E 距離（2026-12-17）
     if (cameraVoice != null) _spdVoice = cameraVoice; // 超速語音：false = 靜音
     if (cameraTolKph != null && camTolOptions.contains(cameraTolKph)) _spdTol = cameraTolKph; // 超速容許值
@@ -462,6 +468,27 @@ class OsmExpService {
         _stop();
       }
     });
+  }
+
+  /// 2026-12-23：路口號誌 E2E 切換模式（關閉 / 號誌、平交道、路口偵測 / 全部路口）
+  OsmSignalMode _sigMode = OsmSignalMode.defaultMode;
+  OsmSignalMode get signalMode => _sigMode;
+
+  /// 執行中換模式：清掉相機狀態；關閉時目前目標也放掉。E2E 目標下一筆定位重算
+  void _setSignalMode(OsmSignalMode m) {
+    final prev = _sigMode;
+    _sigMode = m;
+    if (!_running) return;
+    if (!m.usesCamera) {
+      _camTarget = null;
+      _camWantUntil = null;
+      if (_camConf != null && _logOpen) OsmExpLog.instance.write('cam_conf', {'on': false, 'target': _camConf!.id, 'why': 'mode'});
+      _camConf = _camConfAt = null;
+      ObjectDetectionService.instance.signalPaused = false;
+    }
+    if (!m.enabled) _cur = _hold = null;
+    if (_logOpen) OsmExpLog.instance.write('signal_mode', {'mode': m.name, 'prev': prev.name});
+    debugPrint('[opview] 動態E2E-OSM：路口號誌 E2E 切換改成「${m.label}」');
   }
 
   /// 2026-12-20：_start 停在「沒有 OSM 資料」（沒開計時器）；資料下載完由 [_retryNoData] 重新開始
@@ -576,7 +603,7 @@ class OsmExpService {
       _logOpen = true;
       unawaited(OsmExpLog.instance.start({
         'feature': 'osm_exp', 'roads': _roads?.nWays, 'roads_osm': _roads?.info.osmAt.toIso8601String(),
-        'signals': _signals?.length, 'junctions': junctions,
+        'signals': _signals?.length, 'junctions': junctions, 'signal_mode': _sigMode.name,
         'cameras': _spdCams?.length, 'cameras_at': _spdCams?.generatedAt, 'cam_mode': _spdMode, 'cam_tol': _spdTol,
         'ground': _ground == null ? _groundWhy : 'ok', 'ground_known': _ground?.known, 'ground_points': _ground?.points,
         'learn': {'scale': ls, 'lag': ll, 'pitch': lp, 'cells': _learned.elev.cells.length},
@@ -777,7 +804,8 @@ class OsmExpService {
       _camTarget = null;
       _jn = null;
       _adjacent = m?.adjacent.length ?? 0;
-      if (m != null && (m.ambiguous || m.adjacent.isNotEmpty)) {
+      // 2026-12-23：只有「號誌、平交道、路口偵測」模式找相機目標（關閉 / 全部路口不開相機）
+      if (_sigMode.usesCamera && m != null && (m.ambiguous || m.adjacent.isNotEmpty)) {
         // 上下重疊 / 相鄰平行道路：各候選道路往前找路口或號誌（2026-12-09：含沒標號誌的路口；國道上的不算），
         // 最近的那個在 [cameraAheadM] 內才開相機
         RoadAhead? near;
@@ -825,16 +853,19 @@ class OsmExpService {
             if (b != null && b.kind == roadKindJunction && (jn == null || b.d < jn.d)) jn = b;
           }
         }
-        if (sig != null) {
-          final c = roads.centerOf(sig.point);
-          t = _Target(c != null ? 'c$c' : 'p${sig.point}', sig.d, sig.centerD, sig.kind, sig.road, src, odoAtFix);
+        // 2026-12-23：依模式選 E2E 目標——關閉沒有；全部路口：沒標號誌的路口比號誌近就用它（上下重疊時不算）
+        final e2e = pickE2eTarget(sig, jn, mode: _sigMode, stacked: m.ambiguous);
+        if (e2e != null) {
+          final c = roads.centerOf(e2e.point);
+          t = _Target(c != null ? 'c$c' : 'p${e2e.point}', e2e.d, e2e.centerD, e2e.kind, e2e.road, src, odoAtFix);
         }
         if (jnAny != null) {
           final c = roads.centerOf(jnAny.point);
           _jn = _Target(c != null ? 'c$c' : 'p${jnAny.point}', jnAny.d, jnAny.centerD, jnAny.kind, jnAny.road, 'junction', odoAtFix);
         }
-        // 一般道路：前方沒標號誌的路口比有號誌的近 → 這個路口開相機（重疊 / 相鄰道路上面已經選好相機目標）
-        if (_camTarget == null && jn != null && (sig == null || jn.d < sig.d)) {
+        // 一般道路：前方沒標號誌的路口比有號誌的近 → 這個路口開相機（重疊 / 相鄰道路上面已經選好相機目標）；
+        // 只有「號誌、平交道、路口偵測」模式
+        if (_camTarget == null && jn != null && junctionNeedsCamera(sig, jn, mode: _sigMode)) {
           final c = roads.centerOf(jn.point);
           _camTarget = _Target(c != null ? 'c$c' : 'p${jn.point}', jn.d, jn.centerD, jn.kind, jn.road, 'junction', odoAtFix);
         }
@@ -847,7 +878,12 @@ class OsmExpService {
     if (roads == null && sigs != null) {
       // 沒有道路資料：直線投影法（分不出上下重疊與平行道路；只有這時才用）
       _known = true;
-      final a = sigs.ahead(lat, lon, h); // 2026-12-09：只有號誌才切 E2E（沒標號誌的路口不算）
+      var a = _sigMode.enabled ? sigs.ahead(lat, lon, h) : null; // 2026-12-09：只有號誌才切 E2E（沒標號誌的路口不算）
+      if (_sigMode.allJunctions) {
+        // 2026-12-23：全部路口模式——沒標號誌的路口比號誌近就用它
+        final j = sigs.ahead(lat, lon, h, junctions: true);
+        if (j != null && (a == null || j.along < a.along)) a = j;
+      }
       if (a != null) {
         t = _Target('s${a.index}', a.along, null, switch (a.kind) { 0 => roadKindSignal, 1 => roadKindCrossing, _ => roadKindJunction },
             '', 'geo', odoAtFix);
@@ -1403,7 +1439,8 @@ class OsmExpService {
     _jn = null;
     _heightPicked = false;
     _spdFind(roads, m, _odo, src: 'tunnel');
-    final a = roads.ahead(m);
+    // 2026-12-23：關閉 → 沒有目標；全部路口 → 含沒標號誌的路口（國道除外）
+    final a = !_sigMode.enabled ? null : roads.ahead(m, junctions: _sigMode.allJunctions && junctions && !_motorway(roads, m));
     _Target? t;
     if (a != null) {
       final c = roads.centerOf(a.point);
@@ -1719,6 +1756,7 @@ class OsmExpService {
         'kind': kindName(t.kind), 'road': t.road, 'src': t.src, 'hold': identical(t, _hold),
       },
       'enter_m': _r(ExpDecider.enterM(v, profile: _decider.profile, rttS: _rttS)), 'enter_profile': _decider.profile, 'cmd': cmd, 'why': _decider.why,
+      'signal_mode': _sigMode.name,
       'active': _decider.active, 'active_id': _decider.activeId, 'speed_ok': _decider.speedOk,
       'http': result, 'http_ms': _lastRttMs?.round(),
     });
@@ -1863,7 +1901,8 @@ class OsmExpService {
             : _heading == null ? '等待 GPS 航向（開始行駛後）'
             : !_known && _unknownWhy == 'no_road' ? '比對不到道路（不介入）'
             : !_known ? 'GPS 定位太舊（不介入）'
-            : d == null ? '前方 ${OsmRoads.maxAheadM.round()} m 內沒有號誌${roadName.isEmpty ? '' : '（$roadName）'}'
+            : d == null ? (!_sigMode.enabled ? '路口號誌切換關閉${roadName.isEmpty ? '' : '（$roadName）'}'
+                : '前方 ${OsmRoads.maxAheadM.round()} m 內沒有${_sigMode.allJunctions ? '號誌或路口' : '號誌'}${roadName.isEmpty ? '' : '（$roadName）'}')
             : '前方${target?.kind == roadKindJunction ? '路口' : target?.kind == roadKindRail ? '平交道' : '號誌'} ${d.round()} m'
               '${_lastCmd == 'blended' ? '｜E2E' : ''}'
               '${_commaOk == true ? '｜comma 已收到' : ''}')
