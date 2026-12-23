@@ -133,23 +133,36 @@ void main() {
             initialPage: SettingsPage.assist))));
     await tester.pump();
     expect(tester.takeException(), isNull);
-    final row = find.text('路口號誌 E2E 切換');
+    final row = find.text('路口E2E切換');
     await tester.ensureVisible(row);
     expect(find.text(OsmSignalMode.signal.short), findsOneWidget);
-    expect(find.text('路口號誌 E2E 切換距離'), findsOneWidget);
+    expect(find.text('路口E2E\n切換距離'), findsOneWidget);
     await tester.tap(row);
     await tester.pumpAndSettle();
     await tester.tap(find.text(OsmSignalMode.off.label).last); // 彎道的「關閉」也在頁面上
     await tester.pumpAndSettle();
     expect(settings.osmSignalMode, OsmSignalMode.off);
-    expect(find.text('路口號誌 E2E 切換距離'), findsNothing);
-    await tester.tap(find.text('路口號誌 E2E 切換'));
+    expect(find.text('路口E2E\n切換距離'), findsNothing);
+    await tester.tap(find.text('路口E2E切換'));
     await tester.pumpAndSettle();
     await tester.tap(find.text(OsmSignalMode.all.label));
     await tester.pumpAndSettle();
     expect(settings.osmSignalMode, OsmSignalMode.all);
     expect(find.text('全部路口'), findsOneWidget);
     expect(tester.takeException(), isNull);
+    // 2026-12-24：切換距離只列距離（延遲、長的上限放問號說明）
+    await tester.tap(find.text(OsmSignalMode.all.short)); // 全部路口：切換距離選項又出現
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(OsmSignalMode.all.label).last);
+    await tester.pumpAndSettle();
+    expect(find.text('中 50～170 m'), findsOneWidget);
+    await tester.tap(find.text('路口E2E\n切換距離'));
+    await tester.pumpAndSettle();
+    for (final t in ['短（40～160 m）', '中（50～170 m，預設）', '長（依車速計算）']) {
+      expect(find.text(t), findsOneWidget, reason: t);
+    }
+    expect(find.textContaining('延遲'), findsNothing);
+    expect(find.textContaining('300'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     settings.dispose();
   });

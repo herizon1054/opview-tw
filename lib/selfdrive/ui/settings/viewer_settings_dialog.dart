@@ -263,8 +263,8 @@ const _helpOsmExp = '接近有號誌的路口時切到 E2E，過路口 10 m 交�
     '・GPS＋OSM 道路資料判斷所在道路，往前找 300 m\n'
     '・目標：路口號誌、行人穿越號誌、平交道\n'
     '・沒標號誌的路口：相機看到號誌兩次才算（背景偵測分數 0.3 以上就算看到）\n'
-    '・可改成關閉或全部路口，見「路口號誌 E2E 切換」\n'
-    '・切換距離見「路口號誌 E2E 切換距離」\n'
+    '・可改成關閉或全部路口，見「路口E2E切換」\n'
+    '・切換距離見「路口E2E切換距離」\n'
     '・80 km/h 以上不切（省道號誌 90 km/h）\n\n'
     '【高架 / 平行道路】\n'
     '・先沿用原本的道路判斷\n'
@@ -286,7 +286,7 @@ const _helpOsmExp = '接近有號誌的路口時切到 E2E，過路口 10 m 交�
     '・檔名就是開始時間，例 20261216-113000.jsonl\n'
     '・分享：帳號與工具 →「OSM 判定記錄」';
 
-const _helpOsmEnterDist = '離有號誌的路口多遠開始切到 E2E。\n\n'
+const _helpOsmEnterDist = '離有號誌的路口多遠開始切到 E2E。選項只列基本距離，短、中實際還會加上延遲距離。\n\n'
     '【延遲距離】三段都有\n'
     '車速 × 約 1.35 秒：確認 0.5 秒、判斷 0.1 秒、送指令到 comma（實測）、comma 開始減速約 0.6 秒，和彎道同一套。'
     '加上這段，comma 開始動作的位置大約在下面的距離（comma 反應時間是估計值）\n\n'
@@ -1215,7 +1215,8 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
   static const _accelOptions = <(String, String)>[
     ('auto', '自動（最佳配置）'), ('npu', 'NPU'), ('gpu', 'GPU'), ('cpu', 'CPU')];
   static const _osmDistOptions = <(String, String)>[
-    ('short', '短（40～160 m ＋ 延遲）'), ('mid', '中（50～170 m ＋ 延遲，預設）'), ('long', '長（依車速計算，最多 300 m）')];
+    // 2026-12-24 依使用者：只列距離，延遲距離與長的上限放在問號說明
+    ('short', '短（40～160 m）'), ('mid', '中（50～170 m，預設）'), ('long', '長（依車速計算）')];
   static const _osmCameraOptions = <(String, String)>[
     ('off', '關'), ('fast', '國道 / 快速道路（預設）'), ('all', '所有道路')];
   static const _osmCameraTolOptions = <(int, String)>[
@@ -1509,14 +1510,14 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
             value: settings.osmExp, onChanged: settings.setOsmExp),
           if (settings.osmExp || test) ...[
             // 路口號誌 E2E 切換三選一（2026-12-23）：關閉 / 號誌、平交道、路口偵測（預設）/ 全部路口（不用相機）
-            _choice<OsmSignalMode>(context, indent: true, title: '路口號誌 E2E 切換', help: _helpOsmSignalMode,
+            _choice<OsmSignalMode>(context, indent: true, title: '路口E2E切換', help: _helpOsmSignalMode,
               value: settings.osmSignalMode, options: [for (final m in OsmSignalMode.values) (m, m.label)],
               short: (v) => v.short,
               onChanged: settings.setOsmSignalMode),
             if (settings.osmSignalMode.enabled || test)
-            _choice<String>(context, indent: true, title: '路口號誌 E2E 切換距離', help: _helpOsmEnterDist,
+            _choice<String>(context, indent: true, title: '路口E2E\n切換距離', help: _helpOsmEnterDist,
               value: settings.osmEnterDist, options: _osmDistOptions,
-              short: (v) => switch (v) { 'short' => '短 40～160 m＋延遲', 'long' => '長 依車速計算', _ => '中 50～170 m＋延遲' },
+              short: (v) => switch (v) { 'short' => '短 40～160 m', 'long' => '長 依車速計算', _ => '中 50～170 m' },
               onChanged: settings.setOsmEnterDist),
             _choice<String>(context, indent: true, title: '測速照相提前 E2E', help: _helpOsmCamera,
               value: settings.osmCamera, options: _osmCameraOptions,
