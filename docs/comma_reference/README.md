@@ -6,7 +6,7 @@
 
 | 檔案 | 放到分支的 |
 |---|---|
-| `shared/system/opview/__init__.py`、`common.py`、`stream.py` | dragonpilot 系 `system/opview/`；Candy0707 test 結構 `openpilot/system/opview/` |
+| `shared/system/opview/__init__.py`、`common.py`、`stream.py`、`alert_i18n.py`（2026-12-25 警示翻譯） | dragonpilot 系 `system/opview/`；Candy0707 test 結構 `openpilot/system/opview/` |
 | `shared/system/opview/tests/` | 同上 `tests/` |
 
 要修改就改這裡，再複製到每個分支；不要在單一分支各自修改。

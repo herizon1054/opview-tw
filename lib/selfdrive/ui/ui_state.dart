@@ -399,10 +399,12 @@ class UIState extends ChangeNotifier {
   /// Auto Hold 煞車保持中（comma 端 OpviewAutoHoldState bit2，且沒有被 opview 暫停）時的警示文字：
   /// 橫向（一般畫面橫向與四種橫向 HUD）「AUTO HOLD 維持中」、直向「AUTO HOLD 自動煞車維持中」。
   /// comma 自己的警示（alertText）已經在講 Auto Hold / 維持時不重複顯示。沒有為空字串。
+  /// 2026-12-25：comma 端開始送翻譯好的警示文字（alert_i18n.py），「Press Resume to Exit Brake Hold」會變成
+  /// 「按下 Resume 解除煞車保持」，比對加「保持」（英文照舊看 hold）
   String autoHoldTextFor({required bool portrait}) {
     if (!isConnected || !autoHoldHolding || autoHoldPaused) return '';
     final a = '$alertText1 $alertText2'.toLowerCase();
-    if (alertSize > 0 && (a.contains('維持') || a.contains('hold'))) return '';
+    if (alertSize > 0 && (a.contains('維持') || a.contains('保持') || a.contains('hold'))) return '';
     return portrait ? 'AUTO HOLD 自動煞車維持中' : 'AUTO HOLD 維持中';
   }
 

@@ -195,9 +195,24 @@ class AlertRenderer extends StatelessWidget {
     );
   }
 
+  /// 全螢幕警示標題的「顯示寬度」：中日韓文字、全形符號一個字算 2（大約是英文字母的兩倍寬），其他算 1。
+  /// 2026-12-25：comma 端開始送翻譯好的警示（alert_i18n.py）。comma 螢幕用 len(text1) > 15 決定字體，
+  /// 中文「巡航故障：請重新啟動車輛」只有 12 個字會用大字（177）而換行；opview 改看顯示寬度，英文結果和原本相同。
+  /// 這裡刻意和 comma 螢幕（selfdrive/ui/onroad/alert_renderer.py 的 len()）不同。
+  static int displayWidth(String s) {
+    var w = 0;
+    for (final r in s.runes) {
+      w += r >= 0x2E80 ? 2 : 1;
+    }
+    return w;
+  }
+
+  /// 全螢幕警示是不是長標題（用小一號的字）
+  static bool isLongTitle(String s) => displayWidth(s) > 15;
+
   /// full screen alert
   Widget _fullAlert(Color bgColor) {
-    final isLong = uiState.alertText1.length > 15;
+    final isLong = isLongTitle(uiState.alertText1);
     final fontSize1 = (isLong ? 132.0 : 177.0) * scale;
 
     return Positioned.fill(
