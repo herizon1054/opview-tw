@@ -668,6 +668,34 @@ class ExpDecider {
   };
   static const longReactS = 1.0;
   static const longDecelMps2 = 1.0;
+  // 2026-12-24（依使用者「號誌E2E距離太短了 車速40～50 距離剩50米加上延遲整個幾乎是快到路口了」）：
+  //   短、中加「最小距離」，只拉長中低速：車速 × [minReactS] 1 s ＋ 停下來的距離 v² / (2 × [minDecelMps2]) ＋ 停止線 [stopLineM]，
+  //   最多 [minCapM]（短 100 m、中 110 m，不含延遲距離；等於表在 65 km/h 的距離，所以 65 km/h 以上照舊）。和表取大的，再加延遲距離。
+  //   原本表在 40 km/h 只有 40 / 50 m，送出時（扣掉防彈跳 0.5 s）只剩約 49 / 59 m。
+  //   停止線：手機的距離是到 OSM 號誌點，實車記錄（12/24 23:27～23:51）26 次送出裡 22 次量的是到路口中心，
+  //   停止線大約還在前面 10 m，所以 40 km/h 中 comma 開始減速時離停止線只剩約 43 m，要 1.4 m/s²。
+  //   號誌點明顯在路口中心前面（[stopLineNearM] 5 m 以上，多半就畫在停止線）時，呼叫端傳 stopM = 0。
+  //   加了之後 35～60 km/h comma 開始減速時，到停止線約需 1.0～1.2（短）/ 0.9～1.1（中）m/s²；
+  //   65 km/h 以上、30 km/h 以下照舊（短 30 km/h 多 1.5 m）。長本來就是依車速計算，只有「至少等於中」跟著變。
+  static const minReactS = 1.0;
+  static const minDecelMps2 = <String, double>{'short': 1.5, 'mid': 1.2};
+  static const minCapM = <String, double>{'short': 100.0, 'mid': 110.0};
+  /// 號誌點到停止線的預估距離（m）：OSM 號誌點畫在路口中心時，停止線大約在前面這麼遠
+  static const stopLineM = 10.0;
+  /// 號誌點離路口中心超過這個（m）→ 當成號誌點就畫在停止線附近，不另外加 [stopLineM]
+  static const stopLineNearM = 5.0;
+
+  /// 依目標決定要不要加停止線：[d] 到號誌點、[centerD] 到路口中心（同一個時間點；沒有中心 = null → 加）
+  static double stopMFor(double? d, double? centerD) =>
+      d == null || centerD == null || centerD - d < stopLineNearM ? stopLineM : 0.0;
+
+  /// 短、中的最小距離（m，不含延遲距離）：車速 × [minReactS] ＋ v² / (2 × 減速度) ＋ [stopM]，最多 [minCapM]
+  static double minM(double v, String profile, {double stopM = stopLineM}) {
+    final a = minDecelMps2[profile] ?? minDecelMps2[defaultProfile]!;
+    final cap = minCapM[profile] ?? minCapM[defaultProfile]!;
+    final vv = math.max(v, 0.0);
+    return math.min(vv * minReactS + vv * vv / (2 * a) + stopM, cap);
+  }
 
   /// 「長」的進入距離（m）：[v] 車速（m/s），[rttS] 送指令到 comma 的來回時間（秒，null = 預設）
   static double longM(double v, {double? rttS}) {
@@ -691,6 +719,9 @@ class ExpDecider {
   /// 相機沒看到、車速低於這個 → 一樣視為前方有路口。相機不再單獨決定切換（OSM 沒有路口就不切）
   static const stackedOsmKph = 70.0;
   static const confirmS = 0.5;
+  /// 2026-12-25（依使用者「連續 0.5 改 0.25」）：進入（切到 E2E）只要連續 0.25 s；解除和車速上限仍用 [confirmS] 0.5 s。
+  /// 延遲距離（CurveDecider.delayS）仍以 0.5 s 估算，所以實際送出比進入距離少「車速 × 0.25 s」，比原本早 0.25 s
+  static const enterConfirmS = 0.25;
 
   bool active = false;
   bool _pending = false;
@@ -703,10 +734,12 @@ class ExpDecider {
   /// 2026-12-16：目前「維持中」的目標 id（只有這個目標能用 active 維持；換目標要重新符合進入距離）
   String? activeId;
 
-  /// 進入距離（m）：短 / 中 = 延遲距離 ＋ 車速（m/s）線性插值 [enterKph] → [enterProfiles]（兩端夾住）；長 = [longM]
-  static double enterM(double v, {String profile = defaultProfile, double? rttS}) {
+  /// 進入距離（m）：短 / 中 = 延遲距離 ＋ max(車速（m/s）線性插值 [enterKph] → [enterProfiles]（兩端夾住），最小距離 [minM])；
+  /// 長 = [longM]
+  static double enterM(double v, {String profile = defaultProfile, double? rttS, double stopM = stopLineM}) {
     if (profile == 'long') return longM(v, rttS: rttS);
-    return CurveDecider.delayM(v, rttS: rttS) + _interp(v, enterDistOf(profile));
+    final p = enterProfiles.containsKey(profile) ? profile : defaultProfile;
+    return CurveDecider.delayM(v, rttS: rttS) + math.max(_interp(v, enterDistOf(p)), minM(v, p, stopM: stopM));
   }
 
   static double _interp(double v, List<double> enterDist) {
@@ -731,8 +764,9 @@ class ExpDecider {
 
   /// [d]：到路口 / 號誌的距離（推算到現在；通過後為負；沒有 = null）；[v]：m/s；[targetId]：目前目標的 id
   void update(double dt, double? d, double v,
-      {String? targetId, bool stacked = false, bool camera = false, double limitKph = maxKph, double? rttS}) {
-    final enter = enterM(v, profile: profile, rttS: rttS);
+      {String? targetId, bool stacked = false, bool camera = false, double limitKph = maxKph, double? rttS,
+      double stopM = stopLineM}) {
+    final enter = enterM(v, profile: profile, rttS: rttS, stopM: stopM);
     // 已進入：維持到通過 passM（只限同一個目標）；未進入或換了目標：距離 <= 進入距離
     //   沒給 targetId（null == null）維持原本行為；服務端只有在 d 也是 null 時才會傳 null
     final same = active && targetId == activeId;
@@ -746,7 +780,7 @@ class ExpDecider {
       _pending = cand;
       _pendingT = 0;
     }
-    if (_pending != active && _pendingT >= confirmS - 1e-6) active = _pending;
+    if (_pending != active && _pendingT >= (_pending ? enterConfirmS : confirmS) - 1e-6) active = _pending;
     // 維持中的目標：進入時記下；維持中換了目標而且新目標已在進入距離內（cand 成立）→ 改記新目標；解除時清掉
     if (!active) {
       activeId = null;

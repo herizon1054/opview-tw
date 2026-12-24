@@ -102,9 +102,9 @@ void main() {
   test('ExpDecider 第三版：進入距離直線插值（2026-12-21 短 40 km/h 40 m ～ 90 km/h 160 m ＋ 延遲距離）、維持到通過 10 m', () {
     // 2026-12-21 第二版：短、中 = 表 ＋ 車速 × 1.35 s（延遲距離，含防彈跳 0.5 s）
     expect([for (final k in [40, 50, 60, 70, 74, 78, 30, 85, 90, 100]) ExpDecider.enterM(k / 3.6, profile: 'short').round()],
-        [55, 83, 111, 138, 149, 160, 51, 180, 194, 198]);
-    expect([for (final k in [40, 60, 90, 100]) ExpDecider.enterM(k / 3.6).round()], [65, 121, 204, 208]); // 中（預設）
-    expect(ExpDecider.enterM(60 / 3.6, profile: 'short') - 88, closeTo(60 / 3.6 * 1.35, 1e-9));
+        [77, 107, 123, 138, 149, 160, 53, 180, 194, 198]); // 2026-12-25：30～60 km/h 由最小距離決定（原本 55、83、111、51）
+    expect([for (final k in [40, 60, 90, 100]) ExpDecider.enterM(k / 3.6).round()], [88, 133, 204, 208]); // 中（預設；原本 65、121）
+    expect(ExpDecider.enterM(70 / 3.6, profile: 'short') - 112, closeTo(70 / 3.6 * 1.35, 1e-9)); // 70 km/h 以上照表
     // 長（2026-12-21 依車速計算）：延遲 1.35 s ＋ 1 s ＋ v² / 2.0，至少等於中、最多 300 m
     expect([for (final k in [30, 40, 50, 60, 70, 80, 90]) ExpDecider.enterM(k / 3.6, profile: 'long').round()],
         [61, 88, 129, 178, 235, 299, 300]);
@@ -132,13 +132,13 @@ void main() {
       }
       return first == null ? null : (first.round(), last!.round());
     }
-    // 2026-12-21 第二版：連續符合 0.5 s 才送 → 送出點 = 進入距離 − 車速 × 0.5 s
+    // 2026-12-21 第二版：連續符合 0.5 s 才送 → 送出點 = 進入距離 − 車速 × 0.5 s（2026-12-25 進入改 0.25 s）
     //   = 表 ＋ 車速 × 0.85 s（延遲距離 1.35 s 扣掉防彈跳 0.5 s）：防彈跳照留，送出時剛好比表多出之後的延遲
     for (final kph in [40.0, 50.0, 70.0, 78.0]) {
       final v = kph / 3.6;
-      expect(approach(kph)!.$1, closeTo(ExpDecider.enterM(v, profile: 'short') - v * ExpDecider.confirmS, v * .05 + 1), reason: '$kph');
+      expect(approach(kph)!.$1, closeTo(ExpDecider.enterM(v, profile: 'short') - v * ExpDecider.enterConfirmS, v * .05 + 1), reason: '$kph');
     }
-    expect(approach(50), (76, -17));
+    expect(approach(50), (103, -17)); // 2026-12-25：最小距離＋進入 0.25 s（原本 76）
     expect(approach(85), isNull);
     final d = ExpDecider()..profile = 'short';
     for (var k = 0; k < 20; k++) {
@@ -212,6 +212,53 @@ void main() {
     expect(run(85, ExpDecider.maxKphHigh), 'blended');
     expect(run(92, ExpDecider.maxKphHigh), isNull);
     expect(ExpDecider.enterM(90 / 3.6, profile: 'short').round(), 194);
+  });
+  test('2026-12-25 最小距離（含停止線 10 m）：短、中在 35～60 km/h 拉長，65 km/h 以上、20 km/h 以下不變；進入 0.25 s', () {
+    double old(double kph, String p) {
+      final v = kph / 3.6;
+      final t = ExpDecider.enterDistOf(p);
+      final k = kph.clamp(40.0, 90.0);
+      return v * 1.35 + t[0] + (t[1] - t[0]) * (k - 40) / 50;
+    }
+    // 最小距離 = 車速 × 1 s ＋ v² / (2a) ＋ 停止線 10 m，短 1.5、中 1.2 m/s²，最多 100 / 110 m
+    expect(ExpDecider.minM(40 / 3.6, 'short'), closeTo(40 / 3.6 + (40 / 3.6) * (40 / 3.6) / 3.0 + 10, 1e-9));
+    expect(ExpDecider.minM(40 / 3.6, 'short', stopM: 0), closeTo(40 / 3.6 + (40 / 3.6) * (40 / 3.6) / 3.0, 1e-9));
+    expect(ExpDecider.minM(80 / 3.6, 'short'), 100);
+    expect(ExpDecider.minM(80 / 3.6, 'mid'), 110);
+    expect([for (final k in [45, 50, 55]) ExpDecider.enterM(k / 3.6, profile: 'short').round()], [91, 107, 121]);
+    expect([for (final k in [45, 50, 55]) ExpDecider.enterM(k / 3.6, profile: 'mid').round()], [104, 123, 131]);
+    expect(ExpDecider.enterM(40 / 3.6, stopM: 0).round(), 78); // 號誌點畫在停止線：不加 10 m
+    // 號誌點在路口中心（差 < 5 m）或沒有中心 → 加；明顯在中心前面 → 不加
+    expect(ExpDecider.stopMFor(56, 56), 10);
+    expect(ExpDecider.stopMFor(55, null), 10);
+    expect(ExpDecider.stopMFor(70, 93), 0);
+    for (final p in ['short', 'mid']) {
+      for (final k in [20.0, 65.0, 70.0, 80.0, 90.0]) {
+        expect(ExpDecider.enterM(k / 3.6, profile: p), closeTo(old(k, p), 1e-6), reason: '$p $k km/h 不變');
+      }
+      for (final k in [35.0, 40.0, 45.0, 50.0, 55.0, 60.0]) {
+        final v = k / 3.6;
+        // comma 開始減速的位置：送出（扣進入確認 0.25 s）再扣 RTT 0.15 s ＋ comma 0.4 s；到停止線（再少 10 m）要 <= 1.5 m/s²
+        final start = ExpDecider.enterM(v, profile: p) - v * (ExpDecider.enterConfirmS + .15 + .4) - ExpDecider.stopLineM;
+        expect(v * v / (2 * start), lessThanOrEqualTo(1.5), reason: '$p $k km/h');
+        expect(ExpDecider.enterM(v, profile: p), greaterThan(old(k, p)), reason: '$p $k km/h 拉長');
+      }
+    }
+    // 進入 0.25 s、解除仍 0.5 s
+    final d = ExpDecider();
+    // 第一次符合時開始計時（計時 0），之後每次加 dt
+    for (var i = 0; i < 5; i++) {
+      d.update(.05, 50, 40 / 3.6);
+    }
+    expect(d.command, isNull, reason: '0.2 s 還沒');
+    d.update(.05, 50, 40 / 3.6);
+    expect(d.command, 'blended', reason: '0.25 s 進入');
+    for (var i = 0; i < 10; i++) {
+      d.update(.05, null, 40 / 3.6);
+    }
+    expect(d.command, 'blended', reason: '0.45 s 還不解除');
+    d.update(.05, null, 40 / 3.6);
+    expect(d.command, isNull, reason: '0.5 s 解除');
   });
   test('2026-12-21 已經過的新目標不進入（原本 d >= −10 m 就會切）；維持中的同一個目標照舊到過 10 m', () {
     final d = ExpDecider();

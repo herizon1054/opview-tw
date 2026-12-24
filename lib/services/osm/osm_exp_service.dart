@@ -399,6 +399,8 @@ class OsmExpService {
   int _keepN = 0;
   /// 接上預先找好的下一個目標的次數（記錄用，每筆 exp 送出後歸零）
   int _nextN = 0;
+  /// 2026-12-25：目前目標的停止線距離（ExpDecider.stopMFor；記錄 exp.stop_m）
+  double _stopM = ExpDecider.stopLineM;
   double _odo = 0;
   DateTime? _lastTick;
   // GPS 融合 EKF（影子模式）
@@ -1413,8 +1415,10 @@ class OsmExpService {
     // 暫停掃描：已確認路口，或車速 >= 相機目標的上限（模型不釋放）
     od.signalPaused = _camConf != null || camFast;
     // 重疊 / 相鄰道路：照 OSM 距離，>= 70 km/h 要相機確認過（ExpDecider.stackedOsmKph）
+    // 2026-12-25：號誌點畫在路口中心 → 最小距離多算停止線 10 m（ExpDecider.stopMFor）
+    _stopM = ExpDecider.stopMFor(t?.d, t?.centerD);
     _decider.update(dt, d, v, targetId: t?.id, stacked: (_stacked || _adjacent > 0) && _known, camera: _camera, limitKph: limit,
-        rttS: _rttS);
+        rttS: _rttS, stopM: _stopM);
     // 2026-12-16：測速照相（和號誌各自判斷；沒有車速上限）
     final st = _spd;
     if (st != null && _spdNow(st) < -(st.cam.isSection ? st.cam.sectionLenM : 0) - CameraDecider.exitM(v) - 30) _spd = null;
@@ -1842,7 +1846,8 @@ class OsmExpService {
       if (_next != null) 'next': {'id': _next!.id, 'd': _r(_dNow(_next!)), 'kind': kindName(_next!.kind)},
       if (_keepN > 0) 'tgt_keep': _keepN,
       if (_nextN > 0) 'tgt_next': _nextN,
-      'enter_m': _r(ExpDecider.enterM(v, profile: _decider.profile, rttS: _rttS)), 'enter_profile': _decider.profile, 'cmd': cmd, 'why': _decider.why,
+      'enter_m': _r(ExpDecider.enterM(v, profile: _decider.profile, rttS: _rttS, stopM: _stopM)), 'stop_m': _stopM,
+      'enter_profile': _decider.profile, 'cmd': cmd, 'why': _decider.why,
       'signal_mode': _sigMode.name,
       'active': _decider.active, 'active_id': _decider.activeId, 'speed_ok': _decider.speedOk,
       'http': result, 'http_ms': _lastRttMs?.round(),
