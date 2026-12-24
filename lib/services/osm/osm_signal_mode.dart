@@ -72,3 +72,21 @@ RoadAhead? pickE2eTarget(RoadAhead? sig, RoadAhead? jn, {required OsmSignalMode 
 /// 沒標號誌的路口要不要開相機確認（只有 signal 模式；[jn] 比 [sig] 近）
 bool junctionNeedsCamera(RoadAhead? sig, RoadAhead? jn, {required OsmSignalMode mode}) =>
     mode.usesCamera && jn != null && (sig == null || jn.d < sig.d);
+
+/// 2026-12-24：預先找好的「下一個」目標（純函式，方便測試）。
+/// [cands]：各候選道路（上下重疊時每一層）往前依序找到的號誌 / 路口（[OsmRoads.aheadList]）；
+/// [first]：這次選出的目標（[pickE2eTarget]）；[idOf]：同一個路口的識別（有路口中心用中心，否則用號誌點）。
+/// 回傳比 [first] 遠、而且不是同一個路口的最近一個；沒有 = null。
+/// 規則和 [pickE2eTarget] 一樣：off 沒有；signal 只算號誌類（呼叫端傳號誌類的清單）；all 另含沒標號誌的路口（上下重疊時不算）。
+RoadAhead? pickNextE2eTarget(Iterable<RoadAhead> cands, RoadAhead? first, String Function(RoadAhead) idOf,
+    {required OsmSignalMode mode, bool stacked = false}) {
+  if (!mode.enabled || first == null) return null;
+  final firstId = idOf(first);
+  RoadAhead? best;
+  for (final c in cands) {
+    if (c.kind == roadKindJunction && !(mode.allJunctions && !stacked)) continue;
+    if (c.d <= first.d || idOf(c) == firstId) continue;
+    if (best == null || c.d < best.d) best = c;
+  }
+  return best;
+}

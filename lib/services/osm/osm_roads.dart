@@ -406,6 +406,17 @@ class OsmRoads {
 
   // ------------------------------------------------------------------ 往前找號誌
   RoadAhead? ahead(RoadMatch m, {bool junctions = false, double maxM = maxAheadM}) {
+    final l = aheadList(m, junctions: junctions, maxM: maxM, maxN: 1);
+    return l.isEmpty ? null : l.first;
+  }
+
+  /// 2026-12-24：往前依序找最多 [maxN] 個號誌 / 路口（[ahead] = 第一個）。走法和 [ahead] 完全相同，碰到一個之後繼續往前。
+  /// 用來預先知道「下一個」號誌：過了目前的號誌，不必等下一筆定位重新比對就能接上（osm_exp_service.dart _next）。
+  /// [nextMaxM]：預設的找下一個距離（前方第一個之後再找到 [maxAheadM] 以外）
+  static const nextMaxM = 600.0;
+  List<RoadAhead> aheadList(RoadMatch m, {bool junctions = false, double maxM = maxAheadM, int maxN = 3}) {
+    final out = <RoadAhead>[];
+    if (maxN <= 0) return out;
     var wi = m.way, dr = m.dir;
     var first = wayFirst(wi), last = first + wayN(wi) - 1;
     final s = m.seg;
@@ -416,7 +427,10 @@ class OsmRoads {
     final visited = <int>{wi};
     while (dist <= maxM) {
       final k = _kindAt(i, dr, junctions);
-      if (k != 0) return RoadAhead(dist, _centerD(i, dist, prevH), k, wayName(wi), i);
+      if (k != 0) {
+        out.add(RoadAhead(dist, _centerD(i, dist, prevH), k, wayName(wi), i));
+        if (out.length >= maxN) return out;
+      }
       final nxt = i + dr;
       if (nxt >= first && nxt <= last) {
         dist += segLen(math.min(i, nxt));
@@ -424,9 +438,9 @@ class OsmRoads {
         i = nxt;
         continue;
       }
-      if (++hops > 4) return null;
+      if (++hops > 4) return out;
       final nb = _nextWay(wi, i, prevH, visited);
-      if (nb == null) return null;
+      if (nb == null) return out;
       wi = nb.$1;
       visited.add(wi);
       first = wayFirst(wi);
@@ -438,7 +452,7 @@ class OsmRoads {
       prevH = dr > 0 ? segHeading(i) : (segHeading(n2) + 180) % 360;
       i = n2;
     }
-    return null;
+    return out;
   }
 
   // ------------------------------------------------------------------ 隧道推算（2026-12-14，v2.1.2）

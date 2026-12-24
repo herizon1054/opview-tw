@@ -132,6 +132,14 @@
 //   （地面高不知道就只扣偏差），偏差還沒學到 → p_why = no_bias（不投）。④ 預設改關（osm_ground.dart usePoseD15 = false），
 //   修正值照樣算、照樣記（exp.pb、exp.height 的 p_d15 / p_why = off），實車確認後再打開。
 //   GPS 延遲學習加「估到上限 / 額外延遲 ≥ 0.8 秒不可信」與每次最多改 0.1 秒（osm_learn.dart LagLearner），ekf_stats 多記 lag_sharp。
+// 2026-12-24（依使用者「先修改opview」，見 opview_OSM動態E2E延遲分析_20261224.md）：連續路口與比對失敗不再讓 E2E 斷掉
+//   ① 預先找下一個目標（OsmRoads.aheadList、pickNextE2eTarget）：每次比對除了前方第一個，也找好下一個不同路口的號誌
+//      （和下一個沒標號誌的路口，給 jn_m）。目前目標過了 10 m、新的定位還沒來換目標時，同一個 tick 直接接上（下一個在 300 m 內才接）。
+//      原本要等下一筆定位，中間沒有目標 → 0.5 秒後送 null、再 0.5 秒才送 blended，而且這段時間送給 comma 的 kind / sig_m 是 null，
+//      dp1.0_crazy 的 traffic stop 會當成「前方沒有路口」擋掉停止線。記錄：exp.next {id, d, kind}、exp.tgt_next、tgt_next 事件
+//   ② 舊目標（_hold）放開的距離改成和 ExpDecider 一樣過 10 m（原本 12 m，中間 2 m 沒有候選，低速時超過 0.5 秒就送 null）
+//   ③ 比對失敗（no_road）不清目標：最近 [targetKeep] 8 秒內比對過 → 目標、下一個、jn 都保留，照 comma 里程推算（和精度差的定位一樣）。
+//      記錄：exp.tgt_keep（這段時間保留了幾次）
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -381,6 +389,16 @@ class OsmExpService {
   /// 道路畫面讀：要不要在背景跑辨識（3D 道路畫面沒開時）
   bool get wantsCamera => _running && _camWantUntil != null && DateTime.now().isBefore(_camWantUntil!);
   _Target? _cur, _hold;
+  /// 2026-12-24：預先找好的下一個目標 / 下一個沒標號誌的路口（同一筆比對、同一個里程基準）。
+  /// 目前的過了 [ExpDecider.passM]、新的定位還沒來換目標時直接接上，不讓 E2E 在連續路口之間斷掉、
+  /// 也不送出沒有路口距離的指令（comma 端 traffic stop 會把它當成「前方沒有路口」擋掉停止線）
+  _Target? _next, _jnNext;
+  /// 2026-12-24：最近一次比對到道路（有結果）的時間。比對失敗時，在 [targetKeep] 內保留目前目標，不清掉
+  DateTime? _matchOkAt;
+  /// 比對失敗保留目標的次數（記錄用，每筆 exp 送出後歸零）
+  int _keepN = 0;
+  /// 接上預先找好的下一個目標的次數（記錄用，每筆 exp 送出後歸零）
+  int _nextN = 0;
   double _odo = 0;
   DateTime? _lastTick;
   // GPS 融合 EKF（影子模式）
@@ -684,6 +702,9 @@ class OsmExpService {
     _gpsGaps.clear();
     _gpsAges.clear();
     _cur = _hold = null;
+    _next = _jnNext = null;
+    _matchOkAt = null;
+    _keepN = _nextN = 0;
     _lastCmd = null;
     _commaOk = null;
     if (_logOpen) {
@@ -771,7 +792,8 @@ class OsmExpService {
 
   /// 比對道路、往前找號誌、設定目標。[fromFix] = 來自定位（false = 斷訊時 EKF 推算，不更新「最後一次可信比對」）
   void _matchAt(double lat, double lon, double h, double odoAtFix, DateTime now, {bool fromFix = true}) {
-    _Target? t;
+    _Target? t, tNext;
+    var keep = false;
     final roads = _roads;
     RoadMatch? m;
     if (roads != null) {
@@ -802,7 +824,9 @@ class OsmExpService {
       }
       _stacked = false;
       _camTarget = null;
+      final prevJn = _jn, prevJnNext = _jnNext;
       _jn = null;
+      _jnNext = null;
       _adjacent = m?.adjacent.length ?? 0;
       // 2026-12-23：只有「號誌、平交道、路口偵測」模式找相機目標（關閉 / 全部路口不開相機）
       if (_sigMode.usesCamera && m != null && (m.ambiguous || m.adjacent.isNotEmpty)) {
@@ -822,7 +846,18 @@ class OsmExpService {
       if (m == null) {
         _known = false;
         _unknownWhy = 'no_road';
+        // 2026-12-24：比對失敗（一筆定位跳掉、路口中央）不清掉目標：最近 [targetKeep] 內比對過，
+        // 目標、下一個目標、jn 都保留，照 comma 里程推算距離（和精度差、沒航向的定位一樣處理）；
+        // 原本直接清掉，E2E 斷 1～1.5 秒，而且送給 comma 的 kind / sig_m / jn_m 變 null
+        final ok = _matchOkAt;
+        if (ok != null && now.difference(ok) <= targetKeep && (_cur != null || _hold != null || prevJn != null)) {
+          _jn = prevJn;
+          _jnNext = prevJnNext;
+          _keepN++;
+          keep = true;
+        }
       } else {
+        _matchOkAt = now;
         // 2026-12-09：E2E 目標只算有號誌的（路口號誌 / 行人穿越號誌 / 平交道）；
         // 沒標號誌的路口不直接切 E2E，改成開號誌偵測（相機兩次看到號誌 → 當成有號誌的路口，照距離切換）
         _known = true;
@@ -863,6 +898,25 @@ class OsmExpService {
           final c = roads.centerOf(jnAny.point);
           _jn = _Target(c != null ? 'c$c' : 'p${jnAny.point}', jnAny.d, jnAny.centerD, jnAny.kind, jnAny.road, 'junction', odoAtFix);
         }
+        // 2026-12-24：預先找好下一個目標與下一個沒標號誌的路口（往前到 [OsmRoads.nextMaxM]）
+        String idOf(RoadAhead a) {
+          final c = roads.centerOf(a.point);
+          return c != null ? 'c$c' : 'p${a.point}';
+        }
+        final allJn = _sigMode.allJunctions && junctions && !m.ambiguous;
+        final cands = <RoadAhead>[], jnCands = <RoadAhead>[];
+        for (final c in layers) {
+          final noMw = !_motorway(roads, c);
+          cands.addAll(roads.aheadList(c, junctions: allJn && noMw, maxM: OsmRoads.nextMaxM));
+          if (noMw) {
+            jnCands.addAll(roads.aheadList(c, junctions: true, maxM: OsmRoads.nextMaxM)
+                .where((a) => a.kind == roadKindJunction));
+          }
+        }
+        final nx = pickNextE2eTarget(cands, e2e, idOf, mode: _sigMode, stacked: m.ambiguous);
+        if (nx != null) tNext = _Target(idOf(nx), nx.d, nx.centerD, nx.kind, nx.road, src, odoAtFix);
+        final jx = jnAny == null ? null : pickNextE2eTarget(jnCands, jnAny, idOf, mode: OsmSignalMode.all);
+        if (jx != null) _jnNext = _Target(idOf(jx), jx.d, jx.centerD, jx.kind, jx.road, 'junction', odoAtFix);
         // 一般道路：前方沒標號誌的路口比有號誌的近 → 這個路口開相機（重疊 / 相鄰道路上面已經選好相機目標）；
         // 只有「號誌、平交道、路口偵測」模式
         if (_camTarget == null && jn != null && junctionNeedsCamera(sig, jn, mode: _sigMode)) {
@@ -889,6 +943,8 @@ class OsmExpService {
             '', 'geo', odoAtFix);
       }
     }
+    if (keep) return;
+    _next = tNext;
     _setTarget(t);
   }
 
@@ -1279,6 +1335,7 @@ class OsmExpService {
       // 定位太舊：狀態顯示「定位太舊」；目前目標先照 comma 車速推算，超過 targetKeep 才放掉
       if (_fixAt == null || now.difference(_fixAt!) > targetKeep) {
         _cur = null;
+        _next = null;
         // 測速照相：正在為它切 E2E 而且還沒通過 → 照 comma 里程繼續推算，通過後才交回（第四版）
         final sp = _spd;
         if (sp == null || !_spdHolding(sp)) _spd = null;
@@ -1293,8 +1350,25 @@ class OsmExpService {
       _unknownWhy = 'gps';
     }
     _gpsStats(now);
+    // 2026-12-24：舊目標保留到和 ExpDecider 同一個距離（過 passM）就放，同一個 tick 換到新目標。
+    // 原本 −12 m 才放、ExpDecider 在 −10 m 就不算，中間 2 m 沒有候選，低速時超過 0.5 秒防彈跳就送出 null
     final hold = _hold;
-    if (hold != null && _dNow(hold) < -ExpDecider.passM - 2) _hold = null;
+    if (hold != null && _dNow(hold) < -ExpDecider.passM) _hold = null;
+    // 2026-12-24：目前目標過了 passM、新的定位還沒來換目標 → 直接接上預先找好的下一個（距離照里程推算）；
+    // 下一個還在 [OsmRoads.maxAheadM] 外就先不接（下一筆定位照樣找不到它，接了反而跳一下）
+    final cur0 = _cur, nx = _next;
+    if (_hold == null && cur0 != null && _dNow(cur0) < -ExpDecider.passM && nx != null && nx.id != cur0.id &&
+        _dNow(nx) >= -ExpDecider.passM && _dNow(nx) <= OsmRoads.maxAheadM) {
+      _cur = nx;
+      _next = null;
+      _nextN++;
+      if (_logOpen) OsmExpLog.instance.write('tgt_next', {'from': cur0.id, 'to': nx.id, 'd': _r(_dNow(nx)), 'v': _r(v)});
+    }
+    final jn0 = _jn, jx = _jnNext;
+    if (jn0 != null && _dNow(jn0) < -ExpDecider.passM && jx != null && jx.id != jn0.id) {
+      _jn = jx;
+      _jnNext = null;
+    }
     // 2026-12-09：相機確認過的路口（沒標號誌、但看到號誌）也是 E2E 目標；比目前目標近就用它
     var t = _hold ?? _cur;
     final cf = _camConf;
@@ -1440,12 +1514,21 @@ class OsmExpService {
     _heightPicked = false;
     _spdFind(roads, m, _odo, src: 'tunnel');
     // 2026-12-23：關閉 → 沒有目標；全部路口 → 含沒標號誌的路口（國道除外）
-    final a = !_sigMode.enabled ? null : roads.ahead(m, junctions: _sigMode.allJunctions && junctions && !_motorway(roads, m));
+    final aj = _sigMode.allJunctions && junctions && !_motorway(roads, m);
+    final a = !_sigMode.enabled ? null : roads.ahead(m, junctions: aj);
     _Target? t;
     if (a != null) {
       final c = roads.centerOf(a.point);
       t = _Target(c != null ? 'c$c' : 'p${a.point}', a.d, a.centerD, a.kind, a.road, 'tunnel', _odo);
     }
+    // 2026-12-24：隧道推算每 0.5 秒才重找，一樣預先找好下一個
+    String idOf(RoadAhead x) {
+      final c = roads.centerOf(x.point);
+      return c != null ? 'c$c' : 'p${x.point}';
+    }
+    final nx = pickNextE2eTarget(roads.aheadList(m, junctions: aj, maxM: OsmRoads.nextMaxM), a, idOf, mode: _sigMode);
+    _next = nx == null ? null : _Target(idOf(nx), nx.d, nx.centerD, nx.kind, nx.road, 'tunnel', _odo);
+    _jnNext = null;
     _setTarget(t);
   }
 
@@ -1755,11 +1838,16 @@ class OsmExpService {
         'id': t.id, 'd': _r(d), 'center': t.centerD == null || d == null ? null : _r(d + t.centerD! - t.d),
         'kind': kindName(t.kind), 'road': t.road, 'src': t.src, 'hold': identical(t, _hold),
       },
+      // 2026-12-24：預先找好的下一個目標；keep = 這段時間比對失敗保留目標幾次、next = 接上下一個幾次
+      if (_next != null) 'next': {'id': _next!.id, 'd': _r(_dNow(_next!)), 'kind': kindName(_next!.kind)},
+      if (_keepN > 0) 'tgt_keep': _keepN,
+      if (_nextN > 0) 'tgt_next': _nextN,
       'enter_m': _r(ExpDecider.enterM(v, profile: _decider.profile, rttS: _rttS)), 'enter_profile': _decider.profile, 'cmd': cmd, 'why': _decider.why,
       'signal_mode': _sigMode.name,
       'active': _decider.active, 'active_id': _decider.activeId, 'speed_ok': _decider.speedOk,
       'http': result, 'http_ms': _lastRttMs?.round(),
     });
+    _keepN = _nextN = 0;
   }
 
   _Target? _lastT;
