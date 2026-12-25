@@ -892,3 +892,19 @@ GPS 的**經緯度、車速、航向**照用（道路比對、EKF、慣導位置
 ### 六、驗證
 - `flutter analyze --no-fatal-infos`：無問題
 - `flutter test --exclude-tags golden`：741 全過
+
+## 2026-12-25 修正：高速中啟動時 EKF 一直重設、用不到
+
+- 現象（台61、96 km/h 啟動）：GPS 更新 114 筆，76 筆被馬氏距離擋掉、重設 38 次；道路比對全程退回 GPS（pos_why = init）。
+- 原因（`vehicle_ekf.dart`）：初始化與重設把 GPS 位置直接當成「現在」，之後的更新卻回推學到的 0.79 秒延遲比對，差約 21 m → 永遠超過門檻；重設又重複同樣的錯。
+- 修正：`_initAt` 依延遲推到現在；重設時用定位之後的推算步驟（含角速度）重推，初次初始化用目前車速直線推。航向無效（低速）時不推。門檻、延遲學習都沒改。
+- 驗證：`vehicle_ekf_test.dart` 加 2 個；用該趟 osm_log 重播，修正前擋 76 / 重設 37，修正後擋 0 / 重設 0。未跑 flutter analyze / 完整 flutter test，未上車。
+
+## 2026-12-25 修正：倒車時 EKF 往前推
+
+- 現象（17:29:45 起停車場倒車）：車往西北西退，EKF 往東南推，差到約 20 m 才重設。comma 的 vEgo 倒車時也是正值，EKF 沒看檔位（慣導 `ins_fuser` 本來就有）。
+- 修正：`osm_exp_service.dart` 在 `gearShifter == 'reverse'` 時給 EKF 負車速；方向盤推算的角速度跟著變號，模型角速度不變號。`vehicle_ekf.dart` 支援負車速，倒車時不採用 GPS 航向（方向相反）。
+- 航向：停車場來回挪車後航向另外偏 40～50°。倒車時航向標準差至少 `reverseHdStdDeg` = 30°，前進後由 GPS 位置拉回，收斂前來源切換先退回 GPS（hd_std）。重播比較 20 / 30 / 45 / 60°：60° 會發散並重設，取 30°。
+- 記錄：`exp` 倒車時多 `rev: true`。
+- 沒改：里程 `_odo` 倒車時仍累加（慣例不變，下一筆 GPS 會重算目標距離）。
+- 驗證：`vehicle_ekf_test.dart` 加 3 個；重播的倒車時段是從 GPS 軌跡推定（紀錄沒有檔位）。未跑 flutter analyze / 完整 flutter test，未上車。

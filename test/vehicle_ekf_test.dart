@@ -519,4 +519,112 @@ void main() {
     final after = ekf.current(1.0)!;
     expect(distM(before.lat, before.lon, after.lat, after.lon), lessThan(0.01));
   });
+
+  test('高速中啟動＋額外延遲 0.8 秒：不會一直被擋、一直重設（2026-12-25 台61 96 km/h）', () {
+    for (final yaw in [0.0, 0.03]) {
+      final ekf = VehicleEkf()..extraLagSec = 0.79;
+      const v = 26.7;
+      final g = GeoConverter(lat0, lon0);
+      final track = <(double, double, double)>[]; // 每 0.1 秒的真實 x, y, 航向
+      var x = 0.0, y = 0.0, th = 0.0, resets = 0, rejects = 0;
+      for (var i = 0; i <= 300; i++) {
+        track.add((x, y, th));
+        ekf.predict(v, yaw, i * 0.1);
+        if (i >= 10 && i % 10 == 0) {
+          final (gx, gy, gth) = track[i - 8];
+          final (la, lo) = g.toLatLon(gx, gy);
+          final r = ekf.onGps(la, lo, 3.2, (gth * 180 / math.pi) % 360, i * 0.1, speedMs: v);
+          if (r.reset) resets++;
+          if (r.gated) rejects++;
+        }
+        x += v * math.sin(th) * 0.1;
+        y += v * math.cos(th) * 0.1;
+        th += yaw * 0.1;
+      }
+      expect(resets, 0);
+      expect(rejects, 0);
+      final loc = ekf.current()!;
+      final (tx, ty, _) = track.last;
+      final (la, lo) = g.toLatLon(tx, ty);
+      expect(distM(loc.lat, loc.lon, la, lo), lessThan(3));
+    }
+  });
+
+  test('重設時也補延遲：推算漂掉 60 m → 3 筆後重設，下一筆就正常採用', () {
+    final ekf = VehicleEkf()..extraLagSec = 0.79;
+    const v = 26.7;
+    final res = <EkfGpsResult>[];
+    for (var i = 0; i <= 200; i++) {
+      ekf.predict(v, 0, i * 0.1);
+      if (i >= 10 && i % 10 == 0) {
+        final (la, lo) = offset(v * (i - 8) * 0.1 + (i >= 100 ? 60 : 0), 0);
+        res.add(ekf.onGps(la, lo, 3.2, 0, i * 0.1, speedMs: v));
+      }
+    }
+    expect(res.where((r) => r.reset).length, 1);
+    expect(res.skip(12).every((r) => r.accepted && !r.reset), isTrue);
+  });
+
+  test('倒車：車速傳負值 → 位置往車頭反方向退、航向不變；反向的 GPS 航向不採用（2026-12-25 停車場）', () {
+    final ekf = VehicleEkf();
+    final (la, lo) = offset(0, 0);
+    ekf.onGps(la, lo, 3, 0, 0, speedMs: 6); // 車頭朝北
+    var t = 0.0;
+    for (var i = 0; i < 100; i++) {
+      t += 0.1;
+      ekf.predict(-1.5, 0, t);
+    }
+    final loc = ekf.current()!;
+    final (tx, ty) = offset(-15, 0);
+    expect(distM(loc.lat, loc.lon, tx, ty), lessThan(0.5));
+    expect(loc.speedMs, greaterThan(0));
+    for (var i = 0; i < 30; i++) {
+      t += 0.1;
+      ekf.predict(-6, 0, t);
+      if (i % 10 == 9) {
+        final (gx, gy) = offset(-15 - 0.6 * (i + 1), 0);
+        final r = ekf.onGps(gx, gy, 3, 180, t, speedMs: 6);
+        expect(r.accepted, isTrue);
+        expect(r.headingUsed, isFalse);
+      }
+    }
+    final hd = ekf.current()!.bearingDeg;
+    expect(math.min(hd, 360 - hd), lessThan(1));
+  });
+
+  test('倒車轉彎：角速度照樣積分（後退 1.5 m/s、0.1 rad/s 走 5 秒 → 航向 +28.6°，位置在後方）', () {
+    final ekf = VehicleEkf();
+    final (la, lo) = offset(0, 0);
+    ekf.onGps(la, lo, 3, 0, 0, speedMs: 6);
+    for (var i = 1; i <= 50; i++) {
+      ekf.predict(-1.5, 0.1, i * 0.1);
+    }
+    final loc = ekf.current()!;
+    expect(loc.bearingDeg, closeTo(28.6, 0.5));
+    expect(loc.lat, lessThan(lat0));
+  });
+
+  test('倒車後航向偏 40°：標準差放大，前進約 25 m 就靠 GPS 位置拉回 10° 內，不用重設', () {
+    final ekf = VehicleEkf();
+    final (la, lo) = offset(0, 0);
+    ekf.onGps(la, lo, 3, 40, 0, speedMs: 6); // EKF 以為朝 40°，實際朝北
+    var t = 0.0, d = 0.0;
+    for (var i = 0; i < 20; i++) {
+      t += 0.1;
+      d -= 0.05;
+      ekf.predict(-0.5, 0, t);
+    }
+    expect(ekf.current()!.headingStdDeg, greaterThanOrEqualTo(29.9));
+    for (var i = 1; i <= 100; i++) {
+      t += 0.1;
+      d += 0.25;
+      ekf.predict(2.5, 0, t);
+      if (i % 10 == 0) {
+        final (gx, gy) = offset(d, 0);
+        expect(ekf.onGps(gx, gy, 3, null, t, speedMs: 2.5).accepted, isTrue);
+      }
+    }
+    final hd = ekf.current()!.bearingDeg;
+    expect(math.min(hd, 360 - hd), lessThan(10));
+  });
 }

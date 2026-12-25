@@ -93,6 +93,7 @@ class EkfParams {
     this.turnSigmaMult = 3.0,
     this.turnLookbackSec = 1.0,
     this.zuptSpeed = 0.3,
+    this.reverseHdStdDeg = 30.0,
     this.outlierDistM = 30.0,
     this.outlierAccM = 10.0,
     this.outlierGateSigma = 4.0,
@@ -141,6 +142,9 @@ class EkfParams {
   final double turnYawRate, turnSigmaMult, turnLookbackSec;
   /// 靜止判斷（m/s）
   final double zuptSpeed;
+  /// 倒車時航向標準差至少這麼大（度，2026-12-25）：停車場來回挪車後航向實測偏 40～50°，標準差卻只有 3°，
+  /// 而 5 m/s 以下又不用 GPS 航向 → 拉不回來。放大後前進時靠 GPS 位置修正，收斂前來源切換會先退回 GPS（hd_std）
+  final double reverseHdStdDeg;
   /// 異常值：和預測差距超過 [outlierDistM] 且 accuracy 超過 [outlierAccM] → 略過
   final double outlierDistM, outlierAccM;
   /// 異常值（馬氏距離，不看回報精度）：和預測差距超過 [outlierGateMinM] 且
@@ -256,13 +260,13 @@ class VehicleEkf {
     if (!_init || g == null) return null;
     final (lat, lon) = g.toLatLon(_x, _y);
     final t = nowSec ?? _lastT ?? 0;
-    return FusedLocation(lat, lon, _deg(_th), _lastV * _s, (t * 1000).round(),
+    return FusedLocation(lat, lon, _deg(_th), _lastV.abs() * _s, (t * 1000).round(),
         posStdM: math.sqrt(math.max(_p[0], _p[5])), headingStdDeg: math.sqrt(_p[10]) * 180 / math.pi,
         headingValid: _headingValid, speedScale: _s);
   }
 
   // ------------------------------------------------------------------ 預測
-  /// comma 車速 [v]（m/s）、角速度 [yawRate]（rad/s，順時針 = 右轉為正；null = 沒有來源）、單調時鐘 [nowSec]
+  /// comma 車速 [v]（m/s；倒車傳負值，2026-12-25：位置往車頭反方向推，航向照角速度）、角速度 [yawRate]（rad/s，順時針 = 右轉為正；null = 沒有來源）、單調時鐘 [nowSec]
   FusedLocation? predict(double v, double? yawRate, double nowSec) {
     final last = _lastT;
     _lastT = nowSec;
@@ -281,7 +285,7 @@ class VehicleEkf {
 
   /// 推算一步（改 _x/_y/_th/_p）
   void _step(double dt, double v, double? w) {
-    if (v < params.zuptSpeed) return; // 靜止：位置、航向都不推算，P 也不增加
+    if (v.abs() < params.zuptSpeed) return; // 靜止：位置、航向都不推算，P 也不增加
     final sn = math.sin(_th), c = math.cos(_th);
     final ve = _s * v;
     _x += ve * sn * dt;
@@ -299,7 +303,7 @@ class VehicleEkf {
     // Q：沿航向（車速誤差）＋橫向＋角速度＋車速比例漫步
     // 不估比例（estimateScale = false）時沿用修正前的 3% 比例雜訊
     final sss = params.estimateScale ? params.speedScaleStd : math.max(params.speedScaleStd, 0.03);
-    final sd = (sss * ve + params.speedNoise) * dt;
+    final sd = (sss * ve.abs() + params.speedNoise) * dt;
     final sl = params.lateralNoise * math.sqrt(dt);
     final qa = sd * sd, ql = sl * sl;
     np[0] += qa * sn * sn + ql * c * c;
@@ -309,6 +313,10 @@ class VehicleEkf {
     np[4] += qxy;
     final sw = w == null ? params.noYawRateStd : params.yawRateStd + params.yawRateRelStd * w.abs();
     np[10] += (sw * dt) * (sw * dt);
+    if (v < 0) {
+      final sr = params.reverseHdStdDeg * math.pi / 180;
+      np[10] = math.max(np[10], sr * sr);
+    }
     if (params.estimateScale) np[15] += params.scaleWalk * params.scaleWalk * dt;
     _p = _sym(np);
     _capP();
@@ -320,17 +328,19 @@ class VehicleEkf {
   EkfGpsResult onGps(double lat, double lon, double accuracy, double? bearing, double nowSec,
       {double? headingAccuracy, double? speedMs, double ageSec = 0}) {
     if (!lat.isFinite || !lon.isFinite) return const EkfGpsResult(accepted: false, reset: false, init: false);
+    // 倒車：GPS 航向是移動方向，和車頭相反，不採用
+    if (_lastV <= -params.zuptSpeed) bearing = null;
     final acc = accuracy.isFinite && accuracy > 0 ? accuracy : 50.0;
     final sigma = math.max(acc / params.gpsAccToSigma, params.gpsMinSigma);
     // 2026-12-14：太舊的定位不套用（原本延遲只限制到 2 秒，舊定位會被當成 2 秒前的套上去）
     if (ageSec.isFinite && ageSec > params.maxGpsAgeSec) {
       return const EkfGpsResult(accepted: false, reset: false, init: false, stale: true);
     }
+    final lag = (ageSec.isFinite ? ageSec : 0).clamp(0.0, params.maxGpsAgeSec).toDouble() + extraLagSec;
     if (!_init) {
-      _initAt(lat, lon, sigma, acc, bearing, headingAccuracy, speedMs ?? _lastV, nowSec);
+      _initAt(lat, lon, sigma, acc, bearing, headingAccuracy, speedMs ?? _lastV, nowSec, lag: lag);
       return const EkfGpsResult(accepted: true, reset: false, init: true);
     }
-    final lag = (ageSec.isFinite ? ageSec : 0).clamp(0.0, params.maxGpsAgeSec).toDouble() + extraLagSec;
     // 延遲補償：回到「現在 − 延遲」那一步的狀態
     final tm = nowSec - lag;
     var k = _hist.length; // 之後要重新推算的第一步
@@ -342,10 +352,10 @@ class VehicleEkf {
       if (k == 0) {
         // 比保留的紀錄還舊：從最舊那一步之前的狀態開始（近似：反推第一步）
         final s0 = _hist.first;
-        final ve = s0.v >= params.zuptSpeed ? s0.s * s0.v : 0.0;
+        final ve = s0.v.abs() >= params.zuptSpeed ? s0.s * s0.v : 0.0;
         _x = s0.x - ve * math.sin(s0.th) * s0.dt;
         _y = s0.y - ve * math.cos(s0.th) * s0.dt;
-        _th = _wrap(s0.th - (ve > 0 ? (s0.w ?? 0) * s0.dt : 0));
+        _th = _wrap(s0.th - (ve != 0 ? (s0.w ?? 0) * s0.dt : 0));
         _s = s0.s;
         _p = List.of(s0.p);
       } else {
@@ -364,7 +374,7 @@ class VehicleEkf {
     final cross = ix * math.cos(_th) - iy * math.sin(_th);
     // 車速：comma vEgo（定位當下那一步推算用的）優先；沒有（0）時用 GPS 車速
     final vRef = k > 0 && k <= _hist.length ? _hist[k - 1].v : _lastV;
-    final v = _lastV > 0 ? _lastV : (speedMs != null && speedMs.isFinite ? speedMs : 0.0);
+    final v = _lastV > 0 ? _lastV : _lastV <= -params.zuptSpeed ? -_lastV : (speedMs != null && speedMs.isFinite ? speedMs : 0.0);
     var accepted = true;
     var headingUsed = false;
     var speedUsed = false;
@@ -382,11 +392,11 @@ class VehicleEkf {
       if (_rejects >= params.resetAfterRejects) {
         _replay(k);
         // 重設位置與航向，保留已經估好的車速比例
-        final s = _s, ps = _p[15];
+        final s = _s, ps = _p[15], lv = _lastV;
+        final tail = _hist.sublist(k); // 定位當下之後的推算步驟：重設後照樣推回現在
         reset();
-        _initAt(lat, lon, sigma, acc, bearing, headingAccuracy, v, nowSec);
-        _s = s;
-        if (params.estimateScale) _p[15] = ps;
+        _lastV = lv;
+        _initAt(lat, lon, sigma, acc, bearing, headingAccuracy, v, nowSec, lag: lag, tail: tail, scale: s, scaleVar: ps);
         return EkfGpsResult(accepted: true, reset: true, init: false, along: along, cross: cross, dist: dist, lagSec: lag);
       }
     } else {
@@ -436,7 +446,7 @@ class VehicleEkf {
       if (st.t > tm + 0.05) continue;
       if (tm - st.t > params.turnLookbackSec) break;
       final w = st.w;
-      if (st.v >= params.zuptSpeed && w != null && w.abs() > params.turnYawRate) return true;
+      if (st.v.abs() >= params.zuptSpeed && w != null && w.abs() > params.turnYawRate) return true;
     }
     return false;
   }
@@ -456,8 +466,11 @@ class VehicleEkf {
     return lo != null && hi != null && span >= params.gpsSpeedSteadySec * 0.8 && hi - lo < params.gpsSpeedSteadyDv;
   }
 
+  /// 2026-12-25：定位是 [lag] 秒前的位置，要先推到「現在」。原本直接當成現在的位置，之後每筆更新卻有補延遲，
+  /// 高速上啟動時（0.8 秒 × 96 km/h ≈ 21 m）每筆都被馬氏距離擋掉、每 3 筆重設一次，永遠收斂不了。
+  /// [tail] = 定位當下之後的推算步驟（重設時有）；沒有就用目前車速直線推。航向無效（低速）時不推。
   void _initAt(double lat, double lon, double sigma, double acc, double? bearing, double? headingAccuracy, double v,
-      double nowSec) {
+      double nowSec, {double lag = 0, List<_Step> tail = const [], double? scale, double? scaleVar}) {
     _geo = GeoConverter(lat, lon);
     _x = _y = 0;
     _th = 0;
@@ -473,12 +486,20 @@ class VehicleEkf {
     _p[0] = _p[5] = sigma * sigma;
     _p[10] = pth;
     final sis = initScaleStd ?? params.scaleInitStd;
-    _p[15] = params.estimateScale ? sis * sis : 0;
+    _p[15] = params.estimateScale ? (scaleVar ?? sis * sis) : 0;
+    if (scale != null) _s = scale;
     _init = true;
     _rejects = 0;
     _lastT ??= nowSec;
     _initT = nowSec;
     _hist.clear();
+    if (!_headingValid || lag <= 0) return;
+    if (tail.isNotEmpty) {
+      _hist.addAll(tail);
+      _replay(0);
+    } else {
+      _step(lag, _lastV > 0 ? _lastV : v, 0);
+    }
   }
 
   /// 從第 [k] 步開始用記錄的車速 / 角速度重新推算到現在，並更新紀錄

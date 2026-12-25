@@ -1317,9 +1317,13 @@ class OsmExpService {
     // EKF 推算（影子）：comma 角速度（模型 orientationRate，沒有時方向盤推算；右轉為正 = 順時針）
     final ui = _ui;
     final tm = _mono();
-    final yawNow = ui != null && ui.isConnected ? ui.egoYawRate : null;
+    // 2026-12-25：comma 的 vEgo 倒車時也是正值 → R 檔時給 EKF 負車速（原本往車頭方向推，停車場倒車會差到約 20 m）。
+    // 模型角速度是車身實際轉動，倒車不用變號；方向盤推算的（v·tanδ／L）要跟著車速變號
+    final rev = ui != null && ui.isConnected && ui.gearShifter == 'reverse';
+    var yawNow = ui != null && ui.isConnected ? ui.egoYawRate : null;
+    if (rev && yawNow != null && ui.egoYawRateSource == 'steering') yawNow = -yawNow;
     _lastYawForLog = yawNow;
-    _ekf.predict(v, yawNow, tm);
+    _ekf.predict(rev ? -v.abs() : v, yawNow, tm);
     if (ui != null && ui.isConnected && ui.vEgo.isFinite) { // 只收 comma vEgo（GPS 車速自己比自己沒意義）
       _lagEgo.add((tm, v));
       while (_lagEgo.isNotEmpty && tm - _lagEgo.first.$1 > _lagWindowSec + 3) {
@@ -1786,7 +1790,7 @@ class OsmExpService {
       if (_pbLog != null) 'pb': _pbLog,
       if (_ground != null && m != null && roads != null) 'elev': _elevLog(_ground!, roads, m),
       'pos_src': _tun.active ? 'tunnel' : _ekfDr ? 'ekf_dr' : _src.useEkf ? 'ekf' : 'gps', 'pos_why': _src.why,
-      'heading': _r(_heading), 'v': _r(v), 'v_src': ui != null && ui.isConnected ? 'vEgo' : 'gps',
+      'heading': _r(_heading), 'v': _r(v), if (ui?.gearShifter == 'reverse') 'rev': true, 'v_src': ui != null && ui.isConnected ? 'vEgo' : 'gps',
       if (ekf != null) 'ekf': {
         'lat': ekf.lat, 'lon': ekf.lon, 'hd': _r(ekf.bearingDeg), 'hd_ok': ekf.headingValid,
         'pos_std': _r(ekf.posStdM), 'hd_std': _r(ekf.headingStdDeg), 'scale': _r3(ekf.speedScale),
