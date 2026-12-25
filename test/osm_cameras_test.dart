@@ -246,7 +246,7 @@ void main() {
       expect(c2.ahead(r, at(1400, -8, 90, prevWay: 7))?.cam.id, 'local');
     });
     // 2026-12-16 第二輪
-    test('方向不可信（附近 30 m 內沒有任何道路方向在 45° 內，例如警政署 8 方位 / 路線方向）→ 當雙向', () {
+    test('方向不可信（附近 30 m 內沒有任何道路方向在 45° 內，例如警政署 8 方位 / 路線方向）、和道路垂直 → 當雙向', () {
       final c2 = OsmCameras.parse(gz([cam('n', 650, 3, 50, bearing: 0)]))!; // 中山路東西向，資料寫「北向」
       final e = c2.ahead(r, at(450, -1, 90, prevWay: 1))!;
       expect([e.cam.id, e.looseBearing], ['n', true]);
@@ -254,6 +254,21 @@ void main() {
       // 方向對得上道路的照舊只算行進方向
       expect(c.ahead(r, at(850, 1, 270, prevWay: 1))!.looseBearing, isFalse);
       expect(c.ahead(r, at(150, -2, 90, prevWay: 0))!.cam.id, 'east');
+    });
+    // 2026-12-25：台 61 線 177 至 168.1 公里區間測速（北上）在南下誤觸發
+    test('方向不可信但分得出哪一邊（差 48° / 132°）→ 只算接近的方向；差 75° / 105° 分不出來 → 兩個方向都算', () {
+      // 中山路東西向：方位 42° → 往東差 48°、往西差 132°
+      final c2 = OsmCameras.parse(gz([cam('t61', 650, 3, 90, bearing: 42, type: 2, sec: 8900)]))!;
+      final e = c2.ahead(r, at(450, -1, 90, prevWay: 1))!;
+      expect([e.cam.id, e.looseBearing, e.cam.isSection], ['t61', true, true]);
+      expect(c2.ahead(r, at(850, 1, 270, prevWay: 1)), isNull);
+      // 方位 345° → 往東差 105°、往西差 75°（汐五高架南向 29.5K 那種）
+      final c3 = OsmCameras.parse(gz([cam('s5', 650, 3, 90, bearing: 345)]))!;
+      expect(c3.ahead(r, at(450, -1, 90, prevWay: 1))?.cam.id, 's5');
+      expect(c3.ahead(r, at(850, 1, 270, prevWay: 1))?.cam.id, 's5');
+      // 地址是隧道孔名：方位不是行進方向 → 照舊兩個方向都算
+      final c4 = OsmCameras.parse(gz([cam('bore', 650, 3, 60, bearing: 42, road: '過港隧道北孔(前鎮往旗津方向)')]))!;
+      expect(c4.ahead(r, at(850, 1, 270, prevWay: 1))?.cam.id, 'bore');
     });
     test('道路名稱寫高架 / 快速道路（沒標 freeway）：附近有高架或快速道路時，底下平面路不觸發；高架上觸發、算快速', () {
       final c2 = OsmCameras.parse(gz([

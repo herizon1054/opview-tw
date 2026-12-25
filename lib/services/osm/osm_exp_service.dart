@@ -85,7 +85,7 @@
 //     高度選層：各層各算地面高、選定後保持 30 秒、偏差保留 1 小時（超過 10 分鐘沒新樣本 → 門檻放寬）、地下層（osm_ground.dart）
 //     區間測速：進了區間之後連續 3 次確定比對已經離開區間道路（名稱 / ref 不同、不是匝道、40 m 內沒有區間道路）→ 不再保留，
 //       照一般規則交回（記錄 spdcam_left、spdcam.sec_left）
-//     記錄 spdcam 多 layer_src（road / height / stacked / tunnel）、brg_loose（方向不可信、當雙向）；height 多 stale、held
+//     記錄 spdcam 多 layer_src（road / height / stacked / tunnel）、brg_loose（方向不可信；2026-12-25 起差 > 110° 的對向不算）；height 多 stale、held
 //     每筆記錄多 gps.alt / gps.vacc（手機 GPS 高度、垂直精度）與 elev {gnd, lv, bt, bias, bias_n, bias_stale, h}，
 //       用來量手機高度雜訊、訂「15 秒高度變化」門檻；只記錄，不影響任何判斷
 //   2026-12-16 第三輪（依使用者「先確認讀不讀的到資料 讀的到就拿來用在高度跟導航判定 也一併紀錄」、
@@ -224,7 +224,7 @@ class _SpdTarget {
   final int way;
   /// 選到這支時比對結果從哪來：road（一般比對）/ height（高度投票選層）/ stacked（上下重疊、每層都有）/ tunnel
   final String src;
-  /// 測速點方向不可信、當雙向處理
+  /// 測速點方向不可信、用放寬的角度判斷（OsmCameras.looseTolDeg）
   final bool looseBearing;
   /// 測速點在國道 / 快速道路（提前距離上限 600 m，否則 300 m）
   final bool fast;

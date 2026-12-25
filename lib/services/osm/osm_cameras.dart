@@ -24,7 +24,12 @@
 //   2026-12-16 第二輪（DTM × 測速審查，依使用者「評估實際台灣環境使用狀況去修，全部都改」）：
 //   - 方向：警政署方向只有 8 個方位（0/90/180/270 為主），「南向 / 北向」是路線方向不是羅盤方位
 //     （汐五高架南向 29.5K 道路實際往 285°）。30 m 內沒有任何道路和它差 <= [headingTolDeg]
-//     → 這支的方向不可信，當雙向處理（[OsmCameras.looseBearing]）；有道路對得上的照舊 45°
+//     → 這支的方向不可信（[OsmCameras.looseBearing]）；有道路對得上的照舊 45°
+//     2026-12-25：方向不可信的原本一律當雙向，改成行進方向和它差 > [OsmCameras.looseTolDeg]（110°）的不算（明顯是對向）；
+//     兩個方向都在 110° 內（道路和它接近垂直，分不出來）才當雙向。30 m 內（照單行道）沒有任何方向在 110° 內、
+//     或地址寫「北孔 / 南孔」（隧道孔名被資料端當成行進方向）→ 維持當雙向（[OsmCameras.looseTol]）
+//     實例：台 61 線 177 至 168.1 公里區間測速（北上、方位標 0°），該處北上車道 47.7°，差 48° 剛好超過 45°
+//     → 被當雙向，南下（227.7°，差 132°）整段誤切 E2E。汐五高架南向 29.5K（標 180°、道路 285°，差 105°）照樣找得到
 //   - 高架提示（[SpeedCamera.upHint]）：地址寫「高架、快速道路、快速公路、快道路」→ 當成高架 / 快速道路上的點
 //     （水源快道路沒標 freeway）；「快速路」是桃園、台中的平面路名，不算
 //   - 判斷「附近有沒有另一層道路」只算和目前這條路不相連的路（橋頭、上下橋同一條路接續的段不算另一層）
@@ -125,7 +130,7 @@ class SpeedCamera {
 class CameraAhead {
   CameraAhead(this.cam, this.d, this.off, this.way, {this.fast = false, int? limitKph, this.looseBearing = false})
       : limitKph = limitKph ?? cam.limitKph;
-  /// 方向不可信、當雙向處理（[OsmCameras.looseBearing]）
+  /// 方向不可信、用放寬的角度判斷（[OsmCameras.looseBearing]、[OsmCameras.looseTolDeg]）
   final bool looseBearing;
   final SpeedCamera cam;
   /// 用來判斷的速限（km/h）：測速點的 limit_kph；資料沒有（0）時用所在道路的 OSM maxspeed
@@ -156,6 +161,7 @@ class OsmCameras {
   final _near = <int, bool>{};
   /// 方向不可信（30 m 內沒有道路和它差 <= [headingTolDeg]）的測速點
   final _loose = <int, bool>{};
+  final _looseTol = <int, double>{};
   OsmRoads? _nearRoads;
 
   /// 格子約 220 m（0.002°）
@@ -164,6 +170,8 @@ class OsmCameras {
   static const searchM = 700.0;
   static const nearM = 30.0;
   static const headingTolDeg = 45.0;
+  /// 方向不可信的測速點（[looseBearing]）：行進方向和它差超過這個 = 對向，不算（例外見 [looseTol]）
+  static const looseTolDeg = 110.0;
   static const _fastClasses = {0, 1, 8, 9};
 
   int get length => cameras.length;
@@ -210,6 +218,7 @@ class OsmCameras {
       _nearRoads = roads;
       _near.clear();
       _loose.clear();
+      _looseTol.clear();
       _stackedCache.clear();
     }
     roads.walkAhead(m, maxM, maxHops, (w, seg, dr, d0, len) {
@@ -234,7 +243,8 @@ class OsmCameras {
             final lim = c.limitKph > 0 ? c.limitKph : roads.wayMaxspeed(w);
             if (lim <= 0) continue;
             if (!layerOk(i, roads, w, travel)) continue;
-            if (c.bearingDeg >= 0 && !looseBearing(i, roads) && _angDiff(c.bearingDeg, travel) > headingTolDeg) continue;
+            final loose = looseBearing(i, roads);
+            if (c.bearingDeg >= 0 && _angDiff(c.bearingDeg, travel) > (loose ? looseTol(i, roads) : headingTolDeg)) continue;
             final px = (c.lon - lo1) * kx, py = (c.lat - la1) * ky;
             final t = l2 == 0 ? 0.0 : ((px * vx + py * vy) / l2).clamp(0.0, 1.0).toDouble();
             final ex = vx * t - px, ey = vy * t - py;
@@ -243,7 +253,7 @@ class OsmCameras {
             final d = d0 + (dr > 0 ? t : 1 - t) * len;
             if (d < 0 || d > maxM) continue; // 已經在後面（剛通過的由服務端保留到通過 10 m）
             if (best == null || d < best!.d) {
-              best = CameraAhead(c, d, off, w, fast: fast || elev, limitKph: lim, looseBearing: c.bearingDeg >= 0 && looseBearing(i, roads));
+              best = CameraAhead(c, d, off, w, fast: fast || elev, limitKph: lim, looseBearing: loose);
             }
           }
         }
@@ -405,6 +415,34 @@ class OsmCameras {
 
   /// [leftSection]：區間道路在這個距離內就當還在區間上（平行側車道、GPS 偏移）
   static const sectionNearM = 40.0;
+
+  static final _boreRe = RegExp(r'[東西南北]孔');
+
+  /// 方向不可信的測速點 [i]：行進方向和它差多少以內才算。一般 [looseTolDeg]；
+  /// 隧道孔名（北孔 / 南孔）、或 [nearM] 內照單行道沒有任何方向在 [looseTolDeg] 內 → 180（兩個方向都算）
+  double looseTol(int i, OsmRoads roads) {
+    final hit = _looseTol[i];
+    if (hit != null) return hit;
+    final c = cameras[i];
+    if (_boreRe.hasMatch(c.road)) return _looseTol[i] = 180;
+    final kx = 111320.0 * math.cos(c.lat * math.pi / 180);
+    const ky = 110540.0;
+    for (final s in roads.segsNear(c.lat, c.lon)) {
+      final la1 = roads.ptLat(s), lo1 = roads.ptLon(s), la2 = roads.ptLat(s + 1), lo2 = roads.ptLon(s + 1);
+      final vx = (lo2 - lo1) * kx, vy = (la2 - la1) * ky, l2 = vx * vx + vy * vy;
+      final px = (c.lon - lo1) * kx, py = (c.lat - la1) * ky;
+      final t = l2 == 0 ? 0.0 : ((px * vx + py * vy) / l2).clamp(0.0, 1.0).toDouble();
+      final ex = vx * t - px, ey = vy * t - py;
+      if (ex * ex + ey * ey > nearM * nearM) continue;
+      final h = (math.atan2(vx, vy) * 180 / math.pi) % 360;
+      final f = roads.wayFlags(roads.wayOf(s)); // bit0 順向單行、bit1 逆向單行
+      if ((f & 2 == 0 && _angDiff(c.bearingDeg, h) <= looseTolDeg) ||
+          (f & 1 == 0 && _angDiff(c.bearingDeg, h + 180) <= looseTolDeg)) {
+        return _looseTol[i] = looseTolDeg;
+      }
+    }
+    return _looseTol[i] = 180;
+  }
 
   /// 測速點 [i] 的方向不可信：[nearM] 內沒有任何道路（兩個方向）和它的方向差 <= [headingTolDeg]
   bool looseBearing(int i, OsmRoads roads) {
