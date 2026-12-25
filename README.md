@@ -172,7 +172,7 @@ opview 在手機上即時顯示 [openpilot](https://github.com/commaai/openpilot
 ### 離線地圖（Android，2026-12-26 由 herizon1054/opview 的 main 移植）
 - **直向**：下方剩餘空間顯示地圖。**橫向**：「橫向 HUD」選「混合」，行車畫面與地圖並排，可左右交換。
 - 跟著車子移動，車頭朝上或北方朝上，日夜自動換色；走過的路線以淺灰色顯示，App 重開後清除。
-- 依車速縮放；停車約 2 秒後放大到 18，開動後回到依車速縮放（`lib/services/map_follow.dart`）。
+- 依車速縮放；停車約 2 秒後縮小到 16，開動後回到依車速縮放（`lib/services/map_follow.dart`）。
 - 地圖檔依地區下載一次（台灣約 56 MB），之後不需要網路。檔案與產生工具在公開的 `herizon1054/opview`（Release `map-data`），兩個版本共用。
 - `lib/common/i18n.dart` 只是讓地圖程式能和 `herizon1054/opview` 共用的介面，這裡一律中文。
 - 地圖資料 © OpenStreetMap contributors（ODbL 1.0）；繪圖 MapLibre Native（BSD-2）。

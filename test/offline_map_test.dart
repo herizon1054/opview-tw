@@ -93,7 +93,7 @@ void main() {
       expect((lines[0] as List).last, (lines[1] as List).first);
     });
 
-    test('stopped: zooms to 18 after two slow fixes, back to speed zoom when driving off', () {
+    test('stopped: zooms out to 16 after two slow fixes, back to speed zoom when driving off', () {
       const m = 1 / 111320;
       double zoom(MapFollow f, [double off = 0]) => f.camera(headingUp: true, zoomOffset: off).zoom;
       final f = MapFollow()..update(lat: 24, lon: 120.6, speed: 10, heading: 0);
@@ -101,15 +101,16 @@ void main() {
       f.update(lat: 24 + 3 * m, lon: 120.6, speed: .2, heading: 0);
       expect(f.stopped, isFalse); // 只有一筆
       f.update(lat: 24 + 3 * m, lon: 120.6, speed: 0, heading: 0);
-      expect(zoom(f), 18);
-      expect(zoom(f, -.6), closeTo(17.4, 1e-9)); // ＋／－ 照樣有效
-      expect(zoom(f, 2), 19);
+      expect(zoom(f), 16);
+      expect(zoom(f, -.6), closeTo(15.4, 1e-9)); // ＋／－ 照樣有效
+      expect(zoom(f, 2), 18);
       f.update(lat: 24 + 4 * m, lon: 120.6, speed: 1, heading: 0);
-      expect(zoom(f), 18); // 慢慢蠕動：維持
+      expect(zoom(f), 16); // 慢慢蠕動：維持
       f.update(lat: 24 + 8 * m, lon: 120.6, speed: 3, heading: 0);
-      expect(zoom(f), lessThan(17));
+      expect(f.stopped, isFalse);
+      expect(zoom(f), greaterThan(16)); // 起步低速：回到依車速縮放
       // 第一筆就停著（剛打開 App）
-      expect(zoom(MapFollow()..update(lat: 24, lon: 120.6, speed: 0, heading: -1)), 18);
+      expect(zoom(MapFollow()..update(lat: 24, lon: 120.6, speed: 0, heading: -1)), 16);
       // 定位沒有車速、但位置一直在動：不算停車
       final g = MapFollow()..update(lat: 24, lon: 120.6, speed: 15, heading: 0);
       for (var i = 1; i < 6; i++) { g.update(lat: 24 + i * 15 * m, lon: 120.6, speed: 0, heading: -1); }

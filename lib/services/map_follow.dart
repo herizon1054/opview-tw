@@ -14,9 +14,9 @@ class MapFollow {
   /// 位置預估上限：GPS 每秒一次、鏡頭用 1 秒滑過去，不預估的話畫面會慢一秒
   static const maxLead = 40.0; // 公尺
 
-  /// 停車時放大到這個縮放（2026-12-26 依使用者），看得清楚路口與巷弄；開動後回到依車速縮放
-  static const stoppedZoom = 18.0;
-  /// 低於這個車速算停車；連續 [stopFixes] 筆（約 2 秒）才放大，走走停停時不會一直縮放
+  /// 停車時縮小到這個縮放（2026-12-26 依使用者），看得到周圍的路；開動後回到依車速縮放
+  static const stoppedZoom = 16.0;
+  /// 低於這個車速算停車；連續 [stopFixes] 筆（約 2 秒）才縮小，走走停停時不會一直縮放
   static const stopSpeed = .6; // m/s（約 2 km/h）
   static const stopFixes = 2;
   /// 兩筆定位相距超過這個距離就不算停車：有些定位沒有車速（回報 0），車子其實在動
@@ -72,7 +72,7 @@ class MapFollow {
       la += d * math.cos(_heading * _rad) / 111320;
       lo += d * math.sin(_heading * _rad) / (111320 * math.cos(la * _rad));
     }
-    return MapCamera(la, lo, (_zoom + zoomOffset).clamp(9.0, 19.0).toDouble(), headingUp ? _heading : 0);
+    return MapCamera(la, lo, (_zoom + zoomOffset).clamp(9.0, 18.5).toDouble(), headingUp ? _heading : 0);
   }
 }
 
