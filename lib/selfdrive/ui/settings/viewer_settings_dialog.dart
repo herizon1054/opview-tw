@@ -3,7 +3,8 @@
 // 全螢幕。主頁：8 個分類（名稱 19、副標題 14，副標題只寫目前狀態；2026-12-11 拿掉快速開關）。
 // 分類（照用途，不照程式模組）：
 //   畫面 → 行車提醒（含停等與起步、說話速度）→ 駕駛輔助（會控制車：OSM 判定、相機辨識、自動煞車維持按鈕）
-//   → 路況與停車 → 離開 App 時（懸浮窗、背景執行）→ 語音助理 → 通知與啟動 → 帳號與工具（金鑰、更新、紀錄、關於）
+//   → 路況與停車 → 當啟動或離開APP時（自動進入、懸浮窗、背景執行）→ 語音助理 → Line通知顯示 → 帳號與工具（金鑰、更新、紀錄、關於）
+//   （2026-12-25 依使用者：「通知與啟動」改名「Line通知顯示」，「打開 App 時」兩項移到「當離開 App 時」並改名「當啟動或離開APP時」）
 // 子頁在同一個畫面切換；系統返回鍵在子頁回主頁。
 //
 // 排版規則：
@@ -785,6 +786,39 @@ class _Section extends StatelessWidget {
   }
 }
 
+/// 同一子頁分上下兩層時的層標題（2026-12-25 依使用者：「當啟動或離開APP時」分「啟動 App 時」「離開 App 時」兩層）。
+/// 比小標題大一級（名稱 17、粗體、主色、左側圖示），左緣對齊小標題；下層上方一條和面板同寬的分隔線把兩層隔開。
+/// 繼承 [_Section]：分組時一樣把前後切成不同面板，層裡面照常用小標題分組。
+class _Layer extends _Section {
+  final IconData icon;
+  final bool first;
+  const _Layer(super.title, this.icon, {this.first = false});
+  @override
+  Widget build(BuildContext context) {
+    final c = OpStyle.isSimple ? Theme.of(context).colorScheme.primary : OpLook.of(UiPalette.current).statusDot;
+    // 層標題和小標題同一條左緣（簡約 4、質感 6），分隔線和面板同寬
+    final left = OpStyle.isSimple ? 4.0 : 6.0;
+    final head = Padding(
+      padding: EdgeInsets.only(left: left),
+      child: Row(children: [
+        Icon(icon, size: 20, color: c),
+        const SizedBox(width: 8),
+        Text(title, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: c, letterSpacing: 1)),
+      ]));
+    // 上層：標題下面直接是面板（下距 10）；下層：分隔線＋標題，下面接小標題（小標題自己有上距，這裡不再加）
+    return Padding(
+      padding: EdgeInsets.fromLTRB(0, first ? 10 : 26, 0, first ? 10 : 0),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (!first) ...[
+          Divider(height: 2, thickness: 2, color: c.withValues(alpha: .45)),
+          const SizedBox(height: 20),
+        ],
+        head,
+      ]),
+    );
+  }
+}
+
 /// 駕駛輔助（會控制車）的警示色（2026-12-10）：固定琥珀色，不跟介面配色；
 /// 「香檳金」主色本身接近琥珀，改用橘紅，才和其他頁分得出來
 Color assistWarnColor() =>
@@ -1059,9 +1093,9 @@ enum SettingsPage {
   alerts('行車提醒', Icons.notifications_active_outlined),
   assist('駕駛輔助（會控制車）', Icons.directions_car_filled_outlined),
   traffic('路況與停車', Icons.traffic_outlined),
-  leaveApp('當離開 App 時', Icons.open_in_new),
+  leaveApp('當啟動或離開APP時', Icons.open_in_new),
   assistant('AI 語音助理', Icons.mic_none),
-  notify('通知與啟動', Icons.chat_bubble_outline),
+  notify('Line通知顯示', Icons.chat_bubble_outline),
   tools('帳號與工具', Icons.build_outlined);
 
   final String title;
@@ -1075,9 +1109,9 @@ const _pageIntro = <SettingsPage, String>{
   SettingsPage.alerts: '行駛中與停等時的提醒，以及提醒用的聲音。',
   SettingsPage.assist: '這一頁的功能會改變 openpilot 的行為（送指令給 comma），開啟前請先看說明。',
   SettingsPage.traffic: '交通部 TDX 路況、語音播報與附近停車場。TDX 金鑰在「帳號與工具」。',
-  SettingsPage.leaveApp: '切到導航等其他 App 時，opview 要怎麼運作。',
+  SettingsPage.leaveApp: '打開 App 時，以及切到導航等其他 App 時，opview 要怎麼運作。',
   SettingsPage.assistant: 'AI 語音助理（Gemini）。Gemini 金鑰在「帳號與工具」，說話速度在「行車提醒」。',
-  SettingsPage.notify: 'LINE 通知，以及打開 App 時的行為。',
+  SettingsPage.notify: '在直向資訊區顯示 LINE 訊息。',
   SettingsPage.tools: '金鑰、App 更新、OP 設定網頁、紀錄分享與關於。',
 };
 
@@ -1263,17 +1297,18 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
         if (settings.floatWindow && FloatWindow.instance.permitted.value == false) {
           return ('懸浮窗尚未允許顯示在其他應用程式上層', true);
         }
-        final on = [if (settings.floatWindow) '懸浮窗', if (settings.backgroundRun) '背景執行'];
-        return (on.isEmpty ? '懸浮窗、背景執行都關閉' : on.join('・'), false);
+        final on = [
+          if (settings.autoEnterOpview) '自動進入 opview',
+          if (settings.autoFullscreen) '自動全螢幕',
+          if (settings.floatWindow) '懸浮窗',
+          if (settings.backgroundRun) '背景執行',
+        ];
+        return (on.isEmpty ? '自動進入、懸浮窗、背景執行都關閉' : on.join('・'), false);
       case SettingsPage.assistant:
         if (cfg.enabled && !cfg.hasKey) return ('開・尚未設定 Gemini 金鑰', true);
         return (cfg.enabled ? '開・${cfg.model}' : '關', false);
       case SettingsPage.notify:
-        return ([
-          'LINE ${onOff(settings.lineNotify)}',
-          if (settings.autoEnterOpview) '自動進入 opview',
-          if (settings.autoFullscreen) '自動全螢幕',
-        ].join('・'), false);
+        return ('LINE ${onOff(settings.lineNotify)}', false);
       case SettingsPage.tools:
         final keys = (ParkingConfig.instance.hasCredentials ? 1 : 0) + (cfg.hasKey ? 1 : 0);
         final up = AppUpdater.instance.state.value.phase == UpdatePhase.available;
@@ -1634,9 +1669,17 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
             control: const Icon(Icons.chevron_right), onTap: () => showParkingSettings(context)),
         ];
 
-      // ── ⑤ 離開 App 時（懸浮窗＋背景執行）──
+      // ── ⑤ 當啟動或離開APP時（打開 App 時＋懸浮窗＋背景執行）──
+      // 2026-12-25 依使用者：「打開 App 時」兩項從原「通知與啟動」移來，放最前面；
+      // 再依使用者分上下兩層（層標題＋分隔線）：上層「啟動 App 時」、下層「離開 App 時」
       case SettingsPage.leaveApp:
         return [
+          const _Layer('啟動 App 時', Icons.login, first: true),
+          _switch(icon: const Icon(Icons.login), title: '自動進入 opview', status: '打開 App 時跳過主畫面', help: _helpAutoEnter,
+            value: settings.autoEnterOpview, onChanged: settings.setAutoEnterOpview),
+          _switch(icon: const Icon(Icons.fullscreen), title: '自動進入全螢幕', help: _helpAutoFullscreen,
+            value: settings.autoFullscreen, onChanged: settings.setAutoFullscreen),
+          const _Layer('離開 App 時', Icons.open_in_new),
           const _Section('懸浮窗'),
           _switch(icon: const Icon(Icons.gps_fixed), title: '啟用懸浮窗', help: _helpFloat,
             // 只有確定未允許（查詢結果 false）才警告；還沒查到（null）照一般顯示
@@ -1681,7 +1724,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
       case SettingsPage.assistant:
         return [_GeminiPage(onOpenKeys: () => _go(SettingsPage.tools))];
 
-      // ── ⑦ 通知與啟動 ──
+      // ── ⑦ Line通知顯示（2026-12-25 原「通知與啟動」，只剩 LINE 通知）──
       case SettingsPage.notify:
         return [
           const _Section('通知'),
@@ -1693,11 +1736,6 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
                 await _askNotificationAccess(context);
               }
             }),
-          const _Section('打開 App 時'),
-          _switch(icon: const Icon(Icons.login), title: '自動進入 opview', status: '打開 App 時跳過主畫面', help: _helpAutoEnter,
-            value: settings.autoEnterOpview, onChanged: settings.setAutoEnterOpview),
-          _switch(icon: const Icon(Icons.fullscreen), title: '自動進入全螢幕', help: _helpAutoFullscreen,
-            value: settings.autoFullscreen, onChanged: settings.setAutoFullscreen),
         ];
 
       // ── ⑧ 帳號與工具 ──
