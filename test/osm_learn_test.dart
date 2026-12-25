@@ -203,7 +203,8 @@ void main() {
     e.reset();
     e.onGps(25.0, 121.5, 5, 0, 0, speedMs: 10);
     expect(e.speedScale, 1.04);
-    expect(e.speedScaleSigma, closeTo(0.015, 1e-9));
+    // 初始化會補 GPS 延遲（0.4 秒）推到現在，標準差跟著略增（0.0150 → 0.0151）
+    expect(e.speedScaleSigma, closeTo(0.015, 2e-4));
     expect(e.extraLagSec, 0.4);
     final d = VehicleEkf()..reset();
     d.onGps(25.0, 121.5, 5, 0, 0, speedMs: 10);
