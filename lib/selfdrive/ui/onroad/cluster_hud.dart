@@ -361,7 +361,7 @@ Rect clusterCameraRect(LandscapeHud style, Size size) {
     LandscapeHud.bmw => Rect.fromLTRB(u * .31, h * .075, w - u * .31, h * .86),
     LandscapeHud.benz => Rect.fromLTRB(g.left.dx + g.r * .85, h * .215, g.right.dx - g.r * .85, h * .845),
     LandscapeHud.lambo => LamboGeometry(size).cameraRect, // 寶石形的外接矩形（ClusterHudView 用寶石輪廓裁切）
-    LandscapeHud.off => Offset.zero & size,
+    LandscapeHud.off || LandscapeHud.split => Offset.zero & size,
   };
 }
 

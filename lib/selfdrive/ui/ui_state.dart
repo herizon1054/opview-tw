@@ -383,14 +383,15 @@ class UIState extends ChangeNotifier {
   /// 原版介面沒有路況卡：碰撞注意 > 車速驟降 > TDX 事件都在警示列。[portrait] 保留給呼叫端，目前兩個方向相同。
   /// 巡航解除兩種介面都在警示列（碰撞注意之後）。
   /// Auto Hold 自動煞車維持中（v2.0.9）：所有介面都在警示列（巡航解除之後），儀表介面 / 原版介面 / 四種橫向 HUD 都看得到。
-  ({String text, bool collision, bool warn, bool disengage, bool hold}) eventBannerFor({required bool portrait}) {
+  /// [modern]：道路畫面實際用的介面（橫向「混合」一律原版介面）；不給 = 照「介面樣式」。
+  ({String text, bool collision, bool warn, bool disengage, bool hold}) eventBannerFor({required bool portrait, bool? modern}) {
     final c = collisionText;
     if (c.isNotEmpty) return (text: c, collision: true, warn: false, disengage: false, hold: false);
     final off = disengageText;
     if (off.isNotEmpty) return (text: off, collision: false, warn: false, disengage: true, hold: false);
     final h = autoHoldTextFor(portrait: portrait);
     if (h.isNotEmpty) return (text: h, collision: false, warn: false, disengage: false, hold: true);
-    if (modernOverlay) return (text: '', collision: false, warn: false, disengage: false, hold: false);
+    if (modern ?? modernOverlay) return (text: '', collision: false, warn: false, disengage: false, hold: false);
     final d = tdxDropText;
     if (d.isNotEmpty) return (text: d, collision: false, warn: true, disengage: false, hold: false);
     return (text: isConnected ? tdxEventText : '', collision: false, warn: false, disengage: false, hold: false);

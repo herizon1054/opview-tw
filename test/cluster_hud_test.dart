@@ -112,13 +112,14 @@ void main() {
     expect(clusterGear('unknown'), '-');
   });
 
-  test('cycleLandscapeHud goes off → jimmy → bmw → benz → lambo → off', () {
+  test('cycleLandscapeHud goes off → jimmy → bmw → benz → lambo → split → off', () {
     final settings = ViewerSettings();
     expect(settings.landscapeHud, LandscapeHud.off);
     expect(settings.cycleLandscapeHud(), LandscapeHud.jimmy);
     expect(settings.cycleLandscapeHud(), LandscapeHud.bmw);
     expect(settings.cycleLandscapeHud(), LandscapeHud.benz);
     expect(settings.cycleLandscapeHud(), LandscapeHud.lambo);
+    expect(settings.cycleLandscapeHud(), LandscapeHud.split);
     expect(settings.cycleLandscapeHud(), LandscapeHud.off);
     settings.dispose();
   });

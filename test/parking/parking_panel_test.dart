@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opview/selfdrive/ui/onroad/portrait_panel.dart';
 import 'package:opview/selfdrive/ui/onroad/parking_panel.dart';
+import 'package:opview/selfdrive/ui/onroad/offline_map_view.dart';
 import 'package:opview/selfdrive/ui/onroad/dashboard_hud.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/services/parking/parking_config.dart';
@@ -17,17 +18,17 @@ void main() {
           (call) async => null,
         );
   });
-  // (高度, LINE 開關, LINE 有訊息, 停車查詢開啟, 應顯示停車面板, 應顯示 LINE)
-  // v21：LINE 與停車共用剩餘高度，任一方沒有內容時另一方補滿；上方徽章列移除、卡片變矮
+  // (高度, LINE 開關, LINE 有訊息, 停車查詢開啟, 應顯示停車按鈕, 應顯示 LINE)
+  // 2026-12-26：停車平常只有一顆查詢按鈕，點了才展開
   for (final (height, line, msg, parkingOn, showParking, showLine) in [
-    (160.0, false, false, true, false, false),
+    (160.0, false, false, true, true, false),
     (300.0, false, false, true, true, false),
     (500.0, false, false, true, true, false),
-    (160.0, true, false, true, false, false), // 卡片以 LINE 兩行預留計算後，停車放不下 100
+    (160.0, true, false, true, true, false),
     (500.0, true, false, true, true, false),
-    (500.0, true, false, false, false, false), // 開 LINE、停車關閉 → 不顯示停車面板
-    (500.0, true, true, true, true, true), // 兩者共用：停車沒查詢 → 精簡版 90，LINE 拿其餘
-    (300.0, true, true, true, true, true), // 精簡版停車 90 + LINE 約 94（兩行以上）
+    (500.0, true, false, false, false, false), // 停車關閉 → 不顯示
+    (500.0, true, true, true, true, true), // 按鈕 48，LINE 拿其餘
+    (300.0, true, true, true, true, true),
     (500.0, true, true, false, false, true), // 停車關閉 → LINE 補滿
   ]) {
     testWidgets('portrait panel $height (LINE $line msg $msg, parking $parkingOn) fits and disposes timer', (
@@ -69,35 +70,55 @@ void main() {
     });
   }
 
-  test('splitRest: idle parking shrinks to the compact bar; active parking leaves LINE two lines', () {
-    const idle = ParkingPanel.idleHeight, two = PortraitPanel.lineMinH;
-    (double, double) split(double rest, {bool line = true, bool msg = true, bool on = true, bool active = false}) =>
-        PortraitPanel.splitRest(rest, lineEnabled: line, hasMessages: msg, parkingOn: on, parkingActive: active);
-    // LINE 沒訊息：停車全拿（LINE 開著但停車關閉 → 都不顯示）
-    expect(split(300, msg: false), (0.0, 300.0));
-    expect(split(300, msg: false, on: false), (0.0, 0.0));
-    expect(split(300, line: false, msg: false), (0.0, 300.0));
-    // LINE 有訊息、停車關閉：LINE 全拿
-    expect(split(300, on: false), (300.0, 0.0));
-    // 沒查詢：停車精簡版，LINE 拿其餘
-    expect(split(300), (300 - idle - 8, idle));
-    // 精簡版放不下時只顯示 LINE
-    expect(split(idle + 8 + two - 1), (idle + 8 + two - 1, 0.0));
-    // 查詢中 / 有結果：LINE 只留兩行，停車拿其餘
-    expect(split(300, active: true), (two, 300 - two - 8));
-    // 停車放不下 100 時 LINE 讓出
-    expect(split(two + 8 + 99, active: true), (0.0, two + 8 + 99));
+  test('splitRest: collapsed parking is one button, the map takes the rest', () {
+    const btn = ParkingPanel.buttonHeight, two = PortraitPanel.lineMinH, mb = PortraitPanel.mapBottom;
+    const mapMin = OfflineMapView.minHeight;
+    ({double parking, double line, double map}) split(double rest, {bool msg = false, bool on = true,
+        bool active = false, bool map = true, double want = two}) => PortraitPanel.splitRest(rest,
+            hasMessages: msg, parkingOn: on, parkingActive: active, mapOn: map, lineWant: want);
+    // 收合：按鈕 + 地圖；停車關閉：全部給地圖；地圖關閉：只有按鈕
+    expect(split(400), (parking: btn, line: 0.0, map: 400 - btn - 8 - mb));
+    expect(split(400, on: false), (parking: 0.0, line: 0.0, map: 400 - mb));
+    expect(split(400, map: false), (parking: btn, line: 0.0, map: 0.0));
+    // LINE 依內容高度，其餘給地圖；太長時地圖保留最小高度；沒有地圖時 LINE 全拿
+    expect(split(400, msg: true, want: 100), (parking: btn, line: 100.0, map: 400 - btn - 8 - 100 - 8 - mb));
+    expect(split(400, msg: true, want: 999).map, closeTo(mapMin, 1e-6));
+    expect(split(300, msg: true, map: false), (parking: btn, line: 300 - btn - 8, map: 0.0));
+    // 放不下地圖：LINE 拿剩下的；連兩行都放不下時按鈕讓出
+    expect(split(200, msg: true), (parking: btn, line: 200 - btn - 8, map: 0.0));
+    expect(split(btn + 8 + two - 1, msg: true, map: false), (parking: 0.0, line: btn + 8 + two - 1, map: 0.0));
+    // 展開：夠高時和地圖並存，不夠時地圖先讓出；LINE 只留兩行
+    final open = split(420, active: true);
+    expect(open.parking, closeTo(231, 1e-6));
+    expect(open.parking + 8 + open.map + mb, closeTo(420, 1e-6));
+    expect(split(300, active: true), (parking: 300.0, line: 0.0, map: 0.0));
+    expect(split(300, active: true, msg: true, map: false), (parking: 300 - two - 8, line: two, map: 0.0));
+    expect(split(two + 8 + 99, active: true, msg: true, map: false), (parking: two + 8 + 99, line: 0.0, map: 0.0));
+    // 任何高度都不超出、不為負
+    for (var h = 0.0; h < 700; h += 7) {
+      for (final msg in [true, false]) { for (final active in [true, false]) { for (final map in [true, false]) {
+        final s = split(h, msg: msg, active: active, map: map, want: 150);
+        final parts = [s.parking, s.line, if (s.map > 0) s.map + mb].where((x) => x > 0).toList();
+        expect(parts.fold<double>(0, (a, b) => a + b) + (parts.isEmpty ? 0 : (parts.length - 1) * 8), lessThanOrEqualTo(h + 1e-6));
+        expect([s.parking, s.line, s.map].every((x) => x >= 0), isTrue);
+      }}}
+    }
   });
 
-  testWidgets('idle parking panel compact bar (90) fits without overflow', (tester) async {
+  testWidgets('collapsed: only the query button; without a key it opens the parking settings', (tester) async {
     ParkingConfig.instance.enabled = true;
     await tester.pumpWidget(MaterialApp(theme: ThemeData.dark(), home: Scaffold(body: Center(
-      child: SizedBox(width: 358, height: ParkingPanel.idleHeight,
+      child: SizedBox(width: 358, height: ParkingPanel.buttonHeight,
         child: ParkingPanel(state: UIState(), stale: true))))));
     await tester.pump();
     expect(tester.takeException(), isNull);
-    expect(find.textContaining('請先設定 TDX 金鑰'), findsWidgets);
+    expect(find.byIcon(Icons.settings_outlined), findsNothing);
+    expect(find.textContaining('按上方按鈕'), findsNothing);
     expect(ParkingPanel.active.value, isFalse);
+    await tester.tap(find.text('請先設定 TDX 金鑰'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(Dialog).evaluate().length + find.byType(AlertDialog).evaluate().length, greaterThan(0));
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 16));
   });
@@ -134,7 +155,6 @@ void main() {
     await tester.pump();
     expect(tester.takeException(), isNull);
     expect(find.byType(DashboardCard), findsNothing);
-    // 有卡片時 160 高放不下停車面板（見上方矩陣）；無卡片時停車面板補滿
     expect(find.textContaining('請先設定 TDX 金鑰'), findsWidgets);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 16));

@@ -7,9 +7,9 @@
 //   │                                                  │     顯示設定開啟 Gemini 語音助理時才出現，按鈕本身顯示處理狀態
 //   │   （v21 移除上方徽章列：ENGAGED / 資料中斷 / EXPERIMENTAL / opview）│
 //   │ 路況卡：前方車速＋國道回堵＋車道車速（TdxRouteCard）│  ← 有 TDX 資料才顯示（橫向同一張卡，在左上角）
+//   │ 停車查詢按鈕（2026-12-26）                        │  ← 平常只有按鈕，點了才展開結果；在 LINE 上方，訊息出現時按鈕不會移動
 //   │ LINE 通知（每則 30 秒）                          │  ← 有訊息才出現
-//   │ 附近停車場與空位（按鈕與結果）                    │  ← 與 LINE 共用剩餘高度，任一方消失另一方補滿；
-//   │                                                  │     沒查詢時縮成精簡版，查詢中 / 有結果時 LINE 只留兩行
+//   │ 離線地圖（2026-12-26，顯示設定可關）              │  ← 剩下的空間；停車展開後放不下時暫時不顯示
 //   └ （comma 事件 / alert 改顯示在道路畫面底部，見 AugmentedRoadView）┘
 //
 // 2026-11-12 版面統一：警示列（碰撞注意 / 車速驟降 / TDX 事件）改疊在道路畫面上方，與橫向相同，
@@ -30,6 +30,8 @@ import 'package:opview/services/debug_link.dart';
 import 'assistant_overlay.dart' show VoiceAssistantButton;
 import 'package:opview/services/line_notifications.dart';
 import 'package:opview/services/parking/parking_config.dart';
+import 'package:opview/services/viewer_settings.dart';
+import 'offline_map_view.dart';
 
 class PortraitPanel extends StatelessWidget {
   final UIState state;
@@ -49,6 +51,8 @@ class PortraitPanel extends StatelessWidget {
   final bool debugMode;
   /// 專業模式：裝置狀態、除錯區塊各自開關（顯示設定「專業模式」）
   final bool showDevice, showDebugBlock;
+  /// 不是 null = 下方剩餘空間顯示離線地圖（專業除錯模式時不顯示）
+  final ViewerSettings? mapSettings;
   const PortraitPanel({
     super.key,
     required this.state,
@@ -61,6 +65,7 @@ class PortraitPanel extends StatelessWidget {
     this.debugMode = false,
     this.showDevice = true,
     this.showDebugBlock = true,
+    this.mapSettings,
   });
 
   /// 除錯區塊最小高度（不到就不顯示）
@@ -80,13 +85,15 @@ class PortraitPanel extends StatelessWidget {
   static const double lineFont = 14 * fontZoom, lineHeight = 1.3, lineMsgGap = 6;
   // v21：LINE 區不再有標題列（「LINE · N 則」改為貼在上邊框的小標籤），上下內距 6
   static const double lineRowH = lineFont * lineHeight, linePadV = 6, lineChrome = 2 * linePadV + 2;
-  // LINE 最小高度（兩行）：停車查詢使用中時 LINE 只留這麼多
+  // LINE 最小高度（兩行）：停車展開時 LINE 只留這麼多
   // 「LINE · N 則」標籤往上凸出 8 px：LINE 欄上方多留 lineTagSpace，標籤不會頂到上方的卡片 / TDX 列
   static const double lineTagSpace = 6;
   static const double lineMinH = lineTagSpace + lineChrome + 2 * lineRowH;
   static const lineGreen = Color(0xFF06C755);
-  // 停車面板（完整版）最小高度；沒查詢時改用精簡版 ParkingPanel.idleHeight
-  static const double parkingMinH = 100;
+  // 停車展開的最小高度；和地圖並存時至少 parkingListMinH（看得到兩筆以上），放不下就先不顯示地圖
+  static const double parkingMinH = 100, parkingListMinH = 220;
+  /// 地圖外框與操作列之間多留的間距（加上原本的 2 = 8，和上方間距一致）
+  static const double mapBottom = 6;
 
   static const double pad = 16, gap = 12;
   static const double badgeH = 26;
@@ -102,40 +109,44 @@ class PortraitPanel extends StatelessWidget {
   // v21：卡片實際高度為內容高度的 80%（字級不變，只縮上下留白），約 113 → 90
   static const double cardBoxTrim = .8;
 
-  /// 下方剩餘高度分給 LINE 與停車面板（各自上方間距 8 已算在內），回傳 (LINE 高, 停車高)；0 = 不顯示。
-  ///   LINE 沒有訊息（或沒開）：停車面板全拿；開了 LINE 但停車查詢關閉 → 都不顯示
-  ///   LINE 有訊息、停車關閉：LINE 全拿
-  ///   LINE 有訊息、停車沒在用（沒查詢）：停車縮成精簡版 ParkingPanel.idleHeight，LINE 拿其餘；
-  ///     LINE 連兩行都放不下時只顯示 LINE
-  ///   LINE 有訊息、停車使用中（查詢中 / 有結果）：LINE 只留兩行，停車拿其餘（至少 parkingMinH）；
-  ///     停車放不下時 LINE 讓出，只顯示停車
-  static (double, double) splitRest(double rest, {required bool lineEnabled, required bool hasMessages,
-      required bool parkingOn, required bool parkingActive}) {
-    if (!hasMessages) {
-      if (lineEnabled && !parkingOn) return (0, 0);
-      return (0, rest >= parkingMinH ? rest : 0);
+  /// 下方剩餘高度分給 停車 → LINE → 地圖（由上而下，區塊之間 8；第一塊的上方間距已算在 [rest] 外）；0 = 不顯示。
+  ///   停車收合：只有按鈕（ParkingPanel.buttonHeight）；停車關閉：不顯示
+  ///   停車展開：和地圖並存（停車約 55%、至少 parkingListMinH）；放不下時地圖先讓出；LINE 只留兩行，再放不下 LINE 也讓出
+  ///   LINE：有地圖時依訊息長度 [lineWant]（至少兩行），其餘給地圖；沒有地圖時全拿；連兩行都放不下時停車按鈕讓出
+  ///   地圖：拿最後剩下的空間，不到 OfflineMapView.minHeight 就不顯示
+  static ({double parking, double line, double map}) splitRest(double rest, {required bool hasMessages,
+      required bool parkingOn, required bool parkingActive, bool mapOn = false, double lineWant = lineMinH}) {
+    const between = 8.0, mapNeed = OfflineMapView.minHeight + mapBottom;
+    if (parkingOn && parkingActive && rest >= parkingMinH) {
+      final line = hasMessages && rest - lineMinH - between >= parkingMinH ? lineMinH : 0.0;
+      final room = line > 0 ? rest - line - between : rest;
+      final most = room - between - mapNeed; // 地圖也放得下時，停車最多這麼高
+      if (!mapOn || most < parkingListMinH) return (parking: room, line: line, map: 0);
+      final parking = math.min(most, math.max(parkingListMinH, room * .55));
+      return (parking: parking, line: line, map: room - between - parking - mapBottom);
     }
-    if (!parkingOn) return (rest >= lineMinH ? rest : 0, 0);
-    if (parkingActive) {
-      final parking = rest - lineMinH - 8;
-      if (parking >= parkingMinH) return (lineMinH, parking);
-      return (0, rest >= parkingMinH ? rest : 0);
+    var parking = parkingOn && rest >= ParkingPanel.buttonHeight ? ParkingPanel.buttonHeight : 0.0;
+    var room = parking > 0 ? rest - parking - between : rest;
+    var line = 0.0;
+    if (hasMessages) {
+      if (room < lineMinH && rest >= lineMinH) { parking = 0; room = rest; }
+      if (room >= lineMinH) {
+        final most = room - between - mapNeed; // 地圖也放得下時，LINE 最多這麼高
+        line = mapOn && most >= lineMinH ? lineWant.clamp(lineMinH, most).toDouble() : room;
+        room -= line + between;
+      }
     }
-    final line = rest - ParkingPanel.idleHeight - 8;
-    if (line >= lineMinH) return (line, ParkingPanel.idleHeight);
-    return (rest >= lineMinH ? rest : 0, 0);
+    return (parking: parking, line: line, map: mapOn && room >= mapNeed - .01 ? room - mapBottom : 0); // .01：浮點誤差
   }
 
   static String congestionLabel(String c) => tdxCongestionLabel(c);
 
   @override
-  Widget build(BuildContext context) => lineEnabled
-      // LINE 訊息出現 / 消失、停車查詢開關：重新分配下方空間（不等儀表節流）
-      ? ListenableBuilder(
-          listenable: Listenable.merge([LineNotifications.instance, ParkingConfig.instance, ParkingPanel.active]),
-          builder: (context, _) => _layout(),
-        )
-      : _layout();
+  Widget build(BuildContext context) => ListenableBuilder(
+    // 停車展開 / 收合、LINE 訊息出現 / 消失、停車查詢開關：重新分配下方空間（不等儀表節流）
+    listenable: Listenable.merge([if (lineEnabled) LineNotifications.instance, ParkingConfig.instance, ParkingPanel.active]),
+    builder: (context, _) => _layout(),
+  );
 
   Widget _layout() => LayoutBuilder(
     builder: (context, box) {
@@ -169,7 +180,7 @@ class PortraitPanel extends StatelessWidget {
           (box.maxHeight - fixed) / cardBoxTrim,
         ),
       );
-      // 「無卡片」：卡片與兩側方向燈不顯示，空間全部讓給下方 LINE / 停車
+      // 「無卡片」：卡片與兩側方向燈不顯示，空間全部讓給下方 停車 / LINE / 地圖
       final showCard = !debugMode && modern && !state.hideHudCard && cardH >= cardMinH;
       final cardBoxH = cardH * cardBoxTrim;
 
@@ -179,15 +190,18 @@ class PortraitPanel extends StatelessWidget {
           (voiceH > 0 ? voiceH + gap : 0) +
           (showCard ? cardBoxH : 0) +
           (routeH > 0 ? gap + routeH : 0);
-      // 下方剩餘高度：LINE 與停車共用（各自上方間距 8，底部留 2），分配規則見 splitRest
+      // 下方剩餘高度：停車、LINE、地圖共用（各自上方間距 8，底部留 2），分配規則見 splitRest
       // 2026-12-13 使用者要求：車位查詢區塊下緣貼近操作列的 LIVE / OFFLINE（底部 8 → 2）
       final rest = math.max(0.0, box.maxHeight - used - 10);
-      // 專業除錯模式：LINE、停車查詢都不顯示，剩餘空間給除錯區塊
-      final (lineH, parkingH) = debugMode ? (0.0, 0.0) : splitRest(rest,
-          lineEnabled: lineEnabled,
-          hasMessages: lineEnabled && LineNotifications.instance.messages.isNotEmpty,
+      // 專業除錯模式：停車、LINE、地圖都不顯示，剩餘空間給除錯區塊
+      final msgs = lineEnabled ? LineNotifications.instance.messages : const <LineMessage>[];
+      final (:parking, :line, :map) = debugMode ? (parking: 0.0, line: 0.0, map: 0.0) : splitRest(rest,
+          hasMessages: msgs.isNotEmpty,
           parkingOn: ParkingConfig.instance.enabled,
-          parkingActive: ParkingPanel.active.value);
+          parkingActive: ParkingPanel.active.value,
+          mapOn: mapSettings != null,
+          lineWant: mapSettings == null || msgs.isEmpty ? lineMinH
+              : _lineWant(msgs, w - 2 * pad, MediaQuery.textScalerOf(context)));
       // 專業除錯模式：裝置狀態區塊（固定高度）在上、除錯區塊拿其餘；空間不夠時只留除錯區塊
       final needForDebug = showDebugBlock ? 8 + debugMinH : 0.0;
       final devH = debugMode && showDevice && rest >= DeviceStatusBars.height + needForDebug
@@ -223,24 +237,29 @@ class PortraitPanel extends StatelessWidget {
               SizedBox(key: const ValueKey('route'), height: routeH,
                   child: TdxRouteCard(state: state, scale: fontZoom, withAlerts: true)),
             ],
-            if (lineH > 0) ...[
+            // 停車：收合時只有查詢按鈕；加 key：LINE、地圖出現 / 消失時保留查詢結果與倒數狀態
+            if (parking > 0) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                key: const ValueKey('parking'),
+                height: parking,
+                child: ParkingPanel(state: state, stale: stale),
+              ),
+            ],
+            if (line > 0) ...[
               const SizedBox(height: 8),
               // LINE：純顯示，不攔截觸控
               SizedBox(
                 key: const ValueKey('line'),
-                height: lineH,
+                height: line,
                 child: Padding(padding: const EdgeInsets.only(top: lineTagSpace),
-                  child: IgnorePointer(child: _lineBox(LineNotifications.instance.messages))),
+                  child: IgnorePointer(child: _lineBox(msgs))),
               ),
             ],
-            // 停車面板加 key：LINE 區出現 / 消失時保留查詢結果與倒數狀態
-            if (parkingH > 0) ...[
+            if (map > 0) ...[
               const SizedBox(height: 8),
-              SizedBox(
-                key: const ValueKey('parking'),
-                height: parkingH,
-                child: ParkingPanel(state: state, stale: stale),
-              ),
+              SizedBox(key: const ValueKey('map'), height: map,
+                  child: OfflineMapView(settings: mapSettings!, classic: !modern)),
             ],
             // 專業除錯模式：裝置狀態（CPU 溫度 / RAM / 風扇 / 磁碟剩餘）
             if (devH > 0) ...[
@@ -370,6 +389,26 @@ class PortraitPanel extends StatelessWidget {
     );
   }
 
+  // 每行高度鎖定（含 emoji 的行不會被撐高），算出的行數與實際畫出來一致
+  static const _lineStrut = StrutStyle(fontSize: lineFont, height: lineHeight, forceStrutHeight: true);
+
+  /// 一則訊息完整顯示需要的行數
+  static int _linesOf(TextSpan span, double width, TextScaler scaler) {
+    final tp = TextPainter(text: TextSpan(style: const TextStyle(fontSize: lineFont, height: lineHeight), children: [span]),
+        strutStyle: _lineStrut, textDirection: TextDirection.ltr, textScaler: scaler)..layout(maxWidth: width);
+    final n = tp.computeLineMetrics().length;
+    tp.dispose();
+    return n;
+  }
+
+  /// 全部訊息都完整顯示需要的 LINE 區高度（和地圖共用空間時用）；[width] = 資訊區內寬，扣左右內距 14 與邊框 1
+  double _lineWant(List<LineMessage> msgs, double width, TextScaler scaler) {
+    final rowH = scaler.scale(lineFont) * lineHeight;
+    var h = lineTagSpace + lineChrome + (msgs.length - 1) * lineMsgGap;
+    for (final m in msgs) { h += _linesOf(_lineSpan(m), width - 30, scaler) * rowH; }
+    return h;
+  }
+
   /// LINE 通知：新的在上，每則 30 秒後自動消失。
   /// 行數依剩餘高度自動決定：最新一則優先，能完整顯示就完整顯示，放不下才截斷（至少兩行）；
   /// 較舊的訊息用剩下的行數，連一行都放不下就不顯示。
@@ -382,8 +421,6 @@ class PortraitPanel extends StatelessWidget {
         child: LayoutBuilder(builder: (context, box) {
           final scaler = MediaQuery.textScalerOf(context);
           final lineH = scaler.scale(lineFont) * lineHeight;
-          // 每行高度鎖定（含 emoji 的行不會被撐高），算出的行數與實際畫出來一致
-          const strut = StrutStyle(fontSize: lineFont, height: lineHeight, forceStrutHeight: true);
           // 以像素計算剩餘空間：訊息間距只扣 lineMsgGap（原本每個間距算成一整行，
           // 3 則訊息會浪費 2 行、最後一則被提早截斷）；+0.5 px 容差避免浮點誤差少算一行
           var leftPx = box.maxHeight + .5;
@@ -395,15 +432,12 @@ class PortraitPanel extends StatelessWidget {
             final span = _lineSpan(msgs[i]);
             final style = TextStyle(fontSize: lineFont, height: lineHeight,
                 color: i == 0 ? Colors.white : Colors.white60);
-            final tp = TextPainter(text: TextSpan(style: style, children: [span]), strutStyle: strut,
-                textDirection: TextDirection.ltr, textScaler: scaler)..layout(maxWidth: box.maxWidth);
-            final need = tp.computeLineMetrics().length;
-            tp.dispose();
+            final need = _linesOf(span, box.maxWidth, scaler);
             // 最新一則優先，能完整顯示就完整顯示；其餘用剩下的行數
             final lines = math.min(need, avail);
             children.add(Padding(padding: EdgeInsets.only(top: gapPx),
               child: Text.rich(span, maxLines: lines, overflow: TextOverflow.ellipsis, style: style,
-                  strutStyle: strut)));
+                  strutStyle: _lineStrut)));
             leftPx -= gapPx + lines * lineH;
           }
           return ClipRect(child: SingleChildScrollView(physics: const NeverScrollableScrollPhysics(),

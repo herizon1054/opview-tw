@@ -6,6 +6,7 @@ import 'package:opview/services/osm/osm_update.dart' show tlOsmRepoDefault, OsmU
 import 'package:shared_preferences/shared_preferences.dart';
 import 'viewer_system.dart' as system;
 import 'alert_sound.dart';
+import 'package:opview/services/offline_map.dart' show OfflineMap;
 import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/selfdrive/ui/op_look.dart';
 
@@ -13,9 +14,10 @@ enum ViewerLayout { dashboard, classic, detailed }
 
 /// 橫向 HUD 樣式（2026-11-19）：只在橫向、非子母畫面時套用，直向不受影響。
 ///   off：照「介面樣式」（儀表 / 原版）；jimmy：吉米（GIF 參考的 9.2 吋 cluster）；
-///   bmw：BMW 經典（Live Cockpit 六角錶框）；benz：賓士經典（雙圓錶）。
+///   bmw：BMW 經典（Live Cockpit 六角錶框）；benz：賓士經典（雙圓錶）；lambo：藍寶堅尼；
+///   split：混合（行車畫面與離線地圖並排，2026-12-26 由 herizon1054/opview 移植；只有 Android）。
 /// 三種樣式中央都是相機畫面（不畫 3D 視圖），前車 / 視覺目標以投影方式標記。
-enum LandscapeHud { off, jimmy, bmw, benz, lambo }
+enum LandscapeHud { off, jimmy, bmw, benz, lambo, split }
 
 String landscapeHudLabel(LandscapeHud h) => switch (h) {
   LandscapeHud.off => '關閉',
@@ -23,6 +25,7 @@ String landscapeHudLabel(LandscapeHud h) => switch (h) {
   LandscapeHud.bmw => 'BMW 經典',
   LandscapeHud.benz => '賓士經典',
   LandscapeHud.lambo => '藍寶堅尼',
+  LandscapeHud.split => '混合',
 };
 
 /// 側欄按鈕用的短名稱
@@ -32,6 +35,7 @@ String landscapeHudShort(LandscapeHud h) => switch (h) {
   LandscapeHud.bmw => 'BMW',
   LandscapeHud.benz => '賓士',
   LandscapeHud.lambo => '藍寶',
+  LandscapeHud.split => '混合',
 };
 
 /// 開發者選項（測試模式、TDX 測試模式）是否顯示：在顯示設定「關於 opview」連點三下切換。
@@ -97,6 +101,10 @@ class ViewerSettings extends ChangeNotifier {
   bool lineNotify = false; // 直向下方顯示 LINE 通知（需通知存取權）
   bool rainbowPath = false; // 彩虹模式：儀表介面的行駛路徑改為流動彩虹色
   bool hideHudCard = false; // 儀表介面不顯示儀表卡片（直向空間讓給 LINE / 停車）
+  /// 直向：下方空間顯示離線地圖（2026-12-26，offline_map_view.dart）。沒存過設定時 [load] 會設成開啟
+  bool mapEnabled = false;
+  bool splitSwapped = false; // 橫向混合：true = 左地圖、右行車畫面
+  bool mapHeadingUp = true; // 離線地圖：車頭朝上（false = 北方朝上）
   bool tdxDropBeep = true; // 國道車速驟降提醒（TDX：前方 2 公里內回堵，且比本車慢 40 km/h 以上）
   bool tdxVoice = false; // TDX 語音播報（v2.0.11）：路況事件、回堵；開啟時車速驟降也改用語音
   bool disengageAlert = false; // 巡航解除提示（預設關閉，2026-11-14）：行駛中 openpilot 從啟用變成未啟用 → 滴滴兩聲 + 警示列「巡航解除」2 秒
@@ -175,6 +183,9 @@ class ViewerSettings extends ChangeNotifier {
     lineNotify = prefs.getBool('viewer_line_notify') ?? false;
     rainbowPath = prefs.getBool('viewer_rainbow_path') ?? false;
     hideHudCard = prefs.getBool('viewer_hide_hud_card') ?? false;
+    mapEnabled = prefs.getBool('viewer_map') ?? true;
+    mapHeadingUp = prefs.getBool('viewer_map_heading_up') ?? true;
+    splitSwapped = prefs.getBool('viewer_split_swapped') ?? false;
     proximityAlert = prefs.getBool('viewer_proximity_alert') ?? false;
     autoHoldButton = prefs.getBool('viewer_auto_hold_button') ?? false;
     final ahs = prefs.getString('viewer_auto_hold_sound');
@@ -258,9 +269,10 @@ class ViewerSettings extends ChangeNotifier {
   void setObjectDetection(bool value) {
     objectDetection = value; _prefs?.setBool('viewer_object_detection', value); notifyListeners();
   }
-  /// 側欄「HUD」按鈕 / 雙擊 HUD：關閉 → 吉米 → BMW 經典 → 賓士經典 → 關閉
+  /// 側欄「HUD」按鈕 / 雙擊 HUD：關閉 → 吉米 → BMW 經典 → 賓士經典 → 藍寶堅尼 → 混合 → 關閉
   LandscapeHud cycleLandscapeHud() {
-    final next = LandscapeHud.values[(landscapeHud.index + 1) % LandscapeHud.values.length];
+    var next = LandscapeHud.values[(landscapeHud.index + 1) % LandscapeHud.values.length];
+    if (next == LandscapeHud.split && !OfflineMap.supported) next = LandscapeHud.off;
     setLandscapeHud(next);
     return next;
   }
@@ -275,6 +287,15 @@ class ViewerSettings extends ChangeNotifier {
   }
   void setHideHudCard(bool value) {
     hideHudCard = value; _prefs?.setBool('viewer_hide_hud_card', value); notifyListeners();
+  }
+  void setMapEnabled(bool value) {
+    mapEnabled = value; _prefs?.setBool('viewer_map', value); notifyListeners();
+  }
+  void setSplitSwapped(bool value) {
+    splitSwapped = value; _prefs?.setBool('viewer_split_swapped', value); notifyListeners();
+  }
+  void setMapHeadingUp(bool value) {
+    mapHeadingUp = value; _prefs?.setBool('viewer_map_heading_up', value); notifyListeners();
   }
   void setTdxDropBeep(bool value) {
     tdxDropBeep = value; _prefs?.setBool('viewer_tdx_drop_beep', value); notifyListeners();

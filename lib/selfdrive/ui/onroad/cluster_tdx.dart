@@ -37,7 +37,7 @@ class ClusterTdxTheme {
     LandscapeHud.bmw => const ClusterTdxTheme(Color(0xE6121821), Color(0x99406A9E), Color(0xFF5B9BFF), 10),
     LandscapeHud.benz => const ClusterTdxTheme(Color(0xD9152238), Color(0xAA4C7FC9), Color(0xFF6FA8FF), 12),
     LandscapeHud.lambo => const ClusterTdxTheme(Color(0xE6141B2A), Color(0x995A6E8C), Color(0xFFFF2D2D), 10),
-    LandscapeHud.off => const ClusterTdxTheme(Color(0xD9000000), Color(0x55FFFFFF), Color(0xFF6FB5FF), 10),
+    LandscapeHud.off || LandscapeHud.split => const ClusterTdxTheme(Color(0xD9000000), Color(0x55FFFFFF), Color(0xFF6FB5FF), 10),
   };
 
   BoxDecoration get box => BoxDecoration(color: fill, borderRadius: BorderRadius.circular(radius),

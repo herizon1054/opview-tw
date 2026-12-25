@@ -21,6 +21,11 @@ void _registerLicenses() {
     yield LicenseEntryWithLineBreaks(['sunnypilot-carrot-cockpit-tw（追蹤器參考）'], mit);
     // 2026-12-13：介面字型 Outfit（opview 標誌、英文、數字）
     yield LicenseEntryWithLineBreaks(['Outfit（介面字型）'], await rootBundle.loadString('assets/licenses/Outfit_OFL.txt'));
+    // 離線地圖（2026-12-26）
+    yield const LicenseEntryWithLineBreaks(['OpenStreetMap（離線地圖資料）'],
+        'Map data © OpenStreetMap contributors, available under the Open Database License (ODbL) 1.0.\n\nhttps://www.openstreetmap.org/copyright\nhttps://opendatacommons.org/licenses/odbl/1-0/');
+    yield LicenseEntryWithLineBreaks(['MapLibre Native'], await rootBundle.loadString('assets/licenses/maplibre_BSD.txt'));
+    yield LicenseEntryWithLineBreaks(['Noto Sans（地圖英數字型）'], await rootBundle.loadString('assets/licenses/NotoSans_OFL.txt'));
     final apache = await rootBundle.loadString('assets/licenses/apache-2.0.txt');
     yield LicenseEntryWithLineBreaks(['EfficientDet-Lite0（Google MediaPipe）', 'LiteRT（Google）'], apache);
     // 2026-12-08：動態E2E模式-OSM判定的號誌 / 道路資料（GitHub opview-osm 每月更新）

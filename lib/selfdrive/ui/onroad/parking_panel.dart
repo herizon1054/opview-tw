@@ -20,12 +20,14 @@ class ParkingPanel extends StatefulWidget {
   final bool stale;
   const ParkingPanel({super.key, required this.state, required this.stale});
 
-  /// 停車面板是否「使用中」：查詢中或有查詢結果。直向資訊區依此分配 LINE / 停車高度
-  /// （沒使用時停車面板縮成 [idleHeight]，使用中 LINE 只留兩行）。
+  /// 停車面板是否展開。直向資訊區依此分配高度：收合時只有一顆查詢按鈕（[buttonHeight]），
+  /// 其他空間給地圖；點查詢按鈕才展開（2026-12-26 依使用者）。
   static final active = ValueNotifier<bool>(false);
 
-  /// 精簡版高度：內距 8 + 按鈕 48 + 間距 4 + 一行狀態（13 × 行高 1.43 ≈ 19）+ 內距 8 ≈ 87，留到 90
-  static const double idleHeight = 90;
+  /// 收合時的高度：只有查詢按鈕
+  static const double buttonHeight = 48;
+  /// 展開後內容放得下的最小高度（不到就只畫按鈕）
+  static const double minExpanded = 90;
   @override
   State<ParkingPanel> createState() => _ParkingPanelState();
 }
@@ -34,6 +36,8 @@ class _ParkingPanelState extends State<ParkingPanel>
     with WidgetsBindingObserver {
   final _config = ParkingConfig.instance;
   Timer? _timer;
+  /// 展開中（點了查詢按鈕）；收起後保留查詢結果，冷卻時間內再點可以直接看，不用重查
+  bool _open = false;
   bool _ready = false, _busy = false, _foreground = true, _clockBusy = false;
   int _generation = 0, _remaining = 0, _radius = 1000;
   String _message = '按下按鈕後查詢', _city = '';
@@ -123,6 +127,7 @@ class _ParkingPanelState extends State<ParkingPanel>
     }
     final gen = ++_generation;
     bool current() => mounted && gen == _generation && _foreground;
+    _setOpen(true);
     setState(() {
       _busy = true;
       _result = null;
@@ -201,26 +206,49 @@ class _ParkingPanelState extends State<ParkingPanel>
     }
   }
 
-  /// 收起查詢結果：回到精簡版（直向資訊區的空間還給 LINE）
-  void _closeResult() {
-    setState(() {
-      _result = null;
-      _message = '按下按鈕後查詢';
-    });
+  /// 展開 / 收合：同時通知直向資訊區重新分配高度（只從點擊呼叫，不在 build 裡）
+  void _setOpen(bool on) {
+    if (_open != on) setState(() => _open = on);
+    ParkingPanel.active.value = on;
   }
 
-  // 查詢中或有結果 → 使用中；變化時在這一幀畫完後通知直向資訊區重新分配高度
-  void _syncActive() {
-    final on = _busy || _result != null;
-    if (ParkingPanel.active.value == on) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) ParkingPanel.active.value = _busy || _result != null;
-    });
+  /// 收合時的查詢按鈕：沒設定金鑰 → 開啟停車設定；冷卻時間內有上次結果 → 直接展開
+  Widget _collapsedButton() {
+    final seconds = _remaining > 0;
+    final last = seconds && _result != null;
+    final noKey = !_config.hasCredentials;
+    final label = noKey
+        ? '請先設定 TDX 金鑰'
+        : last
+        ? '查看上次車位結果'
+        : _startup.busy
+        ? '更新位置資料…'
+        : seconds
+        ? '請等 $_remaining 秒'
+        : '查詢周遭車位';
+    return SizedBox(
+      height: ParkingPanel.buttonHeight,
+      child: FilledButton.icon(
+        onPressed: noKey
+            ? () => showParkingSettings(context)
+            : last
+            ? () => _setOpen(true)
+            : !_ready || !_config.enabled || _startup.busy || _busy || seconds
+            ? null
+            : _query,
+        icon: const Icon(Icons.local_parking, size: 26),
+        style: FilledButton.styleFrom(
+          textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        ),
+        label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
+    );
   }
 
   @override
   void dispose() {
-    // 面板移除時一併結束「使用中」，LINE 才拿得回空間
+    // 面板移除時一併收合，地圖 / LINE 才拿得回空間
     if (ParkingPanel.active.value) {
       WidgetsBinding.instance.addPostFrameCallback((_) => ParkingPanel.active.value = false);
     }
@@ -236,7 +264,9 @@ class _ParkingPanelState extends State<ParkingPanel>
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
-      _syncActive();
+      if (!_open || box.maxHeight < ParkingPanel.minExpanded) {
+        return Align(alignment: Alignment.topCenter, child: SizedBox(width: double.infinity, child: _collapsedButton()));
+      }
       final compact = box.maxHeight < 170;
       // Keep off-street locations; roadside rows need a positive vacancy count.
       // Match the display priority: cars first, then unclassified spaces.
@@ -303,10 +333,10 @@ class _ParkingPanelState extends State<ParkingPanel>
                       onPressed: _cancel,
                       icon: const Icon(Icons.close),
                     )
-                  else if (_result != null)
+                  else
                     IconButton(
-                      tooltip: '收起結果',
-                      onPressed: _closeResult,
+                      tooltip: '收起停車查詢',
+                      onPressed: () => _setOpen(false),
                       icon: const Icon(Icons.expand_less),
                     ),
                 ],

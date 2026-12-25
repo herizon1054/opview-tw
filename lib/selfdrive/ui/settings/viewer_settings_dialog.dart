@@ -15,7 +15,10 @@
 //   ・顏色跟隨「介面配色」；駕駛輔助固定警示色（assistWarnColor：琥珀，香檳金配色改橘紅）
 //   ・試聽結果、最近一次播報用 _resultLine，對齊上一列的名稱
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:opview/services/offline_map.dart';
 import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/services/object_detection.dart' show ObjectDetectionService;
 import 'package:opview/services/viewer_system.dart' as system;
@@ -23,6 +26,7 @@ import 'package:opview/services/app_log.dart';
 import 'op_settings_link.dart';
 import 'parking_settings_dialog.dart';
 import 'gemini_settings_dialog.dart';
+import 'map_regions.dart';
 import 'package:opview/services/assistant/gemini_config.dart';
 import 'package:opview/services/assistant/voice_assistant.dart';
 import 'package:opview/services/stop_go_alerts.dart';
@@ -71,7 +75,8 @@ const _helpLandscapeHud = '橫向時改用車用儀表風格的畫面，中央�
     '・吉米：左 SPEED、右 GEAR 兩塊斜切面板；上方巡航、前車距離、方向盤角度、跟車個性、GPU\n'
     '・BMW 經典：六角錶框；左車速刻度與 G 力，右加速 / 回收力道與 OP 裝置狀態卡；下角溫度與 CPU 小錶\n'
     '・賓士經典：雙圓錶；左車速與加速度小錶，右力道錶、溫度小錶與擋位；上方巡航 / 前車 / 跟車時距，下方狀態列\n'
-    '・藍寶堅尼：中央寶石形道路畫面（兩側尖角，長條螢幕拉長），外圈 0–10 刻度顯示力道；左車速與擋位；右 G 力錶，中間是雷達點（前方目標相對位置，含 leadsV3）\n\n'
+    '・藍寶堅尼：中央寶石形道路畫面（兩側尖角，長條螢幕拉長），外圈 0–10 刻度顯示力道；左車速與擋位；右 G 力錶，中間是雷達點（前方目標相對位置，含 leadsV3）\n'
+    '・混合：左邊行車畫面（原版介面，車速在畫面裡），右邊離線地圖；用地圖上的 ⇄ 或下方「地圖位置」可以左右交換\n\n'
     '【顯示位置】\n'
     '・相機畫面：車輛用投影方式標記（地面足跡＋車身框＋距離）\n'
     '・前車 L1 一律標記；第二前車 L2 與純視覺目標，視覺信心度 40% 以上才標記\n'
@@ -385,9 +390,23 @@ const _helpOsmData = 'OSM 號誌與道路資料，打開 App 自動更新。\n\n
 
 const _helpHudCard = '顯示儀表卡片（MAX｜車速｜前車）。\n\n'
     '【注意】\n'
-    '・直向關閉後，下方空間讓給路況卡、LINE 與停車\n'
+    '・直向關閉後，下方空間讓給路況卡、停車、LINE 與地圖\n'
     '・橫向只隱藏卡片，方向燈箭頭與路況卡保留\n'
     '・原版介面與橫向 HUD 不使用儀表卡片';
+const _helpMap = '直向道路畫面下方的空間顯示地圖，跟著車子移動，白天與夜晚自動換色。\n\n'
+    '【第一次使用】\n'
+    '・依所在位置建議要下載的地區（台灣約 56 MB），下載後不需要網路\n'
+    '・需要定位權限\n\n'
+    '【縮放】\n'
+    '・依車速自動縮放，停車時放大到 18，開動後回到依車速縮放\n'
+    '・地圖右側的 ＋／－ 可以再調整\n\n'
+    '【注意】\n'
+    '・停車查詢平常只有一顆按鈕，點了才展開；展開後空間不夠時，地圖暫時不顯示\n'
+    '・走過的路線以淺灰色顯示，opview 重開後清除\n'
+    '・地圖上沒有即時路況，也不能導航\n'
+    '・只顯示在手機上，不會傳給 comma，也不影響車輛控制\n'
+    '・會多用一些電；離開 opview 時自動停止\n'
+    '・地圖資料 © OpenStreetMap contributors';
 const _helpRainbow = 'openpilot 啟用時，行駛預測線改為流動彩虹色。\n\n'
     '【原版顏色】\n'
     '・綠色：模型允許加速\n'
@@ -593,7 +612,7 @@ const _helpTdxVoice = '用 Google 語音播報前方的 TDX 路況事件與國�
     '・TDX 事件由各管理單位通報，可能比實際晚幾分鐘，也可能已經排除\n'
     '・壅塞事件不報車速：TDX 事件沒有車速資料，車速改由回堵播報\n'
     '・預設關閉';
-const _helpParking = '查詢附近停車場與剩餘空位，顯示在直向資訊區。\n\n'
+const _helpParking = '查詢附近停車場與剩餘空位，顯示在直向資訊區。平常只有查詢按鈕，點了才展開結果。\n\n'
     '【需要】\n'
     '・TDX 金鑰\n\n'
     '【注意】\n'
@@ -603,7 +622,7 @@ const _helpLine = '直向資訊區顯示 LINE 訊息。\n\n'
     '・授權「通知存取權」\n\n'
     '【注意】\n'
     '・每則顯示 30 秒\n'
-    '・與停車查詢同時開啟時，LINE 在上、停車在下\n'
+    '・顯示在停車查詢按鈕下方、地圖上方；停車展開時只留兩行\n'
     '・訊息內容只放在記憶體，不寫入 log';
 const _helpAutoEnter = '打開 App 時跳過主畫面，直接進入 opview 畫面。';
 const _helpAutoFullscreen = '連線且畫面開始更新 3 秒後，自動進入全螢幕並轉為橫向。\n\n'
@@ -1142,6 +1161,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
   void initState() {
     super.initState();
     _page = widget.initialPage;
+    if (OfflineMap.supported) unawaited(OfflineMap.instance.load());
     // 系統導覽列維持隱藏（2026-12-11 依使用者改回）：設定頁開著時切成顯示會讓 Android 縮短整個 App 視窗，
     // 主畫面往上縮、行車畫面影像重建而卡頓。返回用左上角 ← / ✕；需要系統導覽列時從底部往上滑
   }
@@ -1244,6 +1264,17 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
           Padding(padding: const EdgeInsets.only(top: 4),
             child: Text(info.notes.length > 400 ? '${info.notes.substring(0, 400)}…' : info.notes, style: _muted)),
       ]));
+  }
+
+  /// 離線地圖的地區（點了開地區清單：下載 / 更新 / 刪除，map_regions.dart）
+  Widget _mapDataOpt() {
+    final st = OfflineMap.instance.state.value;
+    final status = st.busy ? '下載中 ${st.percent}%，請留在 opview'
+        : !st.ready ? '尚未下載，點這裡選擇地區'
+        : st.installed.map((r) => r.fullZh).join('、');
+    return _Opt(indent: true, title: '地圖地區', status: status,
+      statusColor: st.ready || st.busy ? null : _warnColor,
+      control: const Icon(Icons.chevron_right), onTap: () => unawaited(showMapRegions(context)));
   }
 
   static String _layoutLabel(ViewerLayout l) => switch (l) {
@@ -1437,8 +1468,11 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
             onChanged: settings.setLayout),
           _choice<LandscapeHud>(context, icon: const Icon(Icons.screen_rotation), title: '橫向 HUD',
             help: _helpLandscapeHud, value: settings.landscapeHud,
-            options: [for (final h in LandscapeHud.values) (h, landscapeHudLabel(h))],
+            options: [for (final h in LandscapeHud.values) if (h != LandscapeHud.split || OfflineMap.supported) (h, landscapeHudLabel(h))],
             onChanged: settings.setLandscapeHud),
+          if (settings.landscapeHud == LandscapeHud.split && OfflineMap.supported)
+            _choice<bool>(context, indent: true, title: '地圖位置', value: settings.splitSwapped,
+              options: const [(true, '左邊'), (false, '右邊')], onChanged: settings.setSplitSwapped),
           // 介面配色：2026-11-16 移到主畫面「介面配色」按鈕（palette_picker.dart）
           _switch(icon: const Icon(Icons.speed), title: '顯示儀表卡片', help: _helpHudCard,
             value: !settings.hideHudCard, onChanged: (v) => settings.setHideHudCard(!v)),
@@ -1454,6 +1488,17 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
               _Opt(indent: true, title: '亮度', control: Text('${(settings.brightness! * 100).round()}%', style: _muted),
                 below: SizedBox(width: 260, child: Slider(min: .05, max: 1, value: settings.brightness!,
                   onChanged: settings.setBrightness))),
+          ],
+          if (OfflineMap.supported) ...[
+            const _Section('離線地圖'),
+            _switch(icon: const Icon(Icons.map_outlined), title: '下方顯示地圖', help: _helpMap,
+              status: settings.mapEnabled && settings.debugMode ? '專業除錯模式中不顯示' : '只有直向；橫向請把「橫向 HUD」選成混合',
+              value: settings.mapEnabled, onChanged: settings.setMapEnabled),
+            if (settings.mapEnabled || settings.landscapeHud == LandscapeHud.split) ...[
+              _choice<bool>(context, indent: true, title: '地圖方向', value: settings.mapHeadingUp,
+                options: const [(true, '車頭朝上'), (false, '北方朝上')], onChanged: settings.setMapHeadingUp),
+              _mapDataOpt(),
+            ],
           ],
           const _Section('3D 與效能'),
           // 3D 道路畫面：辨識設定（模型、硬體、性能）和 OSM 號誌偵測共用，2026-12-10 移到「駕駛輔助」
@@ -1891,7 +1936,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
     listenable: Listenable.merge([settings, FloatWindow.instance.permitted, _osmLogResult, system.pipSupported,
       system.brightnessSupported, _logResult, devOptionsUnlocked, GeminiConfig.instance,
       TdxTrafficService.instance.status, OsmUpdater.instance.status, OsmExpService.instance.state,
-      ParkingConfig.instance, AppUpdater.instance.state,
+      ParkingConfig.instance, AppUpdater.instance.state, OfflineMap.instance.state,
       AppUpdater.instance.autoCheckEnabled]),
     builder: (context, _) {
       final test = settings.testMode; // 測試模式：顯示全部選項
