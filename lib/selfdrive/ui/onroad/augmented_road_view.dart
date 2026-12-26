@@ -968,7 +968,8 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                 widget.uiState.tdxEventText, widget.uiState.collisionText, widget.uiState.gearShifter,
                 widget.uiState.tdxDropText, freewayInfoKey(widget.uiState),
                 widget.uiState.leftBlinker, widget.uiState.rightBlinker,
-                widget.settings?.lineNotify ?? false, ParkingConfig.instance.enabled, debugMode,
+                widget.settings?.lineNotify ?? false,
+                ParkingConfig.instance.enabled && (widget.settings?.parkingButton ?? true), debugMode,
                 widget.settings?.proDevice, widget.settings?.proDebugBlock,
                 widget.uiState.hideHudCard, map,
                 // Auto Hold 按鈕：出現 / 消失、顏色、保持中、送出中都要立即重畫（不等儀表節流）
@@ -983,6 +984,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                   debugMode: debugMode,
                   showDevice: widget.settings?.proDevice ?? true,
                   showDebugBlock: widget.settings?.proDebugBlock ?? true,
+                  parkingButton: widget.settings?.parkingButton ?? true,
                   mapSettings: map ? widget.settings : null,
                   autoHoldEnabled: widget.settings?.autoHoldButton ?? false,
                   autoHoldBusy: _autoHoldBusy,

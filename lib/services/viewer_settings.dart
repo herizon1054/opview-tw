@@ -103,6 +103,8 @@ class ViewerSettings extends ChangeNotifier {
   bool hideHudCard = false; // 儀表介面不顯示儀表卡片（直向空間讓給 LINE / 停車）
   /// 直向：下方空間顯示離線地圖（2026-12-26，offline_map_view.dart）。沒存過設定時 [load] 會設成開啟
   bool mapEnabled = false;
+  /// 直向：顯示停車查詢按鈕（2026-12-26）。只管按鈕；停車功能本身（語音查詢、場地下載）看 ParkingConfig.enabled
+  bool parkingButton = true;
   bool splitSwapped = false; // 橫向混合：true = 左地圖、右行車畫面
   bool mapHeadingUp = true; // 離線地圖：車頭朝上（false = 北方朝上）
   bool tdxDropBeep = true; // 國道車速驟降提醒（TDX：前方 2 公里內回堵，且比本車慢 40 km/h 以上）
@@ -184,6 +186,7 @@ class ViewerSettings extends ChangeNotifier {
     rainbowPath = prefs.getBool('viewer_rainbow_path') ?? false;
     hideHudCard = prefs.getBool('viewer_hide_hud_card') ?? false;
     mapEnabled = prefs.getBool('viewer_map') ?? true;
+    parkingButton = prefs.getBool('viewer_parking_button') ?? true;
     mapHeadingUp = prefs.getBool('viewer_map_heading_up') ?? true;
     splitSwapped = prefs.getBool('viewer_split_swapped') ?? false;
     proximityAlert = prefs.getBool('viewer_proximity_alert') ?? false;
@@ -287,6 +290,9 @@ class ViewerSettings extends ChangeNotifier {
   }
   void setHideHudCard(bool value) {
     hideHudCard = value; _prefs?.setBool('viewer_hide_hud_card', value); notifyListeners();
+  }
+  void setParkingButton(bool value) {
+    parkingButton = value; _prefs?.setBool('viewer_parking_button', value); notifyListeners();
   }
   void setMapEnabled(bool value) {
     mapEnabled = value; _prefs?.setBool('viewer_map', value); notifyListeners();

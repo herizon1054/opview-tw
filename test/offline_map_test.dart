@@ -368,6 +368,33 @@ void main() {
       await close(tester);
     });
 
+    testWidgets('the parking button can be hidden in settings; the map takes its space', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final saved = ViewerSettings();
+      await tester.runAsync(saved.load);
+      expect(saved.parkingButton, isTrue); // 預設顯示
+      saved.setParkingButton(false);
+      final again = ViewerSettings();
+      await tester.runAsync(again.load);
+      expect(again.parkingButton, isFalse); // 有存起來
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(() { tester.view.resetPhysicalSize(); tester.view.resetDevicePixelRatio(); });
+      final state = createMockUIState()..modernOverlay = true;
+      double? shown;
+      for (final on in [true, false]) {
+        final s = ViewerSettings()..mapEnabled = true..parkingButton = on;
+        await tester.pumpWidget(MaterialApp(key: ValueKey(on), theme: ThemeData.dark(),
+            home: AugmentedRoadView(uiState: state, settings: s, onExit: () {})));
+        await tester.pump();
+        expect(find.byType(ParkingPanel), on ? findsOneWidget : findsNothing);
+        final h = tester.getRect(find.byType(OfflineMapView)).height;
+        if (on) { shown = h; } else { expect(h, closeTo(shown! + ParkingPanel.buttonHeight + 8, .5)); }
+      }
+      expect(tester.takeException(), isNull);
+      await close(tester);
+    });
+
     testWidgets('LINE message takes what it needs; the parking button does not move', (tester) async {
       addTearDown(LineNotifications.instance.clear);
       tester.view.physicalSize = const Size(390, 844);

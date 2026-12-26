@@ -617,6 +617,12 @@ const _helpParking = '查詢附近停車場與剩餘空位，顯示在直向資�
     '・TDX 金鑰\n\n'
     '【注意】\n'
     '・開關、縣市與搜尋半徑在停車設定（點這一行開啟）';
+const _helpParkingButton = '直向畫面是否顯示「查詢周遭車位」按鈕。\n\n'
+    '【關閉後】\n'
+    '・按鈕消失，空間讓給 LINE 與地圖\n'
+    '・仍可用語音助理查詢附近停車場\n\n'
+    '【注意】\n'
+    '・要連語音查詢與場地資料下載一起停用，請在「附近停車場」關閉停車查詢';
 const _helpLine = '直向資訊區顯示 LINE 訊息。\n\n'
     '【需要】\n'
     '・授權「通知存取權」\n\n'
@@ -1712,6 +1718,9 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
           _Opt(icon: const Icon(Icons.local_parking), title: '附近停車場', help: _helpParking,
             status: ParkingConfig.instance.enabled ? '已開啟｜半徑 ${ParkingConfig.instance.radius} 公尺' : '已關閉',
             control: const Icon(Icons.chevron_right), onTap: () => showParkingSettings(context)),
+          _switch(indent: true, title: '直向顯示查詢按鈕', help: _helpParkingButton,
+            status: ParkingConfig.instance.enabled ? null : '附近停車場已關閉，按鈕不會出現',
+            value: settings.parkingButton, onChanged: settings.setParkingButton),
         ];
 
       // ── ⑤ 當啟動或離開APP時（打開 App 時＋懸浮窗＋背景執行）──

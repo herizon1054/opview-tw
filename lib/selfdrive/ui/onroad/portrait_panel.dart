@@ -53,6 +53,8 @@ class PortraitPanel extends StatelessWidget {
   final bool showDevice, showDebugBlock;
   /// 不是 null = 下方剩餘空間顯示離線地圖（專業除錯模式時不顯示）
   final ViewerSettings? mapSettings;
+  /// 顯示設定「直向顯示查詢按鈕」；停車功能關閉時一律不顯示
+  final bool parkingButton;
   const PortraitPanel({
     super.key,
     required this.state,
@@ -66,6 +68,7 @@ class PortraitPanel extends StatelessWidget {
     this.showDevice = true,
     this.showDebugBlock = true,
     this.mapSettings,
+    this.parkingButton = true,
   });
 
   /// 除錯區塊最小高度（不到就不顯示）
@@ -197,7 +200,7 @@ class PortraitPanel extends StatelessWidget {
       final msgs = lineEnabled ? LineNotifications.instance.messages : const <LineMessage>[];
       final (:parking, :line, :map) = debugMode ? (parking: 0.0, line: 0.0, map: 0.0) : splitRest(rest,
           hasMessages: msgs.isNotEmpty,
-          parkingOn: ParkingConfig.instance.enabled,
+          parkingOn: parkingButton && ParkingConfig.instance.enabled,
           parkingActive: ParkingPanel.active.value,
           mapOn: mapSettings != null,
           lineWant: mapSettings == null || msgs.isEmpty ? lineMinH
