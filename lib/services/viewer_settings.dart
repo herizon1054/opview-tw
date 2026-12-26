@@ -67,8 +67,8 @@ class ViewerSettings extends ChangeNotifier {
   /// 測速照相提前 E2E（2026-12-16）：off 關、fast 只在國道 / 快速道路（預設）、all 所有道路；見 osm_cameras.dart
   String osmCamera = 'fast';
   /// 測速照相超速容許值（km/h，2026-12-16）：觸發速度 = 測速點速限 ＋ 這個值
-  /// 2026-12-17：改成 −5 / 0（預設）/ +5 / +10 / +15，另加 [camTolTest]（測試模式：不管車速都語音提示，不切換 e2e）；
-  /// 舊的 −10 讀進來當 −5；見 osm_cameras.dart camTolOptions
+  /// 2026-12-17：改成 −5 / 0（預設）/ +5 / +10 / +15，另加不切換 e2e 的測試模式；
+  /// 2026-12-26：關閉（僅語音通知，原測試模式）/ 0（預設）/ +5 / +10 / +15；舊的 −5、−10 讀進來當 0；見 osm_cameras.dart camTolOptions
   int osmCameraTol = 0;
   /// 測速照相超速語音（2026-12-16 第六版，依使用者「語音部分要可選靜音」）：true 播（預設）、false 靜音（E2E 照切）
   bool osmCameraVoice = true;
@@ -158,7 +158,6 @@ class ViewerSettings extends ChangeNotifier {
     osmCamera = prefs.getString('viewer_osm_camera') ?? 'fast';
     if (!const {'off', 'fast', 'all'}.contains(osmCamera)) osmCamera = 'fast';
     osmCameraTol = prefs.getInt('viewer_osm_camera_tol') ?? camTolDefault;
-    if (osmCameraTol == -10) osmCameraTol = -5; // 2026-12-17：選項改成 −5 起
     if (!camTolOptions.contains(osmCameraTol)) osmCameraTol = camTolDefault;
     osmCameraVoice = prefs.getBool('viewer_osm_camera_voice') ?? true;
     final curveOld = prefs.getBool('viewer_osm_curve'); // 第一版開關

@@ -56,7 +56,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   StreamSubscription<void>? _parkSub; // 尋找愛車：打 P 檔記錄停車位置
   StreamSubscription<ProximityTarget>? _proximitySub;
   StreamSubscription<String>? _tdxDropSub;
-  StreamSubscription<int>? _spdcamVoiceSub;
+  StreamSubscription<({int limit, bool over})>? _spdcamVoiceSub;
   StreamSubscription<void>? _tdxVoiceSub;
   /// TDX 語音播報排程（v2.0.11）
   final _tdxVoice = TdxVoiceAnnouncer();
@@ -281,10 +281,10 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
       }
     });
     // 測速照相超速語音（2026-12-16 第五版）：為某支測速點切到 E2E 時播一次（OsmExpService 已避免同一支重播）
-    _spdcamVoiceSub = OsmExpService.instance.spdcamAlerts.listen((limit) {
+    _spdcamVoiceSub = OsmExpService.instance.spdcamAlerts.listen((a) {
       _markOtherSound();
       _tdxVoice.spokeElsewhere(DateTime.now()); // 算進 TDX 語音播報的間隔
-      playSpeedCameraVoice(limit);
+      playSpeedCameraVoice(a.limit, over: a.over);
     });
     // TDX 語音播報（v2.0.11）：每次 TDX 更新（約每秒）排程一次；開關在顯示設定，要連上 comma
     _tdxVoiceSub = _uiState.tdxUpdates.listen((_) => _onTdxUpdate());

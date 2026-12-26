@@ -79,12 +79,13 @@ const tlCamerasInfoFile = 'tw_cameras.json';
 const camModes = ['off', 'fast', 'all'];
 const camModeDefault = 'fast';
 /// 設定「超速容許值」（km/h）：觸發速度 = 測速點速限 ＋ 這個值；+5 = 車速比速限高 5 km/h 以上才切
-/// 2026-12-17（依使用者「車速改為 -5~+15 以5為單位」）：−5 / 0 / +5 / +10 / +15，另加 [camTolTest]
-const camTolOptions = [-5, 0, 5, 10, 15, camTolTest];
+/// 2026-12-17（依使用者「車速改為 -5~+15 以5為單位」）：−5 / 0 / +5 / +10 / +15
+/// 2026-12-26（依使用者「測試模式改為關閉（僅語音通知） 0 5 10 15 這五種」）：拿掉 −5，測試模式改名「關閉（僅語音通知）」
+const camTolOptions = [camTolOff, 0, 5, 10, 15];
 const camTolDefault = 0;
-/// 測試模式（2026-12-17，依使用者「追加測試選項不管車速多少就警示 但是不切換e2e」「測速不切換e2e就叫測試模式」）：
+/// 關閉（僅語音通知）：測速照相不切 E2E。原名「測試模式」（2026-12-17，依使用者「追加測試選項不管車速多少就警示 但是不切換e2e」「測速不切換e2e就叫測試模式」）：
 /// 不管車速多少，到提前距離就語音提示（同一支只播一次、不受「超過 40 km/h 不播」限制），但不送 E2E 指令
-const camTolTest = 999;
+const camTolOff = 999; // 數值沿用測試模式的，之前選測試模式的人會直接變成「關閉」
 
 class SpeedCamera {
   const SpeedCamera(this.id, this.lat, this.lon, this.limitKph, this.bearingDeg, this.type, this.sectionLenM,
@@ -517,13 +518,13 @@ class CameraDecider {
 
   /// [d]：到測速點的距離（推算到現在；通過後為負；沒有 = null）；[v]：m/s；[limitKph]：測速點速限；
   /// [sectionLenM]：區間長度（定點 = 0）；[fast]：國道 / 快速道路；[tolKph]：超速容許值（觸發速度 = 速限 ＋ 這個值）；
-  /// [enabled]：設定開著；[alertOnly]：測試模式（camTolTest）：不管車速多少都進入（只給語音提示用），[command] 不送 E2E
+  /// [enabled]：設定開著；[alertOnly]：關閉（僅語音通知，camTolOff）：不管車速多少都進入（只給語音提示用），[command] 不送 E2E
   void update(double dt, double? d, double v,
       {String? id, int limitKph = 0, double sectionLenM = 0, bool fast = true, int tolKph = 0, bool enabled = true,
        bool alertOnly = false}) {
     this.alertOnly = alertOnly;
     final kph = v * 3.6;
-    // 測試模式：觸發速度 0（有在動就算），提前距離照「減到速限」算
+    // 僅語音通知：觸發速度 0（有在動就算），提前距離照「減到速限」算
     final trig = limitKph <= 0 ? 0 : alertOnly ? 0 : math.max(limitKph + tolKph, 1);
     final out = exitM(v);
     final same = active && id != null && id == activeId;
@@ -565,7 +566,7 @@ class CameraDecider {
     }
   }
 
-  /// 測試模式（不切換 e2e）：active 照常（語音提示用），但不送指令
+  /// 僅語音通知（不切換 e2e）：active 照常（語音提示用），但不送指令
   bool alertOnly = false;
 
   String? get command => active && !alertOnly ? 'blended' : null;

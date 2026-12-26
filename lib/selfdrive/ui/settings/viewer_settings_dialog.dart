@@ -35,7 +35,7 @@ import 'package:opview/services/alert_sound.dart';
 import 'package:opview/services/app_update.dart';
 import '../onroad/stop_go_overlay.dart' show stopGoSettingIcon;
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
-import 'package:opview/services/osm/osm_cameras.dart' show camTolTest;
+import 'package:opview/services/osm/osm_cameras.dart' show camTolOff;
 import 'package:opview/services/osm/osm_update.dart';
 import 'package:opview/services/osm/osm_exp_service.dart';
 import 'package:opview/services/osm/osm_signal_mode.dart';
@@ -336,11 +336,10 @@ const _helpOsmCamera = '前方有測速照相、而且車速超過它的速限�
 
 const _helpOsmCameraTol = '車速超過「測速點速限 ＋ 容許值」才提前切到 E2E。\n\n'
     '【選項】\n'
-    '・−5：還沒到速限就先切（速限 100 時，95 以上就切）\n'
+    '・關閉（僅語音通知）：測速照相不切 E2E。不管車速多少，到提前距離就語音提示一次；有超速才會說「您已超速」\n'
+    '  「測速照相超速語音」也關閉時，不會有任何提示\n'
     '・0：超過速限就切（預設）\n'
-    '・+5 / +10 / +15：可以比速限高這麼多（速限 100 時，105 / 110 / 115 以上才切）\n'
-    '・測試模式（不切換 E2E）：不管車速多少，到提前距離就語音提示一次，但不切 E2E\n'
-    '  用來確認測速點位置和提示時機；「測速照相超速語音」關閉時不會有任何提示\n\n'
+    '・+5 / +10 / +15：可以比速限高這麼多（速限 100 時，105 / 110 / 115 以上才切）\n\n'
     '【提前距離】\n'
     '・改成減到「速限 ＋ 容許值」所需的距離，容許值越大，切得越晚、越近\n\n'
     '【注意】\n'
@@ -350,6 +349,7 @@ const _helpOsmCameraVoice = '因為超速提前切到 E2E 的那一刻，語音�
     '「前方測速照相，限速 X 公里，您已超速，請調整巡航車速」（X 是測速點的速限）。\n\n'
     '・同一支測速點只播一次\n'
     '・車速比速限高超過 40 km/h 時不播\n'
+    '・容許值選「關閉（僅語音通知）」時，不管車速多少都播；沒超速只報測速照相和速限\n'
     '・關閉 = 靜音：E2E 照樣提前切，只是不播語音';
 
 const _helpOsmCurve = '只在前面的彎需要明顯減速時才切到 E2E，利用 E2E 開得比較慢、比較保守的特性，讓車子進彎前自己慢下來。'
@@ -1297,9 +1297,8 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
   static const _osmCameraOptions = <(String, String)>[
     ('off', '關'), ('fast', '國道 / 快速道路（預設）'), ('all', '所有道路')];
   static const _osmCameraTolOptions = <(int, String)>[
-    (-5, '−5 km/h（速限 −5 就切）'), (0, '0 km/h（超過速限就切，預設）'), (5, '+5 km/h（超過速限 5 才切）'),
-    (10, '+10 km/h（超過速限 10 才切）'), (15, '+15 km/h（超過速限 15 才切）'),
-    (camTolTest, '測試模式（不切換 E2E，不管車速都語音提示）')];
+    (camTolOff, '關閉（僅語音通知）'), (0, '0 km/h（超過速限就切，預設）'), (5, '+5 km/h（超過速限 5 才切）'),
+    (10, '+10 km/h（超過速限 10 才切）'), (15, '+15 km/h（超過速限 15 才切）')];
   static const _osmCurveDistOptions = <(String, String)>[
     // 2026-12-24 依使用者：只列距離，預留比例與延遲距離放在問號說明
     ('off', '關閉（預設）'), ('short', '短（最多 240 m）'), ('mid', '中（最多 400 m）'), ('long', '長（最多 600 m）')];
@@ -1618,11 +1617,11 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
             if (settings.osmCamera != 'off')
               _choice<int>(context, indent: true, title: '測速照相超速容許值', help: _helpOsmCameraTol,
                 value: settings.osmCameraTol, options: _osmCameraTolOptions,
-                short: (v) => v == camTolTest ? '測試模式' : v == 0 ? '0 km/h' : '${v > 0 ? '+' : '−'}${v.abs()} km/h',
+                short: (v) => v == camTolOff ? '關閉（僅語音）' : v == 0 ? '0 km/h' : '+$v km/h',
                 onChanged: settings.setOsmCameraTol),
             if (settings.osmCamera != 'off')
               _switch(indent: true, title: '測速照相超速語音', help: _helpOsmCameraVoice,
-                status: settings.osmCameraVoice ? null : '靜音',
+                status: settings.osmCameraVoice ? null : settings.osmCameraTol == camTolOff ? '靜音，且不切 E2E：不會有任何提示' : '靜音',
                 value: settings.osmCameraVoice, onChanged: settings.setOsmCameraVoice),
             _choice<String>(context, indent: true, title: '彎道提前 E2E 距離', help: _helpOsmCurve,
               value: settings.osmCurveDist, options: _osmCurveDistOptions,

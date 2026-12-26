@@ -110,8 +110,9 @@
 //      第四版（依使用者「用1和0.35g推ci」）：量曲率的弦長隨車速加長（OsmCurve.chordFor：70 km/h 以下 ±10 m，90 km/h 以上 ±50 m），
 //      高速公路主線 OSM 畫線的小折點不再量成急彎；記錄 exp.curve.chord_m
 //   測速照相容許值（依使用者「車速改為 -5~+15 以5為單位」「追加測試選項不管車速多少就警示 但是不切換e2e」「測速不切換e2e就叫測試模式」）：
-//      −5 / 0 / +5 / +10 / +15，另加 camTolTest（不管車速到提前距離就語音提示一次、不受 40 km/h 限制、不送 E2E）；
+//      −5 / 0 / +5 / +10 / +15，另加 camTolOff（不管車速到提前距離就語音提示一次、不受 40 km/h 限制、不送 E2E）；
 //      記錄 exp.spdcam.test、spdcam_voice.test
+//      2026-12-26：選項改成 關閉（僅語音通知，原測試模式）/ 0 / +5 / +10 / +15；沒超速時語音不說「您已超速」
 //   ④ 道路接續支援接在另一條路的中間點（osm_roads.dart _nextWay、touches）
 // 2026-12-17（依使用者「pitch 能用嗎」→「先確認這兩個分支livePose的狀況 可行的話追加訂閱」）：
 //     comma 姿態（pose.dart）：webrtcd 依序試訂 livePose → deviceMotion（新版改名）→ 不訂；收到後把俯仰角、
@@ -193,7 +194,7 @@ class OsmExpState {
   /// [curveHold] = 已經在彎道 E2E 維持中、前面沒有新的急彎點（距離是維持到哪裡）
   final double? curveM, curveKph, curveR;
   final bool curveHold;
-  /// 2026-12-19：前方測速照相（左側「測速」標籤）：距離（m）、速限（km/h）、測試模式
+  /// 2026-12-19：前方測速照相（左側「測速」標籤）：距離（m）、速限（km/h）、僅語音通知
   final double? camM;
   final int? camLimit;
   final bool camTest;
@@ -274,8 +275,8 @@ class OsmExpService {
   String _spdMode = camModeDefault;
   /// 測速照相超速容許值（km/h）：觸發速度 = 速限 ＋ 這個值
   int _spdTol = camTolDefault;
-  /// 容許值選「測試模式」（不切換e2e）：不管車速都語音提示、不送 E2E（2026-12-17）
-  bool get _spdTest => _spdTol == camTolTest;
+  /// 容許值選「關閉（僅語音通知）」（原名測試模式）：不管車速都語音提示、不送 E2E（2026-12-17）
+  bool get _spdTest => _spdTol == camTolOff;
   _SpdTarget? _spd;
   double? _spdD;
   final _spdDecider = CameraDecider();
@@ -1233,8 +1234,9 @@ class OsmExpService {
   }
 
   /// 超速語音提示（第五版）：為某支測速點切到 E2E 的那一刻送一次（值 = 測速點速限 km/h）；app.dart 播語音
-  final _spdcamAlerts = StreamController<int>.broadcast();
-  Stream<int> get spdcamAlerts => _spdcamAlerts.stream;
+  /// over：當下車速比測速點速限高（只有「關閉（僅語音通知）」會有沒超速也播的情況）
+  final _spdcamAlerts = StreamController<({int limit, bool over})>.broadcast();
+  Stream<({int limit, bool over})> get spdcamAlerts => _spdcamAlerts.stream;
   /// 車速比測速點速限高超過這個值（km/h）就不播語音（第五版，依使用者「超速超過 40 km 不播報語音」）
   static const spdVoiceMaxOverKph = 40.0;
   /// 已經播過的測速點 id（同一支只播一次；區間內降速交回後再切不重播）
@@ -1439,9 +1441,9 @@ class OsmExpService {
       _spdSpokenId = spokeFor;
       // 依使用者「超速超過 40 km 不播報語音」：切的那一刻車速比速限高超過 40 km/h → 這支不播（E2E 照切）
       final over = v * 3.6 - sp.limitKph;
-      // 2026-12-17 測試模式（不切換e2e）：不管車速多少都播
+      // 僅語音通知（不切換e2e）：不管車速多少都播
       final skip = !_spdTest && over > spdVoiceMaxOverKph;
-      if (!skip && _spdVoice) _spdcamAlerts.add(sp.limitKph);
+      if (!skip && _spdVoice) _spdcamAlerts.add((limit: sp.limitKph, over: over > 0));
       if (_logOpen) {
         OsmExpLog.instance.write('spdcam_voice', {'id': spokeFor, 'limit': sp.limitKph, 'd': _r(_spdD), 'v': _r(v),
           'over_kph': _r(over), 'skip': skip, 'muted': !_spdVoice, if (_spdTest) 'test': true});
@@ -2004,7 +2006,7 @@ class OsmExpService {
               '${_lastCmd == 'blended' ? '｜E2E' : ''}'
               '${_commaOk == true ? '｜comma 已收到' : ''}')
         + (_spd != null && _spdD != null && _spdD! <= OsmCameras.searchM
-            ? '｜測速 ${_spd!.limitKph} 前方 ${_spdD!.round()} m${_spdDecider.active ? _spdTest ? '（測試模式）' : '（E2E）' : ''}' : '')
+            ? '｜測速 ${_spd!.limitKph} 前方 ${_spdD!.round()} m${_spdDecider.active ? _spdTest ? '（僅語音）' : '（E2E）' : ''}' : '')
         + (_stacked ? '｜上下重疊' : _heightPicked ? '｜高度判斷${_roads != null && _match != null && _roads!.level(_match!.way) > 0 ? '高架' : '平面'}'
             : _adjacent > 0 ? '｜相鄰平行道路' : '')
         + (wantsCamera ? '｜相機${_cameraNote()}' : '')

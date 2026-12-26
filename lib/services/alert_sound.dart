@@ -33,7 +33,9 @@ String stopGoSpeech(StopGoKind k) => switch (k) {
 const collisionSpeech = '注意碰撞';
 
 /// 測速照相超速提示（2026-12-16 第五版，依使用者：「追加語音提示前方測速照相限速（看參數是多少）您已超速，請調整巡航車速」）
-String speedCameraSpeech(int limitKph) => '前方測速照相，限速$limitKph公里，您已超速，請調整巡航車速';
+/// [over]：false = 沒超速（容許值「關閉（僅語音通知）」時不管車速都提示），只報測速點和速限
+String speedCameraSpeech(int limitKph, {bool over = true}) =>
+    '前方測速照相，限速$limitKph公里${over ? '，您已超速，請調整巡航車速' : ''}';
 
 /// 最近一次播放的結果（顯示設定的試聽按鈕下方顯示；也寫入 log）
 final lastAlertSoundStatus = ValueNotifier<String?>(null);
@@ -197,8 +199,8 @@ Future<void> playProximityBeep() async {
 }
 
 /// 測速照相超速提示：用起步提醒的同一個語音引擎即時合成（和「注意碰撞」相同的播放路徑，不看起步提醒的聲音設定）
-Future<void> playSpeedCameraVoice(int limitKph) async {
-  final text = speedCameraSpeech(limitKph);
+Future<void> playSpeedCameraVoice(int limitKph, {bool over = true}) async {
+  final text = speedCameraSpeech(limitKph, over: over);
   String status;
   try {
     final r = await _channel.invokeMethod<Object?>('alertSound', {'mode': 'voice', 'text': text});

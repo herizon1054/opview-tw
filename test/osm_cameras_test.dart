@@ -154,6 +154,7 @@ void main() {
   test('超速語音提示文字：限速用測速點的速限', () {
     expect(speedCameraSpeech(100), '前方測速照相，限速100公里，您已超速，請調整巡航車速');
     expect(speedCameraSpeech(60), '前方測速照相，限速60公里，您已超速，請調整巡航車速');
+    expect(speedCameraSpeech(60, over: false), '前方測速照相，限速60公里'); // 僅語音通知、沒超速
   });
 
   test('設定關閉 / 沒有測速點：不切', () {
@@ -321,16 +322,16 @@ void main() {
     });
   });
 
-  group('容許值第二版（2026-12-17）：−5～+15、測試模式不切換e2e', () {
-    test('選項：−5 / 0 / +5 / +10 / +15 / 測試模式', () {
-      expect(camTolOptions, [-5, 0, 5, 10, 15, camTolTest]);
+  group('容許值第三版（2026-12-26）：關閉（僅語音通知）/ 0 / +5 / +10 / +15', () {
+    test('選項五種，預設 0', () {
+      expect(camTolOptions, [camTolOff, 0, 5, 10, 15]);
       expect(camTolDefault, 0);
     });
     test('+15：速限 100，115 以下不切、120 會切', () {
       expect(approach(114, 100, tol: 15), isNull);
       expect(approach(120, 100, tol: 15), isNotNull);
     });
-    /// 測試模式：回傳（第一次 active 的距離, 有沒有送過 E2E）
+    /// 僅語音通知：回傳（第一次 active 的距離, 有沒有送過 E2E）
     (int?, bool) alertRun(double kph, int limit, {double sec = 0}) {
       final d = CameraDecider();
       var pos = 700.0;
@@ -345,7 +346,7 @@ void main() {
       }
       return (first?.round(), sent);
     }
-    test('測試模式：沒超速也會進入（給語音提示），但從不送 E2E', () {
+    test('僅語音通知：沒超速也會進入（給語音提示），但從不送 E2E', () {
       final (slow, slowSent) = alertRun(60, 100);
       expect(slow, isNotNull);
       expect(slowSent, isFalse);
@@ -358,7 +359,7 @@ void main() {
       final (_, secSent) = alertRun(60, 70, sec: 1000);
       expect(secSent, isFalse);
     });
-    test('設定：舊的 −10 讀成 −5、測試模式會保存、不認得的值回到 0', () async {
+    test('設定：舊的 −5 / −10 讀成 0、測試模式變成關閉、不認得的值回到 0', () async {
       TestWidgetsFlutterBinding.ensureInitialized();
       Future<int> tolOf(Map<String, Object> init) async {
         SharedPreferences.setMockInitialValues(init);
@@ -369,18 +370,20 @@ void main() {
         return t;
       }
       expect(await tolOf({}), 0);
-      expect(await tolOf({'viewer_osm_camera_tol': -10}), -5);
+      expect(await tolOf({'viewer_osm_camera_tol': -10}), 0);
+      expect(await tolOf({'viewer_osm_camera_tol': -5}), 0);
+      expect(await tolOf({'viewer_osm_camera_tol': 999}), camTolOff); // 之前選測試模式
       expect(await tolOf({'viewer_osm_camera_tol': 10}), 10);
       expect(await tolOf({'viewer_osm_camera_tol': 7}), 0);
       SharedPreferences.setMockInitialValues({});
       final a = ViewerSettings();
       await a.load();
-      a.setOsmCameraTol(camTolTest);
-      a.setOsmCameraTol(-10); // 已經不是選項：不存
-      expect(a.osmCameraTol, camTolTest);
+      a.setOsmCameraTol(camTolOff);
+      a.setOsmCameraTol(-5); // 已經不是選項：不存
+      expect(a.osmCameraTol, camTolOff);
       final b = ViewerSettings();
       await b.load();
-      expect(b.osmCameraTol, camTolTest);
+      expect(b.osmCameraTol, camTolOff);
       a.dispose();
       b.dispose();
     });
