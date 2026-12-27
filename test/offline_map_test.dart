@@ -557,6 +557,45 @@ void main() {
       await close(tester);
     });
 
+    testWidgets('trail waits for the opview connection and starts a new line after reconnecting', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      final state = createMockUIState()..isConnected = false;
+      await tester.pumpWidget(MaterialApp(theme: ThemeData.dark(),
+          home: AugmentedRoadView(uiState: state, settings: ViewerSettings()..mapEnabled = true, onExit: () {})));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 80)));
+      await tester.pump(); await tester.pump();
+      OfflineMapView.debugRoads = [RoadLine.of([(24.155, 120.65), (24.175, 120.65)])]; // 路線只畫在道路上
+      Future<void> fix(double lat, {double accuracy = 5}) async {
+        gps.add(_pos(lat, 120.65, speed: 12, heading: 0, accuracy: accuracy));
+        await tester.pump();
+      }
+      List<dynamic> lines(String j) => (jsonDecode(j) as Map)['coordinates'] as List;
+      final trail = OfflineMapView.trail;
+      // 沒連線：地圖照樣跟車，不記路線
+      await fix(24.160); await fix(24.161);
+      expect(cam!.lat, closeTo(24.161, .001));
+      expect(trail.points, 0);
+      // 連線：從現在的位置開始，不補連線前走的
+      state.isConnected = true;
+      await fix(24.162); await fix(24.163);
+      expect(lines(trail.liveJson).single.first[1], closeTo(24.162, 1e-5));
+      // 斷線：已畫的保留，不再增加（定位誤差大時也一樣斷開）
+      state.isConnected = false;
+      await fix(24.164, accuracy: 50);
+      expect(trail.points, 2);
+      expect(lines(trail.doneJson), hasLength(1));
+      // 重新連線：另起一段（相距不到 300 m 也不沿路補上斷線時走的）
+      state.isConnected = true;
+      await fix(24.1645); await fix(24.165);
+      expect(lines(trail.doneJson), hasLength(1));
+      expect(lines(trail.doneJson).single.last[1], closeTo(24.163, 1e-5));
+      expect(lines(trail.liveJson).single.first[1], closeTo(24.1645, 1e-5));
+      expect(tester.takeException(), isNull);
+      await close(tester);
+    });
+
     testWidgets('landscape split full screen: no gap at the notch, map controls stay clear of it', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(844, 390);

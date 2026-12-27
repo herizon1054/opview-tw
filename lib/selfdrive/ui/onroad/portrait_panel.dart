@@ -262,7 +262,7 @@ class PortraitPanel extends StatelessWidget {
             if (map > 0) ...[
               const SizedBox(height: 8),
               SizedBox(key: const ValueKey('map'), height: map,
-                  child: OfflineMapView(settings: mapSettings!, classic: !modern)),
+                  child: OfflineMapView(settings: mapSettings!, uiState: state, classic: !modern)),
             ],
             // 專業除錯模式：裝置狀態（CPU 溫度 / RAM / 風扇 / 磁碟剩餘）
             if (devH > 0) ...[
