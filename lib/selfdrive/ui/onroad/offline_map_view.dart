@@ -85,7 +85,8 @@ class _OfflineMapViewState extends State<OfflineMapView> with WidgetsBindingObse
   bool _starting = false;
   String? _styleDay, _styleNight;
   String? _mapError;
-  bool? _sentNight, _sentEn;
+  bool? _sentNight;
+  LangMode? _sentLang;
   String? _madeFor;
   /// 目前顯示的地區（手機裡的地圖）
   MapRegion? _shown;
@@ -248,23 +249,23 @@ class _OfflineMapViewState extends State<OfflineMapView> with WidgetsBindingObse
     if (s == null || region == null) return null;
     final path = _data.pathOf(region);
     return s.replaceAll('"__NAME__"', AppLang.isEn ? '["coalesce",["get","name_en"],["get","name"]]' : '["get","name"]')
-        .replaceAll('"__SHOP__"', _shopLabel(AppLang.isEn))
+        .replaceAll('"__SHOP__"', _shopLabel())
         .replaceAll('__PMTILES__', 'file://$path');
   }
 
   /// 加油站、超市、便利商店、醫院、警察局、停車場的標籤：品牌（短）→ 名稱 → 種類（停車場只顯示 P）
-  static String _shopLabel(bool en) => en
+  static String _shopLabel() => AppLang.isEn
       ? '["coalesce",["get","brand_en"],["get","brand"],["get","name_en"],["get","name"],'
           '["match",["get","kind"],"fuel","Gas station","supermarket","Supermarket",'
           '"hospital","Hospital","police","Police","parking","","Convenience store"]]'
       : '["coalesce",["get","brand"],["get","name"],'
-          '["match",["get","kind"],"fuel","加油站","supermarket","超市",'
-          '"hospital","醫院","police","警察局","parking","","便利商店"]]';
+          '["match",["get","kind"],"fuel","${tr('加油站', 'Gas station')}","supermarket","${tr('超市', 'Supermarket')}",'
+          '"hospital","${tr('醫院', 'Hospital')}","police","${tr('警察局', 'Police')}","parking","","${tr('便利商店', 'Convenience store')}"]]';
 
   void _sendStyle() {
     final s = _style();
-    if (s == null || _channel == null || (_sentNight == _night && _sentEn == AppLang.isEn)) return;
-    _sentNight = _night; _sentEn = AppLang.isEn;
+    if (s == null || _channel == null || (_sentNight == _night && _sentLang == AppLang.current)) return;
+    _sentNight = _night; _sentLang = AppLang.current;
     unawaited(_channel!.invokeMethod<void>('style', s).catchError((Object _) {}));
   }
 
@@ -308,7 +309,7 @@ class _OfflineMapViewState extends State<OfflineMapView> with WidgetsBindingObse
     if (style == null) return const SizedBox.expand();
     final test = OfflineMapView.debugMapBuilder;
     if (test != null) return test(style, _camera);
-    if (_channel == null || _madeFor != _shown?.file) { _madeFor = _shown?.file; _sentNight = _night; _sentEn = AppLang.isEn; }
+    if (_channel == null || _madeFor != _shown?.file) { _madeFor = _shown?.file; _sentNight = _night; _sentLang = AppLang.current; }
     return IgnorePointer(child: AndroidView(
       key: ValueKey(_shown?.file),
       viewType: _viewType,

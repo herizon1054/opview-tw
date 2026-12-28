@@ -783,23 +783,25 @@ String get _helpTestMode => tr('開發測試用：設定畫面顯示全部選項
         '・Turn it off when you are done');
 String get _helpLanguage => tr('選擇 opview 的介面語言，切換後立即生效。\n\n'
     '【選項】\n'
-    '・自動（預設）：手機系統語言是中文時用繁體中文，其他語言用英文；系統語言改變時跟著換\n'
-    '・繁體中文、English：固定使用該語言\n\n'
+    '・自動（預設）：跟著手機系統語言。簡體中文（中國大陸、新加坡、馬來西亞）用簡體，繁體中文（台灣、香港、澳門）用繁體，其他語言用英文\n'
+    '・簡體中文、繁體中文、English：固定使用該語言\n\n'
     '【會跟著換】\n'
     '・畫面文字、說明、通知\n'
     '・Google 語音（起步提醒、碰撞注意）與 AI 語音助理的聆聽和回答語言\n\n'
     '【注意】\n'
-    '・英文語音需要手機的 Google 文字轉語音有英文語音\n'
-    '・comma 自己的警示文字由 comma 決定；log 固定中文', 'Choose the language of opview. It changes right away.\n\n'
+    '・語音需要手機的文字轉語音有該語言的語音\n'
+    '・comma 傳來的警示文字由 comma 的語言設定決定，opview 不翻譯；簡體介面只把其中的繁體字換成簡體字\n'
+    '・log 固定繁體中文', 'Choose the language of opview. It changes right away.\n\n'
     '【Options】\n'
-    '・Auto (default): Traditional Chinese if the phone is set to Chinese, English otherwise. Follows changes of the system language\n'
-    '・繁體中文, English: always use that language\n\n'
+    '・Auto (default): follows the phone. Simplified Chinese phones (mainland China, Singapore, Malaysia) get Simplified, Traditional Chinese phones (Taiwan, Hong Kong, Macau) get Traditional, all others get English\n'
+    '・简体中文, 繁體中文, English: always use that language\n\n'
     '【What changes】\n'
     '・Text on screen, descriptions and notifications\n'
     '・Google voice (stop-and-go and collision) and the language the AI voice assistant listens and answers in\n\n'
     '【Notes】\n'
-    '・English voice needs an English voice in the phone\'s Google text-to-speech\n'
-    '・Alert text from comma itself is decided by comma; logs are always in Chinese');
+    '・The voice needs that language installed in the phone\'s text-to-speech\n'
+    '・Alert text sent by comma follows the language set on comma; opview does not translate it\n'
+    '・Logs are always in Traditional Chinese');
 String get _helpAbout => tr('opview 是 openpilot 的手機顯示 App，原始碼公開，依原作者的授權條款散布。\n\n'
     '【版權】\n'
     '・opview：Copyright (c) 2026, Rick Lan（github.com/efinilan/opview）\n'
@@ -1399,7 +1401,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
     final cur = up.currentVersion.isEmpty ? '' : tr('目前 v${up.currentVersion}', 'Current v${up.currentVersion}');
     if (!up.published) {
       return _Opt(icon: const Icon(Icons.system_update_outlined), title: tr('App 更新', 'App update'),
-        status: tr('opview-cn 沒有自動更新；公開版沒有路口 E2E，裝了會蓋掉這一版', 'opview-cn has no auto update; the public app has no junction E2E and would replace this one'));
+        status: tr('opview-cn 沒有自動更新；公開版沒有路口 E2E，裝了會蓋掉這一版', 'No auto update; the public app lacks junction E2E'));
     }
     String? status;
     Color? statusColor;
@@ -1520,7 +1522,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
         final on = [
           if (settings.autoEnterOpview) tr('自動進入 opview', 'Open opview directly'),
           if (settings.autoFullscreen) tr('自動全螢幕', 'Auto fullscreen'),
-          if (settings.backgroundRun) tr('背景執行', 'Run in background'),
+          if (settings.backgroundRun) tr('背景執行', 'Background'),
           if (settings.floatWindow) tr('懸浮窗', 'Floating window'),
         ];
         return (on.isEmpty ? tr('全部關閉', 'All off') : on.join('・'), false);
@@ -1855,7 +1857,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
         return [
           _Section(tr('語言', 'Language')),
           _choice<LangMode>(context, icon: const Icon(Icons.language), title: tr('介面語言', 'Display language'),
-            help: _helpLanguage, status: '繁體中文 / English', value: AppLang.instance.mode,
+            help: _helpLanguage, status: '简体中文 / 繁體中文 / English', value: AppLang.instance.mode,
             options: [for (final m in LangMode.values) (m, langModeLabel(m))],
             short: (m) => m == LangMode.auto ? tr('自動', 'Auto') : langModeLabel(m),
             onChanged: AppLang.instance.setMode),

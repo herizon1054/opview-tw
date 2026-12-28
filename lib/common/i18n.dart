@@ -1,7 +1,10 @@
-// 介面語言（dp1.0）：繁體中文 / English，自動（跟隨手機系統語言）或手動指定
+// 介面語言（opview-cn）：簡體中文 / 繁體中文 / English，自動（跟隨手機系統語言）或手動指定
 //
 //   tr('中文', 'English')  依目前語言回傳其中一個；兩個字串都寫在使用的地方，方便對照
-//   自動：手機系統語言是中文（zh-*）→ 繁體中文，其他語言 → English。系統語言在 App 執行中改變也會跟著換
+//     簡體不另外寫：由繁體字串轉成大陸用語（lib/common/zh_hans.dart），用語不對就改 tool/i18n/hans_words.txt
+//   自動：系統語言是簡體中文（zh-Hans，或中國大陸 / 新加坡 / 馬來西亞的中文）→ 簡體中文；
+//     繁體中文（zh-Hant，或台灣 / 香港 / 澳門的中文）→ 繁體中文；其他語言 → English。
+//     系統語言在 App 執行中改變也會跟著換
 //   手動：顯示設定「語言、帳號與工具 → 語言」或主畫面「版面設定」旁的語言按鈕
 //
 // 切換後 App 不用重開：app.dart 監聽 [AppLang.instance] 後重建整個畫面樹，並通知 Android 端
@@ -12,7 +15,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-enum LangMode { auto, zh, en }
+import 'zh_hans.dart';
+
+enum LangMode { auto, hans, zh, en }
 
 class AppLang extends ChangeNotifier {
   AppLang._();
@@ -23,21 +28,34 @@ class AppLang extends ChangeNotifier {
   LangMode _mode = LangMode.auto;
   LangMode get mode => _mode;
 
-  // 還沒讀設定前（以及單元測試）是中文
-  bool _en = false;
+  // 目前實際用的語言（不會是 auto）；還沒讀設定前（以及單元測試）是繁體中文
+  LangMode _lang = LangMode.zh;
+
+  /// 目前實際用的語言（zh / hans / en）
+  static LangMode get current => instance._lang;
 
   /// 目前介面是不是英文
-  static bool get isEn => instance._en;
+  static bool get isEn => instance._lang == LangMode.en;
+
+  /// 目前介面是不是簡體中文
+  static bool get isHans => instance._lang == LangMode.hans;
+
+  /// 目前語言的地區代碼（地址、地名查詢用）
+  static String get localeId => pick('zh_TW', 'zh_CN', 'en_US');
+
+  /// 三種語言各自指定（不能用轉換的地方，例如語言代碼）
+  static T pick<T>(T zh, T hans, T en) => isEn ? en : isHans ? hans : zh;
 
   /// 語音辨識 / 語音合成用的語言代碼
-  static String get speechLocale => isEn ? 'en-US' : 'zh-TW';
+  static String get speechLocale => pick('zh-TW', 'zh-CN', 'en-US');
 
-  /// 自動模式：系統語言是中文就用中文，其他一律英文
-  static bool resolveEn(LangMode mode, Locale system) => switch (mode) {
-    LangMode.zh => false,
-    LangMode.en => true,
-    LangMode.auto => system.languageCode != 'zh',
-  };
+  /// 實際要用的語言；自動模式依系統語言決定（規則見檔案開頭）
+  static LangMode resolve(LangMode mode, Locale system) {
+    if (mode != LangMode.auto) return mode;
+    if (system.languageCode != 'zh') return LangMode.en;
+    if (system.scriptCode != null) return system.scriptCode == 'Hant' ? LangMode.zh : LangMode.hans;
+    return const {'TW', 'HK', 'MO'}.contains(system.countryCode) ? LangMode.zh : LangMode.hans;
+  }
 
   /// App 啟動時呼叫（runApp 之前）
   Future<void> load() async {
@@ -66,11 +84,11 @@ class AppLang extends ChangeNotifier {
   void systemLocaleChanged() => _apply();
 
   void _apply({bool force = false}) {
-    final en = resolveEn(_mode, PlatformDispatcher.instance.locale);
-    if (!force && en == _en) return;
-    _en = en;
-    debugPrint('[opview] 介面語言：${en ? 'English' : '繁體中文'}（${_mode.name}）');
-    _channel.invokeMethod<void>('setLanguage', en ? 'en' : 'zh').catchError((Object _) {});
+    final lang = resolve(_mode, PlatformDispatcher.instance.locale);
+    if (!force && lang == _lang) return;
+    _lang = lang;
+    debugPrint('[opview] 介面語言：${pick('繁體中文', '簡體中文', 'English')}（${_mode.name}）');
+    _channel.invokeMethod<void>('setLanguage', lang.name).catchError((Object _) {});
     notifyListeners();
   }
 
@@ -78,13 +96,16 @@ class AppLang extends ChangeNotifier {
   @visibleForTesting
   void debugSet(LangMode mode) {
     _mode = mode;
-    _en = mode == LangMode.en;
+    _lang = mode == LangMode.auto ? LangMode.zh : mode;
     notifyListeners();
   }
 }
 
 /// 依目前語言選字串
-String tr(String zh, String en) => AppLang.isEn ? en : zh;
+String tr(String zh, String en) => AppLang.isEn ? en : AppLang.isHans ? toHans(zh) : zh;
+
+/// comma 傳來的警示文字：內容與語言由 comma 決定，App 不翻譯；簡體介面只把繁體字換成簡體字
+String commaText(String s) => AppLang.isHans ? toHansChars(s) : s;
 
 final _han = RegExp(r'[\u3400-\u9fff\uf900-\ufaff]|[\ud840-\ud87f][\udc00-\udfff]');
 

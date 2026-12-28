@@ -5,6 +5,7 @@
 // three severities: normal (dark), userPrompt (orange), critical (red).
 
 import 'package:flutter/material.dart';
+import 'package:opview/common/i18n.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 
 // -- constants (alert_renderer.py:16-28) --
@@ -156,7 +157,7 @@ class AlertRenderer extends StatelessWidget {
   Widget _smallContent() {
     return Center(
       widthFactor: compact ? 1 : null,   // compact：寬度貼合文字，不撐滿
-      child: Text(uiState.alertText1,
+      child: Text(commaText(uiState.alertText1),
         style: TextStyle(
           color: Colors.white,
           fontSize: _alertFontMedium * scale * _k,
@@ -174,7 +175,7 @@ class AlertRenderer extends StatelessWidget {
       mainAxisSize: compact || fitHeight ? MainAxisSize.min : MainAxisSize.max,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Text(uiState.alertText1,
+        Text(commaText(uiState.alertText1),
           style: TextStyle(
             color: Colors.white,
             fontSize: _alertFontBig * scale * _k,
@@ -184,7 +185,7 @@ class AlertRenderer extends StatelessWidget {
         ),
         // fitHeight：標題與副標行距縮成 stock 的 30%（高度只包住文字）
         SizedBox(height: _alertLineSpacing * scale * _k * (fitHeight ? .3 : 1)),
-        Text(uiState.alertText2,
+        Text(commaText(uiState.alertText2),
           style: TextStyle(
             color: Colors.white,
             fontSize: _alertFontSmall * scale * _k,
@@ -208,7 +209,7 @@ class AlertRenderer extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             const Spacer(flex: 2),
-            Text(uiState.alertText1,
+            Text(commaText(uiState.alertText1),
               style: TextStyle(
                 color: Colors.white,
                 fontSize: fontSize1,
@@ -217,7 +218,7 @@ class AlertRenderer extends StatelessWidget {
               textAlign: TextAlign.center,
             ),
             const Spacer(),
-            Text(uiState.alertText2,
+            Text(commaText(uiState.alertText2),
               style: TextStyle(
                 color: Colors.white,
                 fontSize: _alertFontBig * scale,

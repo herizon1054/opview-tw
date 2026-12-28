@@ -28,7 +28,7 @@ const floatCloseDist = 20.0;
 
 /// 大小（狙擊鏡直徑 dp）：小 / 中 / 大
 const floatSizes = [56.0, 68.0, 84.0];
-List<String> get floatSizeLabels => AppLang.isEn ? const ['S', 'M', 'L'] : const ['小', '中', '大'];
+List<String> get floatSizeLabels => [tr('小', 'S'), tr('中', 'M'), tr('大', 'L')];
 
 /// 瞄準鏡中間的圖示（鎖定前車時顯示）：id、名稱
 ///   car 原本白色小車 / pig 豬 / sheep 羊 / chicken 雞（卡通大頭，自行繪製）

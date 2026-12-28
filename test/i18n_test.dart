@@ -1,8 +1,9 @@
-// 介面語言（dp1.0）：自動 / 手動、切換後立即換字、英文介面不溢出、英文語音指令
+// 介面語言：自動 / 手動、切換後立即換字、英文與簡體介面不溢出、英文語音指令（簡體語音在 zh_hans_test）
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opview/common/i18n.dart';
+import 'package:opview/common/zh_hans_table.dart';
 import 'package:opview/selfdrive/ui/home/home_page.dart';
 import 'package:opview/selfdrive/ui/onroad/augmented_road_view.dart';
 import 'package:opview/selfdrive/ui/settings/viewer_settings_dialog.dart';
@@ -39,20 +40,31 @@ void main() {
     addTearDown(() { tester.view.resetPhysicalSize(); tester.view.resetDevicePixelRatio(); });
   }
 
-  /// 畫面上還有沒有中文（語言名稱「繁體中文」除外）
+  /// 畫面上還有沒有不該出現的字（語言名稱除外）：英文介面 = 中文，簡體介面 = 繁體字
+  final trad = hansFrom.split('').toSet();
   List<String> hanTexts(WidgetTester tester) => [
     for (final t in tester.widgetList<Text>(find.byType(Text)))
       if ((t.data ?? t.textSpan?.toPlainText() ?? '') case final s
-          when _han.hasMatch(s.replaceAll('繁體中文', '').replaceAll('語言', ''))) s,
+          when switch (s.replaceAll('繁體中文', '').replaceAll('简体中文', '').replaceAll('語言', '')) {
+            final x => AppLang.isHans ? x.split('').any(trad.contains) : _han.hasMatch(x)
+          }) s,
   ];
 
   test('auto follows the system language; manual wins', () {
-    expect(AppLang.resolveEn(LangMode.auto, const Locale('zh', 'TW')), isFalse);
-    expect(AppLang.resolveEn(LangMode.auto, const Locale('zh', 'CN')), isFalse);
-    expect(AppLang.resolveEn(LangMode.auto, const Locale('en', 'US')), isTrue);
-    expect(AppLang.resolveEn(LangMode.auto, const Locale('ja')), isTrue);
-    expect(AppLang.resolveEn(LangMode.zh, const Locale('en')), isFalse);
-    expect(AppLang.resolveEn(LangMode.en, const Locale('zh', 'TW')), isTrue);
+    for (final (locale, lang) in [
+      (const Locale('zh', 'TW'), LangMode.zh), (const Locale('zh', 'HK'), LangMode.zh), (const Locale('zh', 'MO'), LangMode.zh),
+      (const Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant', countryCode: 'TW'), LangMode.zh),
+      (const Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant', countryCode: 'CN'), LangMode.zh),
+      (const Locale('zh', 'CN'), LangMode.hans), (const Locale('zh', 'SG'), LangMode.hans), (const Locale('zh'), LangMode.hans),
+      (const Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans', countryCode: 'CN'), LangMode.hans),
+      (const Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans', countryCode: 'HK'), LangMode.hans),
+      (const Locale('en', 'US'), LangMode.en), (const Locale('ja'), LangMode.en),
+    ]) {
+      expect(AppLang.resolve(LangMode.auto, locale), lang, reason: '$locale');
+      for (final m in [LangMode.zh, LangMode.hans, LangMode.en]) {
+        expect(AppLang.resolve(m, locale), m);
+      }
+    }
   });
 
   test('choice is saved, reloaded and sent to Android', () async {
@@ -65,14 +77,23 @@ void main() {
     await AppLang.instance.load();
     expect(AppLang.instance.mode, LangMode.en);
     expect(AppLang.isEn, isTrue);
+    await AppLang.instance.setMode(LangMode.hans);
+    expect(sent.last, 'hans');
+    expect(tr('設定', 'Settings'), '设置');
+    expect(AppLang.speechLocale, 'zh-CN');
+    expect(AppLang.localeId, 'zh_CN');
+    AppLang.instance.debugSet(LangMode.zh);
+    await AppLang.instance.load();
+    expect(AppLang.instance.mode, LangMode.hans);
     await AppLang.instance.setMode(LangMode.zh);
     expect(sent.last, 'zh');
   });
 
+  for (final lang in [LangMode.en, LangMode.hans]) {
   for (final (name, size) in [('small portrait', const Size(360, 740)), ('portrait', const Size(390, 844)), ('landscape', const Size(844, 390))]) {
     for (final style in ['quality', 'simple']) {
-      testWidgets('English home and settings: no Chinese, no overflow ($name, $style)', (tester) async {
-        AppLang.instance.debugSet(LangMode.en);
+      testWidgets('${lang.name} home and settings: nothing untranslated, no overflow ($name, $style)', (tester) async {
+        AppLang.instance.debugSet(lang);
         phone(tester, size);
         final settings = ViewerSettings();
         await settings.load();
@@ -98,8 +119,8 @@ void main() {
       });
     }
 
-    testWidgets('English driving view: no Chinese, no overflow ($name)', (tester) async {
-      AppLang.instance.debugSet(LangMode.en);
+    testWidgets('${lang.name} driving view: nothing untranslated, no overflow ($name)', (tester) async {
+      AppLang.instance.debugSet(lang);
       phone(tester, size);
       final settings = ViewerSettings();
       final state = createMockUIState()..modernOverlay = true
@@ -110,18 +131,18 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       expect(tester.takeException(), isNull);
       expect(hanTexts(tester), isEmpty);
-      expect(find.text('Exit'), findsOneWidget);
+      expect(find.text(tr('退出', 'Exit')), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       settings.dispose();
       state.dispose();
     });
-  }
+  }}
 
   testWidgets('language button on the home page switches the language', (tester) async {
     phone(tester, const Size(390, 844));
     final settings = ViewerSettings();
     await tester.pumpWidget(ListenableBuilder(listenable: AppLang.instance, builder: (_, __) => MaterialApp(
-        key: ValueKey(AppLang.isEn), theme: ThemeData.dark(), home: HomePage(
+        key: ValueKey(AppLang.current), theme: ThemeData.dark(), home: HomePage(
             settings: settings, hostGetter: () => null, onEnterOpview: () {}))));
     await tester.pump();
     expect(find.text('進入 opview'), findsOneWidget);
@@ -131,6 +152,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Enter opview'), findsOneWidget);
     expect(find.text('進入 opview'), findsNothing);
+    await tester.tap(find.byIcon(Icons.language));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('lang-hans')));
+    await tester.pumpAndSettle();
+    expect(find.text('进入 opview'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     settings.dispose();
   });

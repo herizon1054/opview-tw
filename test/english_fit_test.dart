@@ -1,4 +1,4 @@
-// 英文字數比中文多：手機字體放大時，按鈕 / 欄位的文字不可被切掉、不可貼到或超出邊緣
+// 英文字數比中文多（簡體用語也和繁體不一樣長）：手機字體放大時，按鈕 / 欄位的文字不可被切掉、不可貼到或超出邊緣
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -64,7 +64,6 @@ void main() {
   setUp(() {
     messenger.setMockMethodCallHandler(channel, (_) async => null); // 沒接的話 await 永遠不回來
     SharedPreferences.setMockInitialValues({});
-    AppLang.instance.debugSet(LangMode.en);
   });
   tearDown(() {
     AppLang.instance.debugSet(LangMode.zh);
@@ -72,10 +71,12 @@ void main() {
   });
 
   final theme = ThemeData(brightness: Brightness.dark, fontFamily: 'Outfit');
+  for (final lang in [LangMode.en, LangMode.hans]) {
   for (final (name, size) in [('360x740', const Size(360, 740)), ('396x858', const Size(396, 858)), ('740x360', const Size(740, 360))]) {
     for (final scale in [1.0, 1.3, 1.5]) {
       for (final style in ['quality', 'simple']) {
-        testWidgets('$name x$scale $style', (tester) async {
+        testWidgets('${lang.name} $name x$scale $style', (tester) async {
+          AppLang.instance.debugSet(lang);
           tester.view.physicalSize = size;
           tester.view.devicePixelRatio = 1;
           tester.platformDispatcher.textScaleFactorTestValue = scale;
@@ -102,7 +103,7 @@ void main() {
           }
 
           await check('home', HomePage(key: const ValueKey('h'), settings: settings, hostGetter: () => null, onEnterOpview: () {}));
-          final car = find.text('Car model');
+          final car = find.text(tr('車型', 'Car model'));
           if (style == 'quality' && car.evaluate().isNotEmpty) { // 展開車型欄位
             await tester.tap(car.first, warnIfMissed: false);
             await tester.pump(const Duration(milliseconds: 300));
@@ -119,14 +120,14 @@ void main() {
           await tester.tap(find.text('open'));
           await tester.pump(const Duration(milliseconds: 300));
           bad.addAll(_problems(tester).map((s) => 'layout picker: $s'));
-          Navigator.of(tester.element(find.text('Done'))).pop();
+          Navigator.of(tester.element(find.text(tr('完成', 'Done')))).pop();
           await tester.pump(const Duration(milliseconds: 300));
           settings.setDebugMode(false);
           final state = createMockUIState()..modernOverlay = true;
           await check('driving', AugmentedRoadView(key: const ValueKey('d'), uiState: state, settings: settings, onExit: () {}));
           await check('voice button', const Scaffold(body: Center(child: SizedBox(height: VoiceAssistantButton.height, child: VoiceAssistantButton()))));
           await tester.pumpWidget(const SizedBox.shrink());
-          if (cut.isNotEmpty) debugPrint('CUT $name x$scale $style\n  ${cut.join('\n  ')}');
+          if (cut.isNotEmpty) debugPrint('CUT ${lang.name} $name x$scale $style\n  ${cut.join('\n  ')}');
           settings.setUiStyle('quality');
           settings.dispose();
           state.dispose();
@@ -134,5 +135,5 @@ void main() {
         }, timeout: const Timeout(Duration(seconds: 60)));
       }
     }
-  }
+  }}
 }

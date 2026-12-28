@@ -271,10 +271,10 @@ class MainActivity: FlutterActivity() {
 
     private val nativePrefs by lazy { getSharedPreferences("opview_native", MODE_PRIVATE) }
 
-    /** 語音引擎的語言跟 App 介面（dp1.0）：中文 = zh-TW（沒有就一般中文），英文 = en-US。回傳 log 用的說明 */
+    /** 語音引擎的語言跟 App 介面（dp1.0）：繁體 = zh-TW、簡體 = zh-CN（沒有就一般中文），英文 = en-US。回傳 log 用的說明 */
     private fun applyTtsLanguage(e: android.speech.tts.TextToSpeech): String {
         val ok = android.speech.tts.TextToSpeech.LANG_AVAILABLE
-        val first = if (L.en) java.util.Locale.US else java.util.Locale.TAIWAN
+        val first = if (L.en) java.util.Locale.US else if (L.hans) java.util.Locale.SIMPLIFIED_CHINESE else java.util.Locale.TAIWAN
         val second = if (L.en) java.util.Locale.ENGLISH else java.util.Locale.CHINESE
         val a = e.setLanguage(first)
         if (a >= ok) { ttsNoVoice = false; return first.toLanguageTag() }
@@ -293,9 +293,9 @@ class MainActivity: FlutterActivity() {
     }
 
     /** Dart 切換介面語言：語音引擎換語言，舊語言的預先合成丟掉（Dart 接著會用新語言的文字重新準備） */
-    private fun applyLanguage(english: Boolean) {
-        if (!L.set(applicationContext, english)) return
-        nativeLog("介面語言：${if (english) "English" else "繁體中文"}")
+    private fun applyLanguage(language: String) {
+        if (!L.set(applicationContext, language)) return
+        nativeLog("介面語言：$language")
         dropCachedVoices()
         wantedVoices = emptyList()
         val t = tts ?: return
@@ -1229,7 +1229,7 @@ class MainActivity: FlutterActivity() {
                 }
                 // 語速（顯示設定「語音助理 → 說話速度」）：語音助理、起步提醒共用
                 // 介面語言（dp1.0，lib/common/i18n.dart）："zh" / "en"
-                "setLanguage" -> { applyLanguage(call.arguments == "en"); result.success(null) }
+                "setLanguage" -> { applyLanguage(call.arguments as? String ?: "zh"); result.success(null) }
                 "setSpeechRate" -> result.success(applySpeechRate((call.arguments as? Number)?.toFloat() ?: SPEECH_RATE_DEFAULT))
                 "assistantStopSpeak" -> {
                     try { tts?.stop() } catch (_: Exception) {}

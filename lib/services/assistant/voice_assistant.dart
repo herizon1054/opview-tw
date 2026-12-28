@@ -391,7 +391,7 @@ class VoiceAssistant {
         if (await launchUrl(u, mode: LaunchMode.externalApplication)) {
           debugPrint('[opview] 語音助理：打開地圖搜尋（${u.scheme}，$name）');
           // 廁所：地圖上的公廁不一定多，提醒超商、加油站通常可以借
-          return name == '廁所' || name == 'restrooms'
+          return name == tr('廁所', 'restrooms')
               ? tr('幫你打開 Google 地圖，找附近的廁所。便利商店和加油站通常也可以借', 'Opening Google Maps to find restrooms nearby. Convenience stores and gas stations often have one too')
               : tr('幫你打開 Google 地圖，找附近的$name', 'Opening Google Maps to find $name nearby');
         }
@@ -478,7 +478,7 @@ class VoiceAssistant {
     final lead = s.leadDistance;
     final vRel = (s.leadOne?['vRel'] as num?)?.toDouble();
     final headway = s.leadHeadway;
-    final alert = [s.alertText1, s.alertText2].where((t) => t.trim().isNotEmpty).join(tr('，', ', '));
+    final alert = [commaText(s.alertText1), commaText(s.alertText2)].where((t) => t.trim().isNotEmpty).join(tr('，', ', '));
     return {
       'connected_to_comma': true,
       'speed': conv(s.vEgo).round(),
@@ -514,7 +514,7 @@ class VoiceAssistant {
     _listenAfter = GeminiConfig.instance.enabled && RegExp(r'(嗎|呢|？|\?)\s*$').hasMatch(t);
     final rate = GeminiConfig.instance.speechRate;
     unawaited(_systemChannel.invokeMethod<String>('assistantSpeak', t).then((r) {
-      if (r != null && !r.startsWith('語音播放中') && !r.startsWith('Speaking')) debugPrint('[opview] 語音助理：$r');
+      if (r != null && !r.startsWith(tr('語音播放中', 'Speaking'))) debugPrint('[opview] 語音助理：$r');
     }).catchError((Object e) {
       debugPrint('[opview] 語音助理：語音播放失敗 ${e.runtimeType}');
       return null;

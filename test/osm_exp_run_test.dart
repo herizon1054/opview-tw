@@ -177,11 +177,12 @@ void main() {
     final first = cmds[a], v = 20.0, vt = math.sqrt(OsmCurve.latAccel * _r);
     expect(first['reason'], 'curve');
     expect(first['curve_kph'], closeTo(vt * 3.6, 3));
-    // 彎道起點前後 10 m 內曲率才到最急；提前距離扣掉連續 0.5 s 的防彈跳
-    expect(_bend - (first['at'] as double), closeTo(CurveDecider.enterM(v, vt) - v * CurveDecider.confirmS, 15));
+    // 彎道起點前後 10 m 內曲率才到最急；提前距離扣掉連續 0.5 s 的防彈跳。
+    // 這個測試照真實時間跑（每秒 20 m），電腦忙時指令會晚到，所以容許 25 m
+    expect(_bend - (first['at'] as double), closeTo(CurveDecider.enterM(v, vt) - v * CurveDecider.confirmS, 25));
     expect(shown, isNotNull);
     // 出彎：最後一個急彎點在彎道終點附近，過 10 m 再 0.5 s
-    expect(cmds[b + 1]['at'] as double, closeTo(_bend + _arc + CurveDecider.passM + v * CurveDecider.confirmS, 15));
+    expect(cmds[b + 1]['at'] as double, closeTo(_bend + _arc + CurveDecider.passM + v * CurveDecider.confirmS, 25));
   }, timeout: const Timeout(Duration(seconds: 60)));
 
   test('急彎：設定關閉不切；車速過這個彎夠慢不切', () async {

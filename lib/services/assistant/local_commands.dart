@@ -3,6 +3,7 @@
 // 句子比較長（可能夾帶其他要求，例如「截圖然後告訴我車速」）時交給 Gemini 判斷。
 
 import 'package:opview/common/i18n.dart';
+import 'package:opview/common/zh_hans.dart';
 import 'local_commands_en.dart';
 
 enum LocalAction { screenshot, startRecording, stopRecording, recordingStatus }
@@ -25,7 +26,25 @@ const localCommandMaxChars = 12;
 
 final _strip = RegExp(r'[\s，。！？、,.!?：:；;「」"“”…~～]');
 
-String normalizeSpeech(String s) => s.replaceAll(_strip, '');
+String normalizeSpeech(String s) {
+  final t = s.replaceAll(_strip, '');
+  return AppLang.isHans ? toHansChars(t) : t;
+}
+
+// 簡體介面：語音辨識（zh-CN）給的是簡體字，下面的關鍵字清單是繁體，比對前先逐字轉成簡體（每份清單只轉一次）
+final Map<List<String>, List<String>> _hansLists = Map.identity();
+final Map<String, String> _hansKeys = {};
+
+/// 關鍵字換成目前語言的字
+String _k(String word) => AppLang.isHans ? _hansKeys[word] ??= toHansChars(word) : word;
+List<String> _ks(List<String> words) =>
+    AppLang.isHans ? _hansLists[words] ??= [for (final w in words) toHansChars(w)] : words;
+
+/// 句子裡有沒有清單中任何一個詞
+bool _hit(List<String> words, String t) => _ks(words).any(t.contains);
+
+/// 回答、搜尋字換成目前語言的用語（便利商店 → 便利店）
+String _out(String s) => AppLang.isHans ? toHans(s) : s;
 
 // 關鍵字（2026-11-24 擴充：台灣華語口語＋台語）。
 // 台語：Google 語音辨識（zh-TW）是華語模型，台語會被轉成台語漢字或華語諧音（「落雨」「窒車」「佗位」「偌緊」「毋免」），
@@ -56,17 +75,17 @@ LocalCommand? parseLocalCommand(String text, {bool strict = true}) {
   final t = normalizeSpeech(text);
   if (t.isEmpty) return null;
   if (strict && t.length > localCommandMaxChars) return null;
-  final rec = t.contains('錄') || t.contains('攝影');
-  if (rec && _askWords.any(t.contains) && !_startWords.any(t.contains)) {
+  final rec = _hit(const ['錄', '攝影'], t);
+  if (rec && _hit(_askWords, t) && !_hit(_startWords, t)) {
     return const LocalCommand(LocalAction.recordingStatus);
   }
-  if (_stopExact.contains(t) || _stopWords.any(t.contains)) return const LocalCommand(LocalAction.stopRecording);
-  if (_shotWords.any(t.contains)) return const LocalCommand(LocalAction.screenshot);
+  if (_stopExact.any((w) => _k(w) == t) || _hit(_stopWords, t)) return const LocalCommand(LocalAction.stopRecording);
+  if (_hit(_shotWords, t)) return const LocalCommand(LocalAction.screenshot);
   if (rec) return LocalCommand(LocalAction.startRecording, seconds: parseDurationSec(t));
   return null;
 }
 
-final _durRe = RegExp(r'([0-9]+|[零〇一二兩三四五六七八九十百半]+)(秒|分鐘|分)(半)?');
+final _durRe = RegExp(r'([0-9]+|[零〇一二兩两三四五六七八九十百半]+)(秒|分鐘|分钟|分)(半)?');
 
 /// 「30秒」「三十秒」「兩分鐘」「一分半」「半分鐘」→ 秒數；沒有就 null
 int? parseDurationSec(String text) {
@@ -87,7 +106,7 @@ int? parseDurationSec(String text) {
   return r > 0 ? r : null;
 }
 
-const _digits = {'零': 0, '〇': 0, '一': 1, '二': 2, '兩': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9};
+const _digits = {'零': 0, '〇': 0, '一': 1, '二': 2, '兩': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9};
 
 /// 中文數字（0–999）：「十」「二十五」「一百二十」「兩」
 int? parseChineseNumber(String s) {
@@ -158,28 +177,28 @@ const _timeClockWords = ['幾點', '幾分', '時間', '報時', '點了', '點�
 String spokenTime(DateTime now, String text) {
   if (AppLang.isEn) return spokenTimeEn(now, text);
   final t = normalizeSpeech(text);
-  final wantDate = _timeDateWords.any(t.contains);
-  final wantClock = _timeClockWords.any(t.contains) || !wantDate;
+  final wantDate = _hit(_timeDateWords, t);
+  final wantClock = _hit(_timeClockWords, t) || !wantDate;
   var dayOffset = 0, dayName = '今天';
   if (asksTomorrow(t)) {
     dayOffset = 1;
     dayName = '明天';
-  } else if (['後天', '後日'].any(t.contains)) {
+  } else if (_hit(['後天', '後日'], t)) {
     dayOffset = 2;
     dayName = '後天';
-  } else if (['昨天', '昨昏', '昨日'].any(t.contains)) {
+  } else if (_hit(['昨天', '昨昏', '昨日'], t)) {
     dayOffset = -1;
     dayName = '昨天';
   }
   const week = ['一', '二', '三', '四', '五', '六', '日'];
   final d = DateTime(now.year, now.month, now.day + dayOffset);
   final date = '$dayName是 ${d.month} 月 ${d.day} 日，星期${week[d.weekday - 1]}';
-  if (!wantClock) return date;
+  if (!wantClock) return _out(date);
   final h = now.hour, m = now.minute;
   final part = h < 5 ? '凌晨' : h < 12 ? '上午' : h == 12 ? '中午' : h < 18 ? '下午' : '晚上';
   final h12 = h % 12 == 0 ? 12 : h % 12;
   final clock = '現在是$part $h12 點${m == 0 ? '整' : ' $m 分'}';
-  return wantDate ? '$clock，$date' : clock;
+  return _out(wantDate ? '$clock，$date' : clock);
 }
 
 // ---- 附近地點（2026-11-25，方案 B：打開 Google 地圖搜尋，不用金鑰）----
@@ -220,13 +239,13 @@ const List<PoiCategory> _poiCategories = [
     '車欲無電', '電車欲無電',
   ]),
   (label: '換電站', query: 'Gogoro 換電站', words: ['換電站', '換電池', '換電', 'GoStation', 'gogoro換電']),
-  (label: '便利商店', query: '便利商店', words: ['便利商店', '超商', '超市', '量販店', '欲買物件', '買東西']),
+  (label: '便利商店', query: '便利商店', words: ['便利商店', '便利店', '超商', '超市', '量販店', '欲買物件', '買東西']),
   (label: '休息站', query: '休息站', words: ['休息站', '服務區', '歇睏']),
   (label: '動物醫院', query: '動物醫院', words: ['動物醫院', '寵物醫院', '獸醫']), // 要在「醫院」之前
   (label: '醫院', query: '醫院', words: ['醫院', '急診', '診所', '看醫生', '病院', '看先生']),
-  (label: '藥局', query: '藥局', words: ['藥局', '藥房', '買藥']),
+  (label: '藥局', query: '藥局', words: ['藥局', '藥店', '藥房', '買藥']),
   (label: '警察局', query: '派出所', words: ['警察局', '派出所']), // 不收單獨「警察」：「前面有警察嗎」是問測速
-  (label: 'ATM', query: 'ATM', words: ['ATM', 'atm', '提款機', '領錢', '提錢', '銀行']),
+  (label: 'ATM', query: 'ATM', words: ['ATM', 'atm', '提款機', '取款機', '領錢', '取錢', '提錢', '銀行']),
   (label: '洗車場', query: '洗車場', words: ['洗車']),
   (label: '咖啡店', query: '咖啡店', words: ['咖啡', '啉咖啡']),
 ];
@@ -285,7 +304,7 @@ const Map<String, String> _poiPlaces = {
   '遊樂園': '遊樂園', '樂園': '遊樂園', '動物園': '動物園', '水族館': '水族館', '博物館': '博物館', '美術館': '美術館', '展覽': '展覽',
   '古蹟': '古蹟', '廟宇': '廟宇', '寺廟': '寺廟', '拜拜': '廟宇', '教堂': '教堂', '觀光工廠': '觀光工廠', '商圈': '商圈',
   '百貨': '百貨公司', '購物中心': '購物中心', 'outlet': 'outlet', 'Outlet': 'outlet', '電影院': '電影院', '看電影': '電影院',
-  '公園': '公園', '散步': '公園', '運動公園': '運動公園', '自行車道': '自行車道', '騎腳踏車': '自行車道',
+  '公園': '公園', '散步': '公園', '運動公園': '運動公園', '自行車道': '自行車道', '騎腳踏車': '自行車道', '騎自行車': '自行車道',
   // 台語：𨑨迌 / 坦迌 / 七逃（遊玩）、好耍（好玩）、踅街（逛街）、四界行行（到處走走）
   '𨑨迌': '景點', '坦迌': '景點', '七逃': '景點', '佚陶': '景點', '好耍': '景點', '踅街': '商圈', '四界行': '景點',
 };
@@ -307,13 +326,13 @@ const _poiFillers = ['這附近', '附近', '最近的', '最近', '哪裡有', 
   '佗位', '佇佗', '有無', '揣', '欲', '咧', '啦', '無'];
 
 String? _poiFreeForm(String t) {
-  if (!_poiFindCues.any(t.contains)) return null;
+  if (!_hit(_poiFindCues, t)) return null;
   var r = t;
-  for (final f in [..._poiFillers]..sort((a, b) => b.length.compareTo(a.length))) {
+  for (final f in [..._ks(_poiFillers)]..sort((a, b) => b.length.compareTo(a.length))) {
     r = r.replaceAll(f, '');
   }
   if (r.length < 2 || r.length > 10) return null;
-  return _poiPlaceSuffixes.any(r.endsWith) ? r : null;
+  return _ks(_poiPlaceSuffixes).any(r.endsWith) ? r : null;
 }
 
 /// 品牌：說了品牌就直接搜品牌（「附近有沒有麥當勞」→ 麥當勞）
@@ -349,6 +368,8 @@ const Map<String, List<String>> _brandFalse = {
   '得正': ['得正確', '得正常', '得正好', '得正式'],
 };
 
+({String label, String query}) _poi(String label, [String? query]) => (label: _out(label), query: _out(query ?? label));
+
 /// 問附近地點：回傳要搜尋的關鍵字與種類名稱；不是問地點回 null
 ({String label, String query})? parsePoi(String text) {
   if (!hasHan(text)) {
@@ -360,24 +381,24 @@ const Map<String, List<String>> _brandFalse = {
   // 順序：廁所 > 品牌 > 非吃的種類（加油站、廁所…）> 吃什麼（早餐、牛肉麵…）> 景點休閒 > 清單外的店名 > 一般「找吃的」
   // 廁所最優先（2026-11-26 依使用者）：「全家有廁所嗎」「中油的洗手間」也是找廁所，不是找品牌
   final toilet = _poiCategories.first;
-  if (toilet.words.any(t.contains)) return (label: toilet.label, query: toilet.query);
+  if (_hit(toilet.words, t)) return _poi(toilet.label, toilet.query);
   final lowerT = t.toLowerCase();
   for (final e in _poiBrands.entries) {
-    if (_brandFalse[e.key]?.any(t.contains) ?? false) continue;
-    if (t.contains(e.key) || lowerT.contains(e.key.toLowerCase())) return (label: e.value, query: e.value);
+    if (_hit(_brandFalse[e.key] ?? const [], t)) continue;
+    if (t.contains(_k(e.key)) || lowerT.contains(_k(e.key).toLowerCase())) return _poi(e.value);
   }
   for (final c in _poiCategories) {
-    if (c.words.any(t.contains)) return (label: c.label, query: c.query);
+    if (_hit(c.words, t)) return _poi(c.label, c.query);
   }
   for (final e in _poiFoodsByLength) {
-    if (lowerT.contains(e.key)) return (label: e.value, query: e.value);
+    if (lowerT.contains(_k(e.key))) return _poi(e.value);
   }
   for (final e in _poiPlacesByLength) {
-    if (t.contains(e.key)) return (label: e.value, query: e.value);
+    if (t.contains(_k(e.key))) return _poi(e.value);
   }
   final free = _poiFreeForm(t);
-  if (free != null) return (label: free, query: free);
-  if (_poiEatOut.words.any(t.contains)) return (label: _poiEatOut.label, query: _poiEatOut.query);
+  if (free != null) return _poi(free);
+  if (_hit(_poiEatOut.words, t)) return _poi(_poiEatOut.label, _poiEatOut.query);
   return null;
 }
 
@@ -386,14 +407,14 @@ QueryIntent? parseQueryIntent(String text) {
   final t = normalizeSpeech(text);
   if (t.isEmpty) return null;
   // 順序：天氣 > 附近地點 > 路況（不在本機回答）> 所在道路 > 時間 > 本車車速
-  if (_weatherWords.any(t.contains)) return QueryIntent.weather;
+  if (_hit(_weatherWords, t)) return QueryIntent.weather;
   // 附近地點（加油站、餐廳…）放在路況、所在道路之前：「前面有什麼好吃的」「哪裡有加油站」不是問路況 / 道路
   if (parsePoi(t) != null) return QueryIntent.poi;
-  if (_trafficWords.any(t.contains)) return null;
-  if (_roadWords.any(t.contains)) return QueryIntent.road;
+  if (_hit(_trafficWords, t)) return null;
+  if (_hit(_roadWords, t)) return QueryIntent.road;
   // 時間放在所在道路之後：「這是國道幾號」是問道路，不是問日期
-  if (_timeWords.any(t.contains)) return QueryIntent.time;
-  if (_speedWords.any(t.contains)) return QueryIntent.speed;
+  if (_hit(_timeWords, t)) return QueryIntent.time;
+  if (_hit(_speedWords, t)) return QueryIntent.speed;
   return null;
 }
 
@@ -411,7 +432,7 @@ bool localQueryFirst(String text) {
   if (!hasHan(text)) return localQueryFirstEn(text);
   final t = normalizeSpeech(text);
   if (t.isEmpty || t.length > localQueryMaxChars) return false;
-  if (_explainWords.any(t.contains) || _comboWords.any(t.contains)) return false;
+  if (_hit(_explainWords, t) || _hit(_comboWords, t)) return false;
   return true;
 }
 
@@ -429,7 +450,7 @@ String? weatherPlace(String text) {
     '出太陽', '太陽', '晴天', '陰天', '起霧', '打雷', '雷雨', '雨傘', '豪雨', '大雨',
   ];
   // 長的先去掉（「落雨」要在「雨」之前，否則會剩下「落」被當成地名）
-  for (final f in [...filler]..sort((a, b) => b.length.compareTo(a.length))) {
+  for (final f in [..._ks(filler)]..sort((a, b) => b.length.compareTo(a.length))) {
     t = t.replaceAll(f, '');
   }
   return t.length >= 2 ? t : null;
@@ -439,6 +460,6 @@ String? weatherPlace(String text) {
 bool asksTomorrow(String text) {
   if (!hasHan(text)) return RegExp(r'\btomorrow\b', caseSensitive: false).hasMatch(text);
   final t = normalizeSpeech(text);
-  return ['明天', '明早', '明仔載', '明仔再', '明日'].any(t.contains);
+  return _hit(['明天', '明早', '明仔載', '明仔再', '明日'], t);
 }
 

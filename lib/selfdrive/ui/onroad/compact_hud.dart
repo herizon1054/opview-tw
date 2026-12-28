@@ -30,7 +30,7 @@ class CompactHud extends StatelessWidget {
         Positioned(bottom: 0, left: 0, right: 0, child: Container(
           color: state.alertStatus == 2 ? const Color(0xFFCC2233) : const Color(0xEE533C16),
           padding: EdgeInsets.all(3*u),
-          child: Text([state.alertText1, state.alertText2].where((s) => s.isNotEmpty).join('\n'),
+          child: Text(commaText([state.alertText1, state.alertText2].where((s) => s.isNotEmpty).join('\n')),
             maxLines: 3, overflow: TextOverflow.ellipsis,
             style: TextStyle(color: Colors.white, fontSize: 7*u, fontWeight: FontWeight.bold)),
         )),

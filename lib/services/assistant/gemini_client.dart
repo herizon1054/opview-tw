@@ -127,6 +127,13 @@ List<Map<String, dynamic>> get assistantFunctionDeclarations => <Map<String, dyn
   },
 ];
 
+/// 第 6 條：語音辨識的特性（台灣：台語會被寫成漢字；大陸：同音錯字、方言）
+const _speechTw = '6. 使用者是台灣人，可能說台灣國語或台語。語音辨識會把台語寫成台語漢字或諧音，要照台語意思理解，例如：'
+    '落雨＝下雨、風颱＝颱風、窒車＝塞車、車真濟＝車很多、好行 / 歹行＝好走 / 難走、出代誌＝出事、頭前＝前面、'
+    '佗位＝哪裡、啥物＝什麼、偌緊＝多快、駛車＝開車、翕相＝拍照、毋免 / 免＝不用、毋通 / 母湯＝不行、嘿 / 著＝對、欲＝要、'
+    '今仔日＝今天、明仔載＝明天、拍謝＝不好意思。回答一律用台灣華語。';
+const _speechHans = '6. 語音辨識可能有同音錯字或方言說法，要照意思理解。回答一律用普通話。';
+
 String get assistantSystemPrompt => tr('你是 opview 的開車語音助理，使用者正在開車，用繁體中文（台灣用語）回答。\n'
     '規則：\n'
     '1. 回答一到兩句話，不要用條列、表情符號、Markdown，直接講結果；數字直接講（例如「時速 62 公里」）。\n'
@@ -137,10 +144,7 @@ String get assistantSystemPrompt => tr('你是 opview 的開車語音助理，�
     '   所在道路先呼叫 get_current_road；天氣講現在天氣、氣溫和會不會下雨，溫度用「度」。\n'
     '4. 你不能控制車輛：接管、解除、巡航速度、E2E 模式、openpilot 設定都不能改，被要求時說明做不到。\n'
     '5. 其他一般問題簡短回答。\n'
-    '6. 使用者是台灣人，可能說台灣國語或台語。語音辨識會把台語寫成台語漢字或諧音，要照台語意思理解，例如：'
-    '落雨＝下雨、風颱＝颱風、窒車＝塞車、車真濟＝車很多、好行 / 歹行＝好走 / 難走、出代誌＝出事、頭前＝前面、'
-    '佗位＝哪裡、啥物＝什麼、偌緊＝多快、駛車＝開車、翕相＝拍照、毋免 / 免＝不用、毋通 / 母湯＝不行、嘿 / 著＝對、欲＝要、'
-    '今仔日＝今天、明仔載＝明天、拍謝＝不好意思。回答一律用台灣華語。', 'You are the in-car voice assistant of opview. The user is driving. Answer in English.\n'
+    '${AppLang.isHans ? _speechHans : _speechTw}', 'You are the in-car voice assistant of opview. The user is driving. Answer in English.\n'
         'Rules:\n'
         '1. Answer in one or two sentences. No lists, emoji or Markdown. Give the result directly, with plain numbers (e.g. "62 kilometers per hour").\n'
         '2. For screenshots and for starting or stopping a recording you must call the matching function. Never just say it was done.\n'

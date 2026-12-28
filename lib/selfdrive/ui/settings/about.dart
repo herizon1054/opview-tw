@@ -31,6 +31,8 @@ void _registerLicenses() {
     yield LicenseEntryWithLineBreaks(['MapLibre Native'], await rootBundle.loadString('assets/licenses/maplibre_BSD.txt'));
     yield LicenseEntryWithLineBreaks([tr('Noto Sans（地圖英數字型）', 'Noto Sans (map labels)')], await rootBundle.loadString('assets/licenses/NotoSans_OFL.txt'));
     final apache = await rootBundle.loadString('assets/licenses/apache-2.0.txt');
+    // 簡體中文的單字對照表（tool/i18n/ts_chars.txt）
+    yield LicenseEntryWithLineBreaks([tr('OpenCC（簡繁對照表）', 'OpenCC (Simplified Chinese table)')], apache);
     yield LicenseEntryWithLineBreaks([tr('EfficientDet-Lite0（Google MediaPipe）', 'EfficientDet-Lite0 (Google MediaPipe)'), tr('LiteRT（Google）', 'LiteRT (Google)')], apache);
   });
 }

@@ -118,7 +118,7 @@ class WeatherService {
   Future<({String street, String? city, double? heading})> locate() async {
     final pos = await _position();
     try {
-      await setLocaleIdentifier(AppLang.isEn ? 'en_US' : 'zh_TW');
+      await setLocaleIdentifier(AppLang.localeId);
       final marks = await placemarkFromCoordinates(pos.latitude, pos.longitude).timeout(const Duration(seconds: 6));
       var street = '';
       String? city;
@@ -137,7 +137,7 @@ class WeatherService {
   /// 鄉鎮名稱（「台中市西屯區」）；查不到就「目前位置」
   Future<String> _placeName(double lat, double lon) async {
     try {
-      await setLocaleIdentifier(AppLang.isEn ? 'en_US' : 'zh_TW');
+      await setLocaleIdentifier(AppLang.localeId);
       final marks = await placemarkFromCoordinates(lat, lon).timeout(const Duration(seconds: 5));
       if (marks.isNotEmpty) {
         final m = marks.first;

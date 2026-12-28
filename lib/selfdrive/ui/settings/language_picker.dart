@@ -1,10 +1,11 @@
-// 介面語言選擇（dp1.0）：自動（跟隨系統）/ 繁體中文 / English。主畫面右上角與顯示設定共用。
+// 介面語言選擇：自動（跟隨系統）/ 简体中文 / 繁體中文 / English。主畫面右上角與顯示設定共用。
 import 'package:flutter/material.dart';
 import 'package:opview/common/i18n.dart';
 
 /// 選項名稱；語言本身用該語言寫，看不懂目前介面也找得到自己的語言
 String langModeLabel(LangMode m) => switch (m) {
   LangMode.auto => tr('自動（跟隨系統）', 'Auto (system language)'),
+  LangMode.hans => '简体中文',
   LangMode.zh => '繁體中文',
   LangMode.en => 'English',
 };
