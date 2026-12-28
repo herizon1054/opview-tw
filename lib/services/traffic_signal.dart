@@ -24,10 +24,11 @@ class IntersectionCue {
   double _since = double.infinity;
 
   /// 是否為「前方路口的號誌」：[x0]–[y1] 正規化座標
-  /// [minH]：框最小高度（整張畫面比例）；[minScore]：分數門檻
+  /// [minH]：框最小高度（整張畫面比例）；[maxBottom]：框下緣最低位置（背景號誌偵測：地平線，排除高架上看到的平面號誌）
+  /// [minScore]：分數門檻（3D 畫面 0.4；背景號誌偵測 [signalOnlyMinScore]，2026-12-22）
   static bool aheadBox(double score, double x0, double y0, double x1, double y1,
-          {double centerX = .5, double minH = .012, double minScore = .4}) =>
-      score >= minScore && (y0 + y1) / 2 <= .65 && ((x0 + x1) / 2 - centerX).abs() <= .3 && (y1 - y0) >= minH;
+          {double centerX = .5, double minH = .012, double maxBottom = 1.0, double minScore = .4}) =>
+      score >= minScore && (y0 + y1) / 2 <= .65 && ((x0 + x1) / 2 - centerX).abs() <= .3 && (y1 - y0) >= minH && y1 <= maxBottom;
 
   /// 一次辨識：[seen] = 這張有沒有看到前方號誌
   void observe(bool seen, DateTime now) {

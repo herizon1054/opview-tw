@@ -75,8 +75,18 @@ void main() {
     setUp(() {
       SharedPreferences.setMockInitialValues({});
       up.currentBuild = () async => 216;
+      up.published = true;
       up.state.value = const UpdateState(UpdatePhase.idle);
       up.notice.value = null;
+    });
+
+    tearDown(() => up.published = updatesPublished);
+
+    test('opview-cn 沒有發佈處：不自動檢查（公開版會蓋掉這一版）', () async {
+      up.published = updatesPublished;
+      serve(200, _manifest(code: 300));
+      expect(await up.autoCheck(force: true), isFalse);
+      expect(up.notice.value, isNull);
     });
 
     test('有新版 → 提醒；6 小時內不再自動檢查；force 可以', () async {

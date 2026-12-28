@@ -1,5 +1,5 @@
-// 實驗模式圖示：comma 目前是實驗模式（E2E）時顯示在道路畫面上。
-// 狀態看 UIState.e2eBadge（= comma 回報的 selfdriveState.experimentalMode），資料中斷時不顯示。
+// 實驗模式圖示：comma 目前是實驗模式（E2E）、或路口 E2E 判斷正在要求 E2E 時顯示在道路畫面上。
+// 狀態看 UIState.e2eBadge（= comma 回報的 selfdriveState.experimentalMode 或 osmE2E），資料中斷時不顯示。
 // 圖案（2026-11-12）：改用 openpilot HUD 的實驗模式圖示 selfdrive/assets/icons/experimental.png
 // （onroad/exp_button.py 的 _txt_exp；檔案 sha256 1e58deb1…，與分支 LFS 指標一致），
 // 畫法同 ExpButton：黑色半透明圓底（alpha 166）＋圖示（openpilot 按鈕 192 / 圖示 140 ≈ 0.73）。

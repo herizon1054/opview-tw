@@ -3,6 +3,7 @@
 //   地圖檔：各地區的 OpenStreetMap 資料（PMTiles），由 GitHub Actions「Map data」產生，放在 Releases 的 map-data；
 //   地區清單 maps.json（名稱、範圍、大小、檢查碼）也在那裡，新增地區不用更新 App。
 //   只有取得清單、按下載 / 更新時連網；下載完成、核對 SHA256 後才啟用，之後看地圖完全不需要網路。
+//   （2026-12-28 opview-cn）路口資料（.opj，路口 E2E 用）也用這一套下載：[OfflineMap.roads]，清單是 roads.json，格式相同。
 //   可以同時放多個地區，依車子位置自動換；下載到一半中斷可以續傳。檔案在 App 自己的資料夾（移除 App 時一起刪除）。
 import 'dart:async';
 import 'dart:convert';
@@ -19,6 +20,12 @@ import 'app_update.dart' show updateReleasesRepo;
 const _base = 'https://github.com/$updateReleasesRepo/releases/download/map-data';
 const mapCatalogUrl = '$_base/maps.json';
 
+/// 路口資料放在公開的資料 repo（私人 repo 的 Release 附件要登入，App 沒有 token 下載不了）。
+/// 用自己的 Release 標籤，不影響同一個 repo 裡台灣資料用的 releases/latest
+const roadReleasesRepo = 'herizon1054/opview-osm';
+const _roadBase = 'https://github.com/$roadReleasesRepo/releases/download/cn-roads';
+const roadCatalogUrl = '$_roadBase/roads.json';
+
 /// 一個地區的地圖（maps.json 的一筆；已下載的也用同樣格式存在手機）
 class MapRegion {
   final String id, zh, en, version, file, sha256;
@@ -31,14 +38,14 @@ class MapRegion {
       required this.file, required this.sha256, required this.size, required this.poly, this.groupZh, this.groupEn});
 
   /// 檔名、檢查碼格式不對就不採用
-  static MapRegion? fromJson(Object? j) {
+  static MapRegion? fromJson(Object? j, {String ext = 'pmtiles'}) {
     if (j is! Map) return null;
     final id = j['id'], zh = j['zh'], en = j['en'], v = j['version'], f = j['file'], s = j['sha256'], n = j['size'], p = j['poly'];
     if (id is! String || zh is! String || en is! String || v is! String || f is! String || s is! String ||
         n is! int || n <= 0 || p is! List) {
       return null;
     }
-    if (!RegExp(r'^[A-Za-z0-9._-]+\.pmtiles$').hasMatch(f) || !RegExp(r'^[0-9a-f]{64}$').hasMatch(s)) return null;
+    if (!RegExp('^[A-Za-z0-9._-]+\\.$ext\$').hasMatch(f) || !RegExp(r'^[0-9a-f]{64}$').hasMatch(s)) return null;
     final rings = <List<double>>[
       for (final r in p)
         if (r is List && r.length >= 6 && r.length.isEven && r.every((x) => x is num)) [for (final x in r) (x as num).toDouble()],
@@ -124,16 +131,22 @@ class MapState {
 }
 
 class OfflineMap {
-  OfflineMap._();
+  OfflineMap._({this.base = _base, this.catalogName = 'maps.json', this.ext = 'pmtiles', this.folder = 'map', this.roadData = false});
   static final instance = OfflineMap._();
+
+  /// 路口資料（路口 E2E 用；和地圖分開存、分開下載）
+  static final roads = OfflineMap._(base: _roadBase, catalogName: 'roads.json', ext: 'opj', folder: 'roads', roadData: true);
+
+  final String base, catalogName, ext, folder;
+  final bool roadData;
 
   /// 只有 Android 有地圖畫面（OpviewMap.kt）
   static bool get supported => defaultTargetPlatform == TargetPlatform.android;
 
   final state = ValueNotifier<MapState>(const MapState());
   http.Client Function() clientFactory = http.Client.new;
-  Future<Directory> Function() dirFactory =
-      () async => Directory('${(await getApplicationSupportDirectory()).path}/map');
+  late Future<Directory> Function() dirFactory =
+      () async => Directory('${(await getApplicationSupportDirectory()).path}/$folder');
 
   bool _cancel = false;
   Future<void>? _loading;
@@ -150,9 +163,9 @@ class OfflineMap {
         queue: queue ?? s.queue, message: message, error: error);
   }
 
-  static List<MapRegion> _parse(Object? j) => [
+  List<MapRegion> _parse(Object? j) => [
     if (j is Map && j['maps'] is List)
-      for (final m in j['maps'] as List) if (MapRegion.fromJson(m) case final r?) r,
+      for (final m in j['maps'] as List) if (MapRegion.fromJson(m, ext: ext) case final r?) r,
   ];
 
   /// 讀取手機裡已有的地圖與上次的地區清單（只做一次）
@@ -194,7 +207,8 @@ class OfflineMap {
     _keep(s, loading: true);
     final client = clientFactory();
     try {
-      final r = await client.get(Uri.parse(mapCatalogUrl)).timeout(const Duration(seconds: 20));
+      final r = await client.get(Uri.parse('$base/$catalogName')).timeout(const Duration(seconds: 20));
+      if (r.statusCode == 404 && roadData) throw const _Gone();
       if (r.statusCode != 200) throw HttpException('HTTP ${r.statusCode}');
       final list = _parse(jsonDecode(utf8.decode(r.bodyBytes)));
       if (list.isEmpty) throw const FormatException('empty catalog');
@@ -205,7 +219,9 @@ class OfflineMap {
       if (quiet || state.value.busy) {
         _keep(state.value, loading: false);
       } else {
-        _set(loadingCatalog: false, error: true, message: tr('無法取得地區清單，請確認手機可以上網', 'Can\'t get the region list, check the internet connection'));
+        _set(loadingCatalog: false, error: true, message: e is _Gone
+            ? tr('下載處還沒有路口資料；可以先用 USB 把 .opj 檔放進手機', 'No junction data to download yet; copy .opj files by USB instead')
+            : tr('無法取得地區清單，請確認手機可以上網', 'Can\'t get the region list, check the internet connection'));
       }
     } finally {
       client.close();
@@ -255,7 +271,7 @@ class OfflineMap {
     } on FormatException catch (e) {
       _set(error: true, message: e.message);
     } on _Gone {
-      _set(error: true, message: tr('地圖已有新版，請再按一次下載', 'A newer map is available, tap download again'));
+      _set(error: true, message: tr('已有新版，請再按一次下載', 'A newer version is available, tap download again'));
       unawaited(refreshCatalog(quiet: true));
     } catch (e) {
       debugPrint('[opview] 離線地圖下載失敗：$e');
@@ -276,7 +292,7 @@ class OfflineMap {
     if (got > r.size) { part.deleteSync(); got = 0; }
     if (got < r.size) {
       _set(downloading: r.id, progress: got / r.size);
-      final req = http.Request('GET', Uri.parse(r.url));
+      final req = http.Request('GET', Uri.parse('$base/${r.file}'));
       if (got > 0) req.headers['Range'] = 'bytes=$got-';
       final resp = await client.send(req).timeout(const Duration(seconds: 30));
       if (resp.statusCode == 404) throw const _Gone();
@@ -312,13 +328,14 @@ class OfflineMap {
     final old = state.value.installedOf(r.id);
     final list = [for (final x in state.value.installed) if (x.id != r.id) x, r];
     _write('installed.json', list);
-    _set(installed: list, message: tr('${r.fullZh}地圖下載完成', '${r.en} map downloaded'));
+    _set(installed: list, message: roadData ? tr('${r.fullZh}路口資料下載完成', '${r.en} junction data downloaded')
+        : tr('${r.fullZh}地圖下載完成', '${r.en} map downloaded'));
     if (old != null && old.file != r.file) _delete(old);
   }
 
-  /// 檔名：<地區 id>-<日期>-<檢查碼前 8 碼>.pmtiles
-  static bool _regionOfFile(File f, String id) =>
-      RegExp('^${RegExp.escape(id)}-[0-9]{8}-[0-9a-f]{8}\\.pmtiles').hasMatch(f.uri.pathSegments.last);
+  /// 檔名：<地區 id>-<日期>-<檢查碼前 8 碼>.pmtiles（路口資料 .opj）
+  bool _regionOfFile(File f, String id) =>
+      RegExp('^${RegExp.escape(id)}-[0-9]{8}-[0-9a-f]{8}\\.$ext').hasMatch(f.uri.pathSegments.last);
 
   void _delete(MapRegion r) {
     try { File(pathOf(r)).deleteSync(); } catch (e) { debugPrint('[opview] 離線地圖刪除失敗：$e'); }

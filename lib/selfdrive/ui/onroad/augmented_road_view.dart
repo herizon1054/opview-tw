@@ -16,6 +16,8 @@ import 'throttled_hud.dart';
 import 'event_marquee.dart';
 import 'stop_go_overlay.dart';
 import 'experimental_badge.dart';
+import 'package:opview/services/osm/osm_exp_service.dart';
+import 'osm_exp_badge.dart';
 import 'package:opview/services/stop_go_alerts.dart';
 import 'blindspot_glow.dart';
 import 'vehicle_details.dart';
@@ -87,6 +89,8 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   late bool _showRail;
   bool _showDetails = false;
   Timer? _freshnessTimer;
+  /// 切到背景時驅動路口 E2E 判斷與背景號誌偵測：背景不會 build，_syncDetection 平常只在 build 呼叫 → 每 500 ms 由這裡呼叫
+  Timer? _bgSyncTimer;
   // -- 自動進入全螢幕（顯示設定）--
   // 連線（false→true）或剛開啟此設定時排程；畫面資料開始更新後倒數 3 秒收起側欄。
   // 使用者在倒數期間點了側欄任何按鈕就取消；手動叫回側欄後不再自動收起，直到下次連線。
@@ -147,11 +151,22 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   void _addDetectListeners() {
     ObjectDetectionService.instance.fallback.addListener(_onDetectFallback);
     ObjectDetectionService.instance.downgrade.addListener(_onDetectDowngrade);
+    OsmExpService.instance.state.addListener(_onOsmExp);
+    _onOsmExp();
   }
 
   void _removeDetectListeners() {
     ObjectDetectionService.instance.fallback.removeListener(_onDetectFallback);
     ObjectDetectionService.instance.downgrade.removeListener(_onDetectDowngrade);
+    OsmExpService.instance.state.removeListener(_onOsmExp);
+  }
+
+  /// 動態E2E模式-OSM判定要不要 comma 切 E2E → UIState.osmE2E（右上角實驗模式圖示）
+  void _onOsmExp() {
+    final want = (widget.settings?.osmExp ?? false) && OsmExpService.instance.state.value.wantsE2E;
+    if (want == widget.uiState.osmE2E) return;
+    widget.uiState.osmE2E = want;
+    if (mounted) setState(() {});
   }
 
   /// 辨識性能太慢：自動降一級（最高 → 高 → 中 → 低）並提示
@@ -194,6 +209,9 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     _freshnessTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted && _stale) setState(() {});
     });
+    _bgSyncTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (mounted && !widget.pip && !_appVisible) _syncDetection(LandscapeHud.off);
+    });
     _checkAutoFullscreen();
     if (!widget.pip) _addDetectListeners();
   }
@@ -201,11 +219,14 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   @override
   void dispose() {
     _freshnessTimer?.cancel();
+    _bgSyncTimer?.cancel();
     _autoFsTimer?.cancel();
     _releaseLandscape(); // 離開 opview 畫面（回主畫面）時恢復可直向
     if (!widget.pip) {
       _removeDetectListeners();
       ObjectDetectionService.instance.ensure(false); // 停止車型辨識
+      OsmExpService.instance.ensure(false); // 停止路口 E2E 判斷
+      widget.uiState.osmE2E = false;
       ObjectDetectionService.instance.monitor3d(false);
     }
     super.dispose();
@@ -391,13 +412,23 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
 
   void _syncDetection(LandscapeHud style) {
     final s = widget.settings;
-    // 背景：看不到 3D 畫面，3D 辨識不跑
+    // 背景：看不到 3D 畫面，3D 辨識不跑；路口 E2E 需要相機時改用背景號誌偵測（小模型），回前景自動切回 3D
     final model3d = _model3d && _appVisible;
     final want = model3d && s != null && !_stale && widget.videoRenderer != null;
     final svc = ObjectDetectionService.instance;
-    svc.ensure(want, enabled: s?.objectDetection ?? false, state: widget.uiState, track: _videoTrack,
-        accel: s?.detectorAccel, mode: s?.detectorMode, model: s?.detectorModel, signals: true); // 紅綠燈路口偵測：一律開啟（2026-11-24 依使用者，不再有顯示設定）
+    // 背景號誌偵測：3D 道路畫面沒開、路口 E2E 需要相機確認時，只偵測號誌框（不畫 3D、不改任何顯示設定；object_detection.dart _signalOnly）
+    final bg = !model3d && (s?.osmExp ?? false) && OsmExpService.instance.wantsCamera;
+    if (bg) {
+      svc.ensure(s != null && !_stale && widget.videoRenderer != null, signalOnly: true, state: widget.uiState,
+          track: _videoTrack, accel: s?.detectorAccel);
+    } else {
+      svc.ensure(want, enabled: s?.objectDetection ?? false, state: widget.uiState, track: _videoTrack,
+          accel: s?.detectorAccel, mode: s?.detectorMode, model: s?.detectorModel, signals: true); // 紅綠燈路口偵測：一律開啟（2026-11-24 依使用者，不再有顯示設定）
+    }
     svc.monitor3d(model3d); // 3D 畫面顯示中：監看每格繪製時間
+    // 動態E2E模式-OSM判定：連上 comma 就執行（不需要道路畫面）
+    OsmExpService.instance.ensure((s?.osmExp ?? false) && widget.uiState.isConnected, host: widget.opHost?.call(),
+        ui: widget.uiState, enterProfile: s?.osmEnterDist, signalMode: s?.osmSignalMode);
   }
 
   MediaStreamTrack? _videoTrack() {
@@ -658,7 +689,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
         // HUD 層內縮同樣寬度（Padding），盲點光暈、路徑裁切區也跟著內縮，版面相對位置不變。
         final borderSize = widget.pip ? 3 * scale : modern ? modernBorderSize : uiBorderSize * scale;
         // 實驗模式圖示（直向、橫向唯一的實驗模式標示，openpilot HUD 圖案）：直向 34 dp，橫向依短邊縮放（36~56 dp）。
-        //   comma 回報實驗模式（selfdriveState.experimentalMode）時出現（UIState.e2eBadge）。
+        //   comma 回報實驗模式（selfdriveState.experimentalMode），或路口 E2E 判斷正在要求 E2E 時出現（UIState.e2eBadge）。
         //   直向：道路畫面右上角（2026-12-18 由左側中上移來），和上方跑馬燈警示列同一列（垂直置中對齊），
         //         符號亮著時警示列畫到符號左邊就停（_eventMarquee rightInset），不覆蓋符號；符號沒亮時警示列照舊全寬
         //   橫向：右上角（同 openpilot）。全螢幕時右上角是叫回按鈕 → 排在按鈕下方；
@@ -678,8 +709,14 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
         // 上方警示列出現時一起往下讓位（2026-11-13：原本資訊框與起步提醒圈都貼右上角 12 dp，會疊在一起）
         final rightBelow = expShown ? expTop + expSize + 8 : null;
         final detailed = widget.settings?.layout == ViewerLayout.detailed;
-        final detailsTop = max(rightBelow ?? (stacked ? 12.0 : _rightTop), bannerOn ? bannerBottom + 6 : 0.0);
-        final stopGoMinTop = detailed ? detailsTop + VehicleDetails.height + 8 : (rightBelow ?? 0.0);
+        // 動態E2E模式-OSM判定的「號誌 85 m」：直向在左側中上，橫向在實驗模式圖示的位置下方；
+        // 橫向和車輛資訊框、起步提醒圈同一側 → 開著時一律讓出它的位置（和 newmain 不同：newmain 詳細介面會疊在一起）
+        final osmBadge = !widget.pip && !_stale && !spDebug && (widget.settings?.osmExp ?? false);
+        final osmScale = portrait ? 1.0 : (scale * 1.6).clamp(1.0, 1.4).toDouble();
+        final osmTop = portrait ? (screenH - 2 * borderSize) * .35 + expSize / 2 + 8 : expTop + expSize + 8;
+        final osmBelow = osmBadge && !portrait ? osmTop + OsmExpBadge.heightOf(osmScale) + 8 : 0.0;
+        final detailsTop = [rightBelow ?? (stacked ? 12.0 : _rightTop), bannerOn ? bannerBottom + 6 : 0.0, osmBelow].reduce(max);
+        final stopGoMinTop = detailed ? detailsTop + VehicleDetails.height + 8 : max(rightBelow ?? 0.0, osmBelow);
 
         // recompute transform only when inputs change
         final transform = _getTransform(screenW, screenH);
@@ -770,9 +807,12 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                             StopGoAlerts.instance.leadDepartEnabled || StopGoAlerts.instance.standstillTimerEnabled))
                           Positioned.fill(child: StopGoOverlay(state: widget.uiState, screenH: screenH,
                               minTop: stopGoMinTop)),
-                        // 實驗模式圖示：道路畫面右上角（comma 在實驗模式才出現）
+                        // 實驗模式圖示：道路畫面右上角（comma 在實驗模式、或正在要求 E2E 才出現）
                         if (expShown)
                           Positioned(top: expTop, right: 12, child: ExperimentalBadge(size: expSize)),
+                        if (osmBadge)
+                          Positioned(top: osmTop, left: portrait ? 12 : null, right: portrait ? null : 12,
+                            child: OsmExpBadge(scale: osmScale)),
                       ],
                     ),
                   ),

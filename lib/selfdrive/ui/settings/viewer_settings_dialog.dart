@@ -2,7 +2,7 @@
 //
 // 全螢幕。主頁：6 個分類（名稱 19、副標題 14，副標題只寫目前狀態；2026-12-11 拿掉快速開關）。
 // 分類（照用途，不照程式模組）：
-//   畫面 → 行車提醒（含停等與起步、說話速度）→ 相機辨識
+//   畫面 → 行車提醒（含停等與起步、說話速度）→ 駕駛輔助（路口 E2E、相機辨識）
 //   → 開啟或離開 APP（上層：打開時自動進入；下層：離開時背景執行、懸浮窗）→ 語音助理 → 語言、帳號與工具（金鑰、更新、紀錄、關於）
 // 子頁在同一個畫面切換；系統返回鍵在子頁回主頁。
 //
@@ -18,6 +18,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:opview/services/offline_map.dart';
+import 'package:opview/services/osm/osm_exp_log.dart';
+import 'package:opview/services/osm/osm_exp_service.dart';
+import 'package:opview/services/osm/osm_signal_mode.dart';
+import 'package:opview/services/osm/road_tiles.dart';
 import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/services/object_detection.dart' show ObjectDetectionService;
 import 'package:opview/services/viewer_system.dart' as system;
@@ -360,7 +364,7 @@ String get _helpObjectDetection => tr('道路畫面改成三線道 3D 模型。�
     '・看不清楚的車道線用相鄰車道線加車道寬補上（車道寬取自左右車道線，看不清楚時用 3.6 公尺）\n'
     '・沒對到雷達點的車輛，距離是平地投影估算，坡道與遠方誤差較大\n'
     '・夜間、逆光、被遮住的車輛可能認不出來\n'
-    '・會增加手機耗電與發熱，可在「相機辨識 → 辨識硬體」改用 NPU 或 GPU 分擔\n'
+    '・會增加手機耗電與發熱，可在「駕駛輔助 → 辨識硬體」改用 NPU 或 GPU 分擔\n'
     '・裝置性能不足時自動關閉並切回道路畫面，狀態列顯示原因（條件見【自動關閉】）', 'Turns the road view into a three-lane 3D model. The phone recognizes vehicle types (car, truck, motorcycle…) from the camera image itself; comma does not detect types. Each type gets its own 3D model.\n\n'
         '【Look】\n'
         '・Chase view: your car at the bottom center, three lanes drawn from the detected lane lines, scrolling with your speed\n'
@@ -405,7 +409,7 @@ String get _helpObjectDetection => tr('道路畫面改成三線道 3D 模型。�
         '・Unclear lane lines are filled in from the next line plus the lane width (3.6 m if unknown)\n'
         '・Without a radar match, distance is a flat-ground estimate with larger errors on slopes and far away\n'
         '・Vehicles at night, against the light or partly hidden may be missed\n'
-        '・Uses more battery and gets warmer; try the NPU or GPU in Camera detection → Detection hardware\n'
+        '・Uses more battery and gets warmer; try the NPU or GPU in Driving assist → Detection hardware\n'
         '・If the device is too slow it switches back to the camera view and the status shows why');
 
 
@@ -830,18 +834,176 @@ String get _helpLog => tr('記錄連線、探索、WebRTC、影像與各資料�
         '・Keys are never included');
 
 
+// ---- 動態E2E模式-OSM判定（移植自 opview-tw newmain）----
+String get _helpOsmExp => tr('接近有號誌的路口時請 comma 切到 E2E，過路口 10 m 交回 comma 自己判斷。\n\n'
+    '【判斷】\n'
+    '・手機 GPS＋路口資料判斷所在道路，往前找 300 m\n'
+    '・目標：路口號誌、行人穿越號誌、平交道\n'
+    '・沒標號誌的路口：相機看到號誌兩次才算\n'
+    '・80 km/h 以上不切（國道 / 省道等級道路上的號誌 90 km/h）\n'
+    '・切換方式與距離見下面兩項\n\n'
+    '【高架 / 平行道路】\n'
+    '・分不出在哪一條：70 km/h 以下照距離切，以上要相機確認\n\n'
+    '【comma 端】\n'
+    '・需要支援的分支；不支援的分支不會有任何改變，狀態會寫「分支不支援」\n'
+    '・1.5 秒沒收到指令 → 回到 comma 自己判斷\n\n'
+    '【畫面】\n'
+    '・道路畫面顯示「號誌 85 m」：藍點 = comma 已收到，橘框 = 正在要求 E2E\n\n'
+    '【記錄】\n'
+    '・每次執行都會記錄（含行車位置），只存在手機、保留 3 天；分享在「語言、帳號與工具」\n\n'
+    '【注意】\n'
+    '・只會要求切到 E2E，不控制油門與煞車；停不停由 openpilot 的模型決定\n'
+    '・路口資料來自 OpenStreetMap，中國大陸很多號誌沒有標，沒切換不代表前方沒有紅綠燈\n'
+    '・切到其他 APP 或關閉螢幕時照常判斷，會增加耗電\n'
+    '・駕駛人要隨時注意路況並自己踩煞車', 'Asks comma to switch to E2E near junctions with signals, and hands back 10 m after the junction.\n\n'
+        '【How it decides】\n'
+        '・Phone GPS and junction data find your road, then look 300 m ahead\n'
+        '・Targets: traffic signals, pedestrian signals, rail crossings\n'
+        '・Junctions without a mapped signal: only after the camera sees a signal twice\n'
+        '・Never above 80 km/h (90 km/h for signals on trunk and primary roads)\n'
+        '・The two options below set which junctions and how early\n\n'
+        '【Elevated or parallel roads】\n'
+        '・If it can\'t tell which road you are on: by distance below 70 km/h, camera needed above that\n\n'
+        '【On comma】\n'
+        '・Needs a branch that supports it; other branches are unchanged and the status says so\n'
+        '・No command for 1.5 s: comma goes back to its own decision\n\n'
+        '【On screen】\n'
+        '・The road view shows "Signal 85 m": blue dot = received by comma, orange frame = asking for E2E\n\n'
+        '【Logs】\n'
+        '・Every run is logged (with your location), kept on the phone for 3 days; share it from Language & tools\n\n'
+        '【Notes】\n'
+        '・It only asks for E2E and never controls gas or brake; the openpilot model decides whether to stop\n'
+        '・Junction data is from OpenStreetMap. Many signals in mainland China are not mapped, so no switch does not mean no traffic light\n'
+        '・Keeps working in other apps or with the screen off, which uses more battery\n'
+        '・Always watch the road and brake yourself');
+String get _helpOsmSignalMode => tr('號誌、平交道、路口要不要切 E2E。\n\n'
+    '【三種模式】\n'
+    '・關閉：都不切，也不為路口開相機\n'
+    '・號誌、平交道、路口偵測（預設）：有號誌的路口和平交道照距離切；沒標號誌的路口要相機看到號誌才切\n'
+    '・全部路口（不用相機）：所有路口都照距離切，不開相機；市區巷口也算，E2E 會開得比較久\n\n'
+    '【全部路口的例外】\n'
+    '・高速公路的匯入點不算路口\n'
+    '・高架 / 平面分不出哪一層時，不算沒標號誌的路口\n'
+    '・高架 / 平行道路 70 km/h 以上沒有相機確認，不切', 'Which junctions switch to E2E.\n\n'
+        '【Modes】\n'
+        '・Off: never switches, and no camera for junctions\n'
+        '・Signals, rail crossings, camera (default): mapped signals and rail crossings by distance; other junctions only after the camera sees a signal\n'
+        '・All junctions (no camera): every junction by distance, side streets too, so E2E stays on longer\n\n'
+        '【Exceptions for all junctions】\n'
+        '・Motorway merges don\'t count\n'
+        '・If the road level is unclear, junctions without signals are skipped\n'
+        '・Elevated or parallel roads above 70 km/h never switch without the camera');
+String get _helpOsmEnterDist => tr('離路口多遠開始切到 E2E。選項只列基本距離，實際還會加上延遲距離和最小距離。\n\n'
+    '【延遲距離】三段都有\n'
+    '・車速 × 約 1.35 秒：確認、判斷、送指令與 comma 開始減速的時間\n\n'
+    '【短、中】40～90 km/h 依車速插值，再加延遲距離\n'
+    '・短：40 m ～ 160 m\n'
+    '・中（預設）：50 m ～ 170 m\n'
+    '・中低速另有最小距離：車速 × 1 秒＋停下來的距離＋停止線 10 m\n\n'
+    '【長】依車速計算\n'
+    '・延遲距離＋車速 × 1 秒＋以 1.0 m/s² 停下來的距離\n'
+    '・30 km/h 約 61 m、50 約 129 m、70 約 235 m；最多 300 m', 'How far before a junction E2E starts. The options show the base distance; a delay distance and a minimum are added.\n\n'
+        '【Delay distance】 all three\n'
+        '・Speed × about 1.35 s: confirming, deciding, sending, and comma starting to slow down\n\n'
+        '【Short, medium】 between 40 and 90 km/h, plus the delay distance\n'
+        '・Short: 40 m to 160 m\n'
+        '・Medium (default): 50 m to 170 m\n'
+        '・At low speed there is a minimum: speed × 1 s + stopping distance + 10 m for the stop line\n\n'
+        '【Long】 from speed\n'
+        '・Delay distance + speed × 1 s + distance to stop at 1.0 m/s²\n'
+        '・About 61 m at 30 km/h, 129 m at 50, 235 m at 70; at most 300 m');
+String get _helpRoadData => tr('路口 E2E 要用的道路與路口資料，依省份下載。\n\n'
+    '【使用】\n'
+    '・下載會開車經過的省份就好，依位置自動切換\n'
+    '・下載後不用網路\n'
+    '・也可以用 USB 把 .opj 檔放到手機 Android/data/org.dragonpilot.opview/files/roads/\n\n'
+    '【注意】\n'
+    '・和離線地圖是不同的檔案，要分開下載\n'
+    '・中國大陸 31 個省級行政區；不含香港、澳門\n'
+    '・資料 © OpenStreetMap contributors、Overture Maps Foundation（ODbL）', 'Road and junction data for junction E2E, downloaded by province.\n\n'
+        '【How to use】\n'
+        '・Download the provinces you drive in; it switches by location\n'
+        '・No internet needed afterwards\n'
+        '・You can also copy .opj files by USB to Android/data/org.dragonpilot.opview/files/roads/\n\n'
+        '【Notes】\n'
+        '・Separate from the offline map files\n'
+        '・Covers the 31 provinces of mainland China, not Hong Kong or Macau\n'
+        '・© OpenStreetMap contributors, Overture Maps Foundation (ODbL)');
+String get _helpOsmLog => tr('「動態E2E模式-OSM判定」每次執行都會記錄判斷過程，可分享給開發者分析切換時機。\n\n'
+    '【內容】\n'
+    '・每 0.5 秒：GPS、車速、比對到的道路、前方目標距離、送出的指令\n'
+    '・每張相機辨識的號誌框與路口判定\n\n'
+    '【分享】\n'
+    '・勾選要分享的幾次，打包成一個 zip，同時存一份到「下載/opview/」\n\n'
+    '【注意】\n'
+    '・手機只保留最近 3 天\n'
+    '・記錄含行車 GPS 位置，分享前請留意對象', 'Every junction E2E run is logged. Share it with the developer to check when it switched. Log text is in Chinese.\n\n'
+        '【Contents】\n'
+        '・Every 0.5 s: GPS, speed, matched road, distance to the target, the command sent\n'
+        '・Signal boxes and the decision for each camera frame\n\n'
+        '【Sharing】\n'
+        '・Pick the runs to share; they are zipped, with a copy in Download/opview/\n\n'
+        '【Notes】\n'
+        '・Only the last 3 days are kept\n'
+        '・Logs contain your GPS positions, so check who you share them with');
+
+/// 「OSM 判定記錄」分享結果
+final _osmLogResult = ValueNotifier<String?>(null);
+
+/// 分享 OSM 判定記錄：列出所有記錄（新的在前、預設勾最新一次）→ 打包 zip 分享
+Future<void> _shareOsmLogs(BuildContext context) async {
+  _osmLogResult.value = tr('讀取記錄中…', 'Reading logs…');
+  final list = await OsmExpLog.sessions();
+  if (!context.mounted) return;
+  if (list.isEmpty) {
+    _osmLogResult.value = tr('還沒有記錄（開啟路口 E2E、連上 comma 後開始記錄）', 'No logs yet (they start once junctions E2E is on and comma is connected)');
+    return;
+  }
+  _osmLogResult.value = null;
+  final picked = await showDialog<List<OsmLogSession>>(context: context, builder: (ctx) {
+    final sel = <String>{list.first.name};
+    return StatefulBuilder(builder: (ctx, setState) => AlertDialog(
+      title: Text(tr('分享 OSM 記錄', 'Share logs')),
+      contentPadding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
+      content: SizedBox(width: 360, child: ListView(shrinkWrap: true, children: [
+        for (final x in list)
+          CheckboxListTile(
+            dense: true,
+            value: sel.contains(x.name),
+            title: Text(x.label),
+            subtitle: Text(x.active ? tr('${x.sizeText}・記錄中', '${x.sizeText} · recording') : x.sizeText),
+            onChanged: (v) => setState(() => v == true ? sel.add(x.name) : sel.remove(x.name)),
+          ),
+      ])),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(tr('取消', 'Cancel'))),
+        FilledButton(
+          onPressed: sel.isEmpty ? null
+              : () => Navigator.of(ctx).pop([for (final x in list) if (sel.contains(x.name)) x]),
+          child: Text(sel.length <= 1 ? tr('分享', 'Share') : tr('分享 ${sel.length} 次', 'Share ${sel.length}')),
+        ),
+      ],
+    ));
+  });
+  if (picked == null || picked.isEmpty) return;
+  _osmLogResult.value = tr('打包中…', 'Zipping…');
+  _osmLogResult.value = await OsmExpLog.instance.share(picked);
+}
+
 /// 「關於 opview」連點三下計數
 final _aboutTaps = TripleTap();
 
 /// 分組標題（子頁裡的小標題）
 class _Section extends StatelessWidget {
   final String title;
-  const _Section(this.title);
+  /// null = 跟隨介面配色
+  final Color? color;
+  const _Section(this.title, {this.color});
   @override
   Widget build(BuildContext context) {
     // 簡約樣式：原本的小標題＋右側橫線
     if (OpStyle.isSimple) {
-      final c = Theme.of(context).colorScheme.primary;
+      final c = color ?? Theme.of(context).colorScheme.primary;
       return Padding(
         padding: const EdgeInsets.fromLTRB(4, 16, 4, 6),
         // 英文標題較長：放不下就換行，右側橫線至少留 16
@@ -853,7 +1015,7 @@ class _Section extends StatelessWidget {
         ])),
       );
     }
-    final c = OpLook.of(UiPalette.current).statusDot;
+    final c = color ?? OpLook.of(UiPalette.current).statusDot;
     // 質感樣式（2026-12-13 跟主畫面一致）：小標題放在面板上方，字距拉開，不再畫橫線
     return Padding(
       padding: const EdgeInsets.fromLTRB(6, 18, 0, 8),
@@ -1129,7 +1291,7 @@ Widget _compactSwitch(bool value, ValueChanged<bool> onChanged) =>
 enum SettingsPage {
   display('行車畫面', 'Driving view', Icons.dashboard_outlined),
   alerts('行車提醒', 'Driving alerts', Icons.notifications_active_outlined),
-  assist('相機辨識', 'Camera detection', Icons.directions_car_filled_outlined),
+  assist('駕駛輔助', 'Driving assist', Icons.directions_car_filled_outlined),
   openLeave('開啟或離開 APP', 'Open or leave the app', Icons.open_in_new),
   assistant('AI 語音助理', 'AI voice assistant', Icons.mic_none),
   tools('語言、帳號與工具', 'Language & tools', Icons.build_outlined);
@@ -1144,7 +1306,7 @@ enum SettingsPage {
 Map<SettingsPage, String> get _pageIntro => <SettingsPage, String>{
   SettingsPage.display: tr('行車畫面的版面、亮度與 3D 道路畫面。', 'Layout, brightness and the 3D road view.'),
   SettingsPage.alerts: tr('行駛中與停等時的提醒，以及提醒用的聲音。', 'Alerts while driving and when stopped, and their sounds.'),
-  SettingsPage.assist: tr('3D 道路畫面用的相機辨識設定。', 'Camera detection for the 3D road view.'),
+  SettingsPage.assist: tr('路口前請 comma 切到 E2E，以及 3D 道路畫面用的相機辨識設定。', 'Ask comma to switch to E2E before junctions, and camera detection for the 3D road view.'),
   SettingsPage.openLeave: tr('開啟 APP 時的行為，以及切到導航等其他 APP 時 opview 要怎麼運作。', 'What happens when the app opens, and what opview does when you switch to navigation or another app.'),
   SettingsPage.assistant: tr('AI 語音助理（Gemini）。Gemini 金鑰在「語言、帳號與工具」，說話速度在「行車提醒」。', 'AI voice assistant (Gemini). The Gemini key is in "Language & tools", speech speed is in "Driving alerts".'),
   SettingsPage.tools: tr('語言、金鑰、App 更新、OP 設定網頁、紀錄分享與關於。', 'Language, keys, app updates, OP settings page, log sharing and about.'),
@@ -1178,6 +1340,8 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
     super.initState();
     _page = widget.initialPage;
     if (OfflineMap.supported) unawaited(OfflineMap.instance.load());
+    unawaited(OfflineMap.roads.load());
+    unawaited(RoadTiles.scanManual());
     // 系統導覽列維持隱藏（2026-12-11 依使用者改回）：設定頁開著時切成顯示會讓 Android 縮短整個 App 視窗，
     // 主畫面往上縮、行車畫面影像重建而卡頓。返回用左上角 ← / ✕；需要系統導覽列時從底部往上滑
   }
@@ -1190,6 +1354,10 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
     final st = up.state.value;
     final info = st.info;
     final cur = up.currentVersion.isEmpty ? '' : tr('目前 v${up.currentVersion}', 'Current v${up.currentVersion}');
+    if (!up.published) {
+      return _Opt(icon: const Icon(Icons.system_update_outlined), title: tr('App 更新', 'App update'),
+        status: tr('opview-cn 沒有自動更新；公開版沒有路口 E2E，裝了會蓋掉這一版', 'opview-cn has no auto update; the public app has no junction E2E and would replace this one'));
+    }
     String? status;
     Color? statusColor;
     switch (st.phase) {
@@ -1251,6 +1419,23 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
       control: const Icon(Icons.chevron_right), onTap: () => unawaited(showMapRegions(context)));
   }
 
+  /// 路口資料的地區（點了開地區清單；和離線地圖同一套下載）
+  Widget _roadDataOpt() {
+    final st = OfflineMap.roads.state.value;
+    final manual = RoadTiles.manual.value.length;
+    final ready = st.ready || manual > 0;
+    final names = [for (final r in st.installed) tr(r.fullZh, r.en), if (manual > 0) tr('手動放的檔案 $manual 個', '$manual copied files')].join(tr('、', ', '));
+    final status = st.busy ? tr('下載中 ${st.percent}%，請留在 opview', 'Downloading ${st.percent}%, stay in opview')
+        : ready ? names : tr('尚未下載，點這裡選擇地區', 'Nothing downloaded, tap to choose a region');
+    return _Opt(indent: true, title: tr('路口資料地區', 'Junction data'), status: status, help: _helpRoadData,
+      statusColor: ready || st.busy ? null : _warnColor,
+      control: const Icon(Icons.chevron_right), onTap: () => unawaited(showRoadRegions(context)));
+  }
+
+  static List<(String, String)> get _osmDistOptions => <(String, String)>[
+    ('short', tr('短（40～160 m）', 'Short (40～160 m)')), ('mid', tr('中（50～170 m，預設）', 'Medium (50～170 m, default)')),
+    ('long', tr('長（依車速計算）', 'Long (from speed)'))];
+
   static String _layoutLabel(ViewerLayout l) => switch (l) {
     ViewerLayout.dashboard => tr('儀表介面', 'Dashboard'),
     ViewerLayout.classic => tr('原版介面', 'Stock'),
@@ -1276,7 +1461,11 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
         return (tr('$n 項開啟・${alertSoundLabel(settings.alertSound)}', '$n on · ${alertSoundLabel(settings.alertSound)}'), false);
       case SettingsPage.assist:
         final accel = settings.detectorAccel == 'auto' ? tr('自動', 'Auto') : settings.detectorAccel.toUpperCase();
-        return (tr('辨識 $accel', 'Detection $accel'), false);
+        final osm = !settings.osmExp ? tr('路口 E2E 關', 'Junction E2E off')
+            : !settings.osmSignalMode.enabled ? tr('路口 E2E 開・切換關閉', 'Junction E2E on · switching off')
+            : tr('路口 E2E 開・${settings.osmSignalMode.short}', 'Junction E2E on · ${settings.osmSignalMode.short}');
+        return (tr('$osm・辨識 $accel', '$osm · detection $accel'), settings.osmExp && settings.osmSignalMode.enabled &&
+            !OfflineMap.roads.state.value.ready && RoadTiles.manual.value.isEmpty);
       case SettingsPage.openLeave:
         if (settings.floatWindow && FloatWindow.instance.permitted.value == false) {
           return (tr('懸浮窗尚未允許顯示在其他應用程式上層', 'Floating window not allowed to show over other apps'), true);
@@ -1446,17 +1635,17 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
             ],
           ],
           _Section(tr('3D 與效能', '3D & performance')),
-          // 3D 道路畫面：辨識設定（模型、硬體、性能）在「相機辨識」
+          // 3D 道路畫面：辨識設定（模型、硬體、性能）在「駕駛輔助」
           _switch(icon: const Icon(Icons.view_in_ar_outlined), title: tr('3D 道路畫面', '3D road view'), help: _helpObjectDetection,
             status: settings.objectDetection && settings.debugMode ? tr('專業除錯模式中不使用', 'Not used in pro debug mode')
                 : !settings.objectDetection
                 ? (ObjectDetectionService.instance.fallbackReason != null
-                    ? tr('已自動關閉：${ObjectDetectionService.instance.fallbackReason}', 'Turned off automatically: ${ObjectDetectionService.instance.fallbackReason}') : tr('辨識設定在「相機辨識」', 'Detection settings are in "Camera detection"'))
+                    ? tr('已自動關閉：${ObjectDetectionService.instance.fallbackReason}', 'Turned off automatically: ${ObjectDetectionService.instance.fallbackReason}') : tr('辨識設定在「駕駛輔助」', 'Detection settings are in "Driving assist"'))
                 : !ObjectDetectionService.supported ? tr('只支援 Android', 'Android only')
                 : ObjectDetectionService.instance.lastError != null ? tr('辨識失敗：請看記錄', 'Detection failed, see the log')
                 : ObjectDetectionService.instance.running && ObjectDetectionService.instance.frames > 0
                     ? tr('辨識中｜${ObjectDetectionService.instance.backend}｜每張 ${ObjectDetectionService.instance.lastTotalMs} 毫秒', 'Running | ${ObjectDetectionService.instance.backend} | ${ObjectDetectionService.instance.lastTotalMs} ms per frame')
-                    : tr('辨識設定在「相機辨識」', 'Detection settings are in "Camera detection"'),
+                    : tr('辨識設定在「駕駛輔助」', 'Detection settings are in "Driving assist"'),
             value: settings.objectDetection, onChanged: settings.setObjectDetection),
           _switch(icon: const Icon(Icons.battery_saver_outlined), title: tr('降低儀表板更新頻率', 'Lower dashboard refresh rate'), help: _helpHudEvery,
             status: settings.hudEvery == 4 ? tr('儀表文字約每秒 5 次', 'Dashboard text about 5 times per second') : tr('儀表文字約每秒 20 次', 'Dashboard text about 20 times per second'),
@@ -1506,9 +1695,27 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
               })),
         ];
 
-      // ── ③ 相機辨識 ──
+      // ── ③ 駕駛輔助（動態 E2E、相機辨識）──
       case SettingsPage.assist:
         return [
+          _Section(tr('動態 E2E（會改變 openpilot 的行為）', 'Dynamic E2E (changes how openpilot drives)'), color: _warnColor),
+          // 動態E2E模式-OSM判定（移植自 opview-tw newmain，預設關閉）
+          _switch(icon: const Icon(Icons.alt_route), title: tr('動態E2E模式-\nOSM判定', 'E2E before junctions'), help: _helpOsmExp,
+            status: !settings.osmExp ? tr('路口前請 comma 切到 E2E', 'Ask comma to use E2E before junctions')
+                : OsmExpService.instance.state.value.status.isNotEmpty
+                    ? OsmExpService.instance.state.value.status : tr('連上 comma 後運作', 'Works once connected to comma'),
+            value: settings.osmExp, onChanged: settings.setOsmExp),
+          if (settings.osmExp || test) ...[
+            _choice<OsmSignalMode>(context, indent: true, title: tr('路口 E2E 切換', 'Which junctions'), help: _helpOsmSignalMode,
+              value: settings.osmSignalMode, options: [for (final m in OsmSignalMode.values) (m, m.label)],
+              short: (v) => v.short, onChanged: settings.setOsmSignalMode),
+            if (settings.osmSignalMode.enabled || test)
+              _choice<String>(context, indent: true, title: tr('切換距離', 'Switch distance'), help: _helpOsmEnterDist,
+                value: settings.osmEnterDist, options: _osmDistOptions,
+                short: (v) => switch (v) { 'short' => '40～160 m', 'long' => tr('依車速', 'By speed'), _ => '50～170 m' },
+                onChanged: settings.setOsmEnterDist),
+            _roadDataOpt(),
+          ],
           _Section(tr('相機辨識（3D 道路畫面用）', 'Camera detection (for the 3D road view)')),
           _choice<String>(context, icon: const Icon(Icons.model_training), title: tr('辨識模型', 'Detection model'), help: _helpDetectorModel,
             value: settings.detectorModel,
@@ -1555,8 +1762,8 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
           _Section(tr('離開 APP 時', 'When you leave the app')),
           // 背景執行：懸浮窗開啟時一定保持連線，狀態列寫原因
           _switch(icon: const Icon(Icons.play_circle_outline), title: tr('背景執行', 'Run in background'),
-            status: settings.floatWindow
-                ? tr('懸浮窗開啟中：離開 APP 一定保持連線', 'Floating window is on: always stays connected')
+            status: settings.floatWindow || settings.osmExp
+                ? tr('懸浮窗或路口 E2E 開啟中：離開 APP 一定保持連線', 'Floating window or junction E2E is on: always stays connected')
                 : tr('離開 APP 時保留連線與語音', 'Keep the connection and voice after leaving the app'),
             help: _helpBackground, value: settings.backgroundRun, onChanged: settings.setBackgroundRun),
           _switch(icon: const Icon(Icons.gps_fixed), title: tr('啟用懸浮窗', 'Enable floating window'), help: _helpFloat,
@@ -1629,6 +1836,11 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
                   _logResult.value = tr('log 已清除', 'Log cleared');
                 }),
             ])),
+          // OSM 判定記錄：選幾次打包成 zip 分享
+          _Opt(icon: const Icon(Icons.route_outlined), title: tr('OSM 判定記錄', 'Junction E2E logs'), help: _helpOsmLog,
+            status: _osmLogResult.value ?? tr('路口 E2E 每次執行的判斷記錄', 'What junction E2E decided on each run'),
+            below: OutlinedButton.icon(icon: const Icon(Icons.share, size: 18), label: Text(tr('分享 OSM 記錄', 'Share logs')),
+              onPressed: () => unawaited(_shareOsmLogs(context)))),
           // ── 關於（v2.0.9；連點三下顯示 / 隱藏開發者選項）──
           _Section(tr('關於', 'About')),
           _Opt(icon: const Icon(Icons.info_outline), title: tr('關於 opview', 'About opview'), help: _helpAbout,
@@ -1731,7 +1943,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([settings, FloatWindow.instance.permitted, system.pipSupported,
       system.brightnessSupported, _logResult, devOptionsUnlocked, GeminiConfig.instance, AppLang.instance,
-      AppUpdater.instance.state, OfflineMap.instance.state,
+      AppUpdater.instance.state, OfflineMap.instance.state, OfflineMap.roads.state, RoadTiles.manual, _osmLogResult, OsmExpService.instance.state,
       AppUpdater.instance.autoCheckEnabled]),
     builder: (context, _) {
       final test = settings.testMode; // 測試模式：顯示全部選項

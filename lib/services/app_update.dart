@@ -40,6 +40,10 @@ const updateManifestUrl = 'https://github.com/$updateReleasesRepo/releases/lates
 
 const _logChannel = MethodChannel('org.dragonpilot.opview/log');
 
+/// opview-cn 還沒有自己的發佈處（刻意和 map-test 不同）：[updateReleasesRepo] 放的是公開版，沒有路口 E2E，
+/// 裝了會蓋掉這一版（套件名稱相同）→ 不自動檢查、設定畫面也不提供更新。有發佈處之後把網址與這個值一起改
+const updatesPublished = false;
+
 /// 自動檢查的偏好設定
 const _prefAutoCheck = 'update_auto_check';
 const _prefLastAutoCheck = 'update_last_auto_check_ms';
@@ -93,6 +97,8 @@ class AppUpdater {
   http.Client Function() clientFactory = http.Client.new;
   @visibleForTesting
   Future<int?> Function() currentBuild = _currentBuild;
+  /// 有沒有發佈處（測試可替換）
+  bool published = updatesPublished;
 
   final state = ValueNotifier(const UpdateState(UpdatePhase.idle));
   String currentVersion = '';
@@ -130,6 +136,7 @@ class AppUpdater {
   /// 自動檢查：開關關閉、距上次自動檢查不到 [updateAutoCheckInterval]、正在下載 / 安裝時不檢查。
   /// 回傳是否真的去檢查了。失敗不顯示錯誤（狀態恢復成原本的）。
   Future<bool> autoCheck({bool force = false}) async {
+    if (!published) return false;
     if (_autoChecking) return false;
     final p = await _prefs();
     if (!autoCheckEnabled.value) return false;

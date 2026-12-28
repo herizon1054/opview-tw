@@ -23,6 +23,9 @@ void _registerLicenses() {
     // 2026-12-13：介面字型 Outfit（opview 標誌、英文、數字）
     yield LicenseEntryWithLineBreaks([tr('Outfit（介面字型）', 'Outfit (UI font)')], await rootBundle.loadString('assets/licenses/Outfit_OFL.txt'));
     // 離線地圖（2026-12-24）
+    yield LicenseEntryWithLineBreaks([tr('Overture Maps（路口資料）', 'Overture Maps (junction data)')],
+        'Junction data © OpenStreetMap contributors, Overture Maps Foundation, available under the Open Database License (ODbL) 1.0. '
+        'Converted by opview (tool/roads/build_roads.py).\n\nhttps://www.openstreetmap.org/copyright\nhttps://docs.overturemaps.org/attribution/\nhttps://opendatacommons.org/licenses/odbl/1-0/');
     yield LicenseEntryWithLineBreaks([tr('OpenStreetMap（離線地圖資料）', 'OpenStreetMap (offline map data)')],
         'Map data © OpenStreetMap contributors, available under the Open Database License (ODbL) 1.0.\n\nhttps://www.openstreetmap.org/copyright\nhttps://opendatacommons.org/licenses/odbl/1-0/');
     yield LicenseEntryWithLineBreaks(['MapLibre Native'], await rootBundle.loadString('assets/licenses/maplibre_BSD.txt'));

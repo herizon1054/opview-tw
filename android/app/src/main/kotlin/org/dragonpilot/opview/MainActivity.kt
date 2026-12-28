@@ -107,9 +107,58 @@ class MainActivity: FlutterActivity() {
         return "text"
     }
 
-    /** 「下載/opview/」裡 opview 自己存的舊檔只留 3 天內的（App 刪自己建立的 MediaStore 檔不需權限） */
+    /**
+     * 分享 OSM 判定記錄（2026-12-10）：把 [files] 打包成 zip（zip 內路徑 [entries]），
+     * Android 10+ 存到「下載/opview/[name]」再用 content:// 分享；Android 9 以下存到 App 外部資料夾。
+     * 在背景執行緒打包（記錄可能數 MB），呼叫端負責切回主執行緒回傳。
+     */
+    private fun shareZip(files: List<String>, entries: List<String>, name: String): String {
+        val tmp = File(cacheDir, name)
+        var n = 0
+        java.util.zip.ZipOutputStream(java.io.FileOutputStream(tmp)).use { zos ->
+            files.forEachIndexed { i, path ->
+                val f = File(path)
+                if (!f.exists()) return@forEachIndexed
+                zos.putNextEntry(java.util.zip.ZipEntry(entries.getOrNull(i) ?: f.name))
+                f.inputStream().use { it.copyTo(zos) }
+                zos.closeEntry()
+                n++
+            }
+        }
+        if (n == 0) { tmp.delete(); return "error: ${L.t("找不到記錄檔", "log files not found")}" }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                deleteOldSharedLogs("opview-osm-%")
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/opview")
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return "error: MediaStore insert failed"
+                contentResolver.openOutputStream(uri)?.use { out -> tmp.inputStream().use { it.copyTo(out) } }
+                    ?: return "error: open output failed"
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/zip"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, name)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                runOnUiThread { startActivity(Intent.createChooser(send, L.t("分享 OSM 判定記錄", "Share OSM junction logs"))) }
+                return "ok:${L.t("下載", "Download")}/opview/$name"
+            }
+            val dir = getExternalFilesDir(null) ?: filesDir
+            val out = File(dir, name)
+            tmp.copyTo(out, overwrite = true)
+            return "saved:${out.absolutePath}"
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    /** 「下載/opview/」裡 opview 自己存的舊檔（[prefix]：log 或 OSM 記錄 zip）只留 3 天內的（App 刪自己建立的 MediaStore 檔不需權限） */
     @RequiresApi(Build.VERSION_CODES.Q)
-    private fun deleteOldSharedLogs() {
+    private fun deleteOldSharedLogs(prefix: String = "opview-log-%") {
         try {
             val cutoffSec = System.currentTimeMillis() / 1000 - 3L * 24 * 3600
             contentResolver.delete(
@@ -117,7 +166,7 @@ class MainActivity: FlutterActivity() {
                 "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND " +
                     "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? AND " +
                     "${MediaStore.MediaColumns.DATE_ADDED} < ?",
-                arrayOf(Environment.DIRECTORY_DOWNLOADS + "/opview%", "opview-log-%", cutoffSec.toString()))
+                arrayOf(Environment.DIRECTORY_DOWNLOADS + "/opview%", prefix, cutoffSec.toString()))
         } catch (_: Exception) {
             // 其他 App 建立的同名檔或系統不允許：略過
         }
@@ -998,6 +1047,18 @@ class MainActivity: FlutterActivity() {
                     if (path == null) { result.success("error"); return@setMethodCallHandler }
                     try { result.success(shareLog(File(path))) }
                     catch (e: Exception) { result.success("error: ${e.message}") }
+                }
+                // OSM 判定記錄打包分享（2026-12-10）：{files, entries, name}
+                "shareZip" -> {
+                    val m = call.arguments as? Map<*, *>
+                    val files = (m?.get("files") as? List<*>)?.mapNotNull { it as? String }
+                    val entries = (m?.get("entries") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                    val name = m?.get("name") as? String
+                    if (files.isNullOrEmpty() || name == null) { result.success("error"); return@setMethodCallHandler }
+                    Thread {
+                        val r = try { shareZip(files, entries, name) } catch (e: Exception) { "error: ${e.message}" }
+                        runOnUiThread { result.success(r) }
+                    }.start()
                 }
                 else -> result.notImplemented()
             }

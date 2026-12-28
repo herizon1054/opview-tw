@@ -1,11 +1,14 @@
 // opview — openpilot onroad UI
 // entry point: landscape, immersive, go
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:opview/common/i18n.dart';
 import 'app.dart';
 import 'services/app_log.dart';
+import 'services/osm/osm_exp_log.dart';
 import 'services/webrtc_native_log.dart';
 
 Future<void> main() async {
@@ -14,6 +17,8 @@ Future<void> main() async {
   // 持久化 log：攔截 debugPrint / 未捕捉例外，寫入 App 私有目錄（顯示設定 →「分享 log」）
   AppLog.instance.install();
   AppLog.instance.init();
+
+  unawaited(OsmExpLog.pruneOld()); // 路口 E2E 判斷記錄只留 3 天
 
   // libwebrtc 原生 warning / error（硬體解碼器退回軟體等）寫進 opview log；須早於任何 WebRTC 呼叫
   WebrtcNativeLog.install();
