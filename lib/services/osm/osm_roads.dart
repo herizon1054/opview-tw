@@ -21,12 +21,13 @@
 //   ・資料是一格一格（TWRD 第 2 版，自己帶原點），不是整個台灣一個檔；第 1 版格式照樣讀得到
 //   ・換格子之後道路、點的編號會變：[remap] 找出同一條路，[idOf] 用路口坐標當識別，E2E 才不會在格子交界斷掉
 //   ・沒有 TDX 路名 / 國道提示（只有台灣有）
-//   ・延遲距離的常數（[ExpDelay]）原本在彎道判斷 osm_curve.dart，彎道沒有帶過來，只搬這幾個常數
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
 import 'dart:typed_data';
+
+import 'osm_curve.dart' show CurveDecider;
 
 const _headerV1 = 44, _headerV2 = 52, _waySize = 20, _ptSize = 9, _gridSize = 8, _centerSize = 12, _linkSize = 8;
 const _noStr = 0xFFFFFFFF;
@@ -608,24 +609,6 @@ class OsmRoads {
   }
 }
 
-/// 從「該切」到 comma 開始減速的延遲（newmain osm_curve.dart CurveDecider 的同名常數，數值相同）
-class ExpDelay {
-  static const confirmS = .5;
-  /// 判斷週期（osm_exp_service 每 0.1 s 一次）、送指令來回時間預設、comma 反應
-  /// commaReactS = comma 規劃器讀到指令（20 Hz）＋ E2E 開始減速的時間，估計值（opview 收不到 comma 的回報，量不到）
-  static const evalS = .1;
-  static const rttDefaultS = .15;
-  static const rttMaxS = 1.0;
-  static const commaReactS = .6;
-  static double delayS({double? rttS}) {
-    final rtt = rttS == null || !rttS.isFinite ? rttDefaultS : rttS.clamp(0.0, rttMaxS).toDouble();
-    return confirmS + evalS + rtt + commaReactS;
-  }
-
-  /// 延遲距離（m）：車速 × [delayS]
-  static double delayM(double v, {double? rttS}) => math.max(v, 0.0) * delayS(rttS: rttS);
-}
-
 /// 動態 E2E 模式判斷（2026-12-08 第三版，2026-12-09 更新，依使用者「動態E2E模式-OSM判定」）
 ///   目標：有號誌的路口 / 號誌（路口號誌、行人穿越號誌、平交道）；沒標號誌的路口要相機確認看到號誌才算（osm_exp_service.dart）
 ///   進入：距離 <= 進入距離，依車速直線插值 40 km/h ～ 90 km/h（設定三段：短 30～150 m、中 40～160 m（預設）、長 50～170 m）
@@ -645,11 +628,11 @@ class ExpDecider {
   //   短 30 → 150 m、中 40 → 160 m、長 50 → 170 m
   // 2026-12-21（依使用者「號誌距離 本來的長距離改成中距離 中距離改成短距離 長距離請用計算的」）：
   //   短 = 舊的中 40 → 160 m、中 = 舊的長 50 → 170 m（插值照舊）；舊的短 30 → 150 m 不再使用。
-  //   長 = 依車速計算 [longM]：延遲距離（和彎道同一套 [ExpDelay.delayS]，約 1.35 s）＋ 車速 × [longReactS] 1 s
+  //   長 = 依車速計算 [longM]：延遲距離（和彎道同一套 [CurveDecider.delayS]，約 1.35 s）＋ 車速 × [longReactS] 1 s
   //     ＋ 停下來的距離 v² / (2 × [longDecelMps2] 1.0 m/s²)；至少等於中（第二版起中含延遲距離）、最多 [OsmRoads.maxAheadM] 300 m（前方只找 300 m 內的號誌）
   //   減速度用 1.0（彎道用 0.8）：號誌是要停到 0，0.8 時約 75 km/h 就碰到 300 m 上限，1.0 到約 80 km/h 都還分得出來
   // 2026-12-21 第二版（依使用者「因為我感覺實驗模式切換時機點都有點晚」「照這樣改」）：
-  //   短、中也加上延遲距離（車速 × [ExpDelay.delayS] 約 1.35 s，和彎道、長同一套），長本來就有、不重複加。
+  //   短、中也加上延遲距離（車速 × [CurveDecider.delayS] 約 1.35 s，和彎道、長同一套），長本來就有、不重複加。
   //   實車記錄 12/21 21:06–21:31：號誌送出時離號誌都比設定的距離少約車速 × 0.5 s（40 m 設定在 34～35 m 才送），
   //   原因是進入要連續符合 [confirmS] 0.5 s（防彈跳），短、中的表沒有把這 0.5 s 和之後送指令、comma 反應算進去。
   //   延遲距離裡已含這 0.5 s，所以防彈跳照留、送出時剛好在表上的距離。
@@ -694,7 +677,7 @@ class ExpDecider {
   /// 「長」的進入距離（m）：[v] 車速（m/s），[rttS] 送指令到 comma 的來回時間（秒，null = 預設）
   static double longM(double v, {double? rttS}) {
     final vv = math.max(v, 0.0);
-    final d = ExpDelay.delayM(vv, rttS: rttS) + vv * longReactS + vv * vv / (2 * longDecelMps2);
+    final d = CurveDecider.delayM(vv, rttS: rttS) + vv * longReactS + vv * vv / (2 * longDecelMps2);
     return d.clamp(enterM(vv, profile: 'mid', rttS: rttS), OsmRoads.maxAheadM).toDouble();
   }
   static const defaultProfile = 'mid';
@@ -714,7 +697,7 @@ class ExpDecider {
   static const stackedOsmKph = 70.0;
   static const confirmS = 0.5;
   /// 2026-12-25（依使用者「連續 0.5 改 0.25」）：進入（切到 E2E）只要連續 0.25 s；解除和車速上限仍用 [confirmS] 0.5 s。
-  /// 延遲距離（ExpDelay.delayS）仍以 0.5 s 估算，所以實際送出比進入距離少「車速 × 0.25 s」，比原本早 0.25 s
+  /// 延遲距離（CurveDecider.delayS）仍以 0.5 s 估算，所以實際送出比進入距離少「車速 × 0.25 s」，比原本早 0.25 s
   static const enterConfirmS = 0.25;
 
   bool active = false;
@@ -733,7 +716,7 @@ class ExpDecider {
   static double enterM(double v, {String profile = defaultProfile, double? rttS, double stopM = stopLineM}) {
     if (profile == 'long') return longM(v, rttS: rttS);
     final p = enterProfiles.containsKey(profile) ? profile : defaultProfile;
-    return ExpDelay.delayM(v, rttS: rttS) + math.max(_interp(v, enterDistOf(p)), minM(v, p, stopM: stopM));
+    return CurveDecider.delayM(v, rttS: rttS) + math.max(_interp(v, enterDistOf(p)), minM(v, p, stopM: stopM));
   }
 
   static double _interp(double v, List<double> enterDist) {

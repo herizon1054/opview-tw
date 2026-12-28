@@ -841,7 +841,7 @@ String get _helpOsmExp => tr('接近有號誌的路口時請 comma 切到 E2E，
     '・目標：路口號誌、行人穿越號誌、平交道\n'
     '・沒標號誌的路口：相機看到號誌兩次才算\n'
     '・80 km/h 以上不切（國道 / 省道等級道路上的號誌 90 km/h）\n'
-    '・切換方式與距離見下面兩項\n\n'
+    '・切換方式與距離見下面兩項；急彎要另外開，見「彎道提前 E2E 距離」\n\n'
     '【高架 / 平行道路】\n'
     '・分不出在哪一條：70 km/h 以下照距離切，以上要相機確認\n\n'
     '【comma 端】\n'
@@ -861,7 +861,7 @@ String get _helpOsmExp => tr('接近有號誌的路口時請 comma 切到 E2E，
         '・Targets: traffic signals, pedestrian signals, rail crossings\n'
         '・Junctions without a mapped signal: only after the camera sees a signal twice\n'
         '・Never above 80 km/h (90 km/h for signals on trunk and primary roads)\n'
-        '・The two options below set which junctions and how early\n\n'
+        '・The two options below set which junctions and how early. Sharp curves have their own option, "E2E before curves"\n\n'
         '【Elevated or parallel roads】\n'
         '・If it can\'t tell which road you are on: by distance below 70 km/h, camera needed above that\n\n'
         '【On comma】\n'
@@ -876,6 +876,49 @@ String get _helpOsmExp => tr('接近有號誌的路口時請 comma 切到 E2E，
         '・Junction data is from OpenStreetMap. Many signals in mainland China are not mapped, so no switch does not mean no traffic light\n'
         '・Keeps working in other apps or with the screen off, which uses more battery\n'
         '・Always watch the road and brake yourself');
+String get _helpOsmCurve => tr('前面的彎需要明顯減速時才切到 E2E，利用 E2E 開得比較慢、比較保守的特性，讓車子進彎前自己慢下來。'
+    '不是每個彎都切。預設關閉。\n\n'
+    '【什麼時候才切】三個條件都成立才切\n'
+    '・前方 700 m 內有急彎：半徑 200 m 以下，而且整個彎至少轉 6°（濾掉地圖畫線的小折點）\n'
+    '・照目前車速過這個彎太快：用地圖半徑預估側向加速度（車速² ÷ 半徑），超過 0.35 g\n'
+    '  （半徑 50 m 約 47 km/h、100 m 約 67 km/h、200 m 約 94 km/h 以上才切）\n'
+    '・離彎的距離已經小於下面的提前距離\n\n'
+    '【提前距離】延遲距離 ＋ 比例 × 預留距離\n'
+    '・延遲距離 = 車速 × 約 1.35 秒（確認、判斷、送指令、comma 開始減速）\n'
+    '・預留距離 = 車速 × 1 秒 ＋ 以 0.8 m/s² 減到建議過彎車速的距離'
+    '（半徑 200 m 建議約 72 km/h、100 m 約 51 km/h）\n'
+    '・短：預留 0.6 倍，最多 240 m\n'
+    '・中：預留 1 倍，最多 400 m\n'
+    '・長：預留 1.5 倍，最多 600 m\n'
+    '例：90 km/h 進半徑 100 m 的彎，短約 210 m、中約 325 m、長約 470 m 前切\n\n'
+    '【注意】\n'
+    '・切到 E2E 後怎麼減速、減多少由模型決定，不是照建議過彎車速控制\n'
+    '・通過彎道最急處 10 m 就交回\n'
+    '・上下重疊分不出哪一層時不切\n'
+    '・和路口 E2E 各自判斷，任一個要 E2E 就切；路口切換關閉時彎道照樣可以用\n'
+    '・道路畫面會顯示「彎道」和距離，要切 E2E 時加橘框',
+    'Switches to E2E only when a curve ahead needs clear slowing. E2E drives slower and more cautiously, so the car slows before the curve. '
+        'Not every curve triggers it. Off by default.\n\n'
+        '【When it switches】 All three must be true\n'
+        '・A sharp curve within 700 m: radius 200 m or less and at least 6° of turning (filters small kinks in the map)\n'
+        '・Your current speed is too high for it: the expected lateral acceleration (speed² ÷ map radius) is over 0.35 g\n'
+        '  (about 47 km/h for a 50 m radius, 67 km/h for 100 m, 94 km/h for 200 m)\n'
+        '・The curve is closer than the distance below\n\n'
+        '【Distance】 Delay distance + factor × reserve distance\n'
+        '・Delay distance = speed × about 1.35 s (confirm, decide, send, comma starts to slow)\n'
+        '・Reserve distance = speed × 1 s + the distance to slow to the suggested curve speed at 0.8 m/s² '
+        '(about 72 km/h for a 200 m radius, 51 km/h for 100 m)\n'
+        '・Short: 0.6 × reserve, up to 240 m\n'
+        '・Medium: 1 × reserve, up to 400 m\n'
+        '・Long: 1.5 × reserve, up to 600 m\n'
+        'Example: at 90 km/h into a 100 m radius curve, about 210 m (short), 325 m (medium) or 470 m (long)\n\n'
+        '【Notes】\n'
+        '・After switching, the model decides how much to slow. It does not follow the suggested speed\n'
+        '・Control returns 10 m after the sharpest point\n'
+        '・Not used where stacked roads can\'t be told apart\n'
+        '・Works separately from junctions: either one can ask for E2E, and it still works with junction switching off\n'
+        '・The road view shows "Curve" and the distance, with an orange frame while asking for E2E');
+
 String get _helpOsmSignalMode => tr('號誌、平交道、路口要不要切 E2E。\n\n'
     '【三種模式】\n'
     '・關閉：都不切，也不為路口開相機\n'
@@ -1436,6 +1479,10 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
     ('short', tr('短（40～160 m）', 'Short (40～160 m)')), ('mid', tr('中（50～170 m，預設）', 'Medium (50～170 m, default)')),
     ('long', tr('長（依車速計算）', 'Long (from speed)'))];
 
+  static List<(String, String)> get _osmCurveDistOptions => <(String, String)>[
+    ('off', tr('關閉（預設）', 'Off (default)')), ('short', tr('短（最多 240 m）', 'Short (up to 240 m)')),
+    ('mid', tr('中（最多 400 m）', 'Medium (up to 400 m)')), ('long', tr('長（最多 600 m）', 'Long (up to 600 m)'))];
+
   static String _layoutLabel(ViewerLayout l) => switch (l) {
     ViewerLayout.dashboard => tr('儀表介面', 'Dashboard'),
     ViewerLayout.classic => tr('原版介面', 'Stock'),
@@ -1462,9 +1509,9 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
       case SettingsPage.assist:
         final accel = settings.detectorAccel == 'auto' ? tr('自動', 'Auto') : settings.detectorAccel.toUpperCase();
         final osm = !settings.osmExp ? tr('路口 E2E 關', 'Junction E2E off')
-            : !settings.osmSignalMode.enabled ? tr('路口 E2E 開・切換關閉', 'Junction E2E on · switching off')
+            : !settings.osmSignalMode.enabled ? settings.osmCurveDist != 'off' ? tr('只有彎道 E2E 開', 'E2E for curves only') : tr('路口 E2E 開・切換關閉', 'Junction E2E on · switching off')
             : tr('路口 E2E 開・${settings.osmSignalMode.short}', 'Junction E2E on · ${settings.osmSignalMode.short}');
-        return (tr('$osm・辨識 $accel', '$osm · detection $accel'), settings.osmExp && settings.osmSignalMode.enabled &&
+        return (tr('$osm・辨識 $accel', '$osm · detection $accel'), settings.osmExp && (settings.osmSignalMode.enabled || settings.osmCurveDist != 'off') &&
             !OfflineMap.roads.state.value.ready && RoadTiles.manual.value.isEmpty);
       case SettingsPage.openLeave:
         if (settings.floatWindow && FloatWindow.instance.permitted.value == false) {
@@ -1701,7 +1748,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
           _Section(tr('動態 E2E（會改變 openpilot 的行為）', 'Dynamic E2E (changes how openpilot drives)'), color: _warnColor),
           // 動態E2E模式-OSM判定（移植自 opview-tw newmain，預設關閉）
           _switch(icon: const Icon(Icons.alt_route), title: tr('動態E2E模式-\nOSM判定', 'E2E before junctions'), help: _helpOsmExp,
-            status: !settings.osmExp ? tr('路口前請 comma 切到 E2E', 'Ask comma to use E2E before junctions')
+            status: !settings.osmExp ? tr('路口、急彎前請 comma 切到 E2E', 'Ask comma to use E2E before junctions and sharp curves')
                 : OsmExpService.instance.state.value.status.isNotEmpty
                     ? OsmExpService.instance.state.value.status : tr('連上 comma 後運作', 'Works once connected to comma'),
             value: settings.osmExp, onChanged: settings.setOsmExp),
@@ -1714,6 +1761,10 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
                 value: settings.osmEnterDist, options: _osmDistOptions,
                 short: (v) => switch (v) { 'short' => '40～160 m', 'long' => tr('依車速', 'By speed'), _ => '50～170 m' },
                 onChanged: settings.setOsmEnterDist),
+            _choice<String>(context, indent: true, title: tr('彎道提前 E2E 距離', 'E2E before curves'), help: _helpOsmCurve,
+              value: settings.osmCurveDist, options: _osmCurveDistOptions,
+              short: (v) => switch (v) { 'short' => tr('短', 'Short'), 'mid' => tr('中', 'Medium'), 'long' => tr('長', 'Long'), _ => tr('關閉', 'Off') },
+              onChanged: settings.setOsmCurveDist),
             _roadDataOpt(),
           ],
           _Section(tr('相機辨識（3D 道路畫面用）', 'Camera detection (for the 3D road view)')),

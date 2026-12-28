@@ -428,7 +428,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     svc.monitor3d(model3d); // 3D 畫面顯示中：監看每格繪製時間
     // 動態E2E模式-OSM判定：連上 comma 就執行（不需要道路畫面）
     OsmExpService.instance.ensure((s?.osmExp ?? false) && widget.uiState.isConnected, host: widget.opHost?.call(),
-        ui: widget.uiState, enterProfile: s?.osmEnterDist, signalMode: s?.osmSignalMode);
+        ui: widget.uiState, enterProfile: s?.osmEnterDist, signalMode: s?.osmSignalMode, curveDist: s?.osmCurveDist);
   }
 
   MediaStreamTrack? _videoTrack() {
@@ -712,9 +712,10 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
         // 動態E2E模式-OSM判定的「號誌 85 m」：直向在左側中上，橫向在實驗模式圖示的位置下方；
         // 橫向和車輛資訊框、起步提醒圈同一側 → 開著時一律讓出它的位置（和 newmain 不同：newmain 詳細介面會疊在一起）
         final osmBadge = !widget.pip && !_stale && !spDebug && (widget.settings?.osmExp ?? false);
+        final osmChips = (widget.settings?.osmCurveDist ?? 'off') == 'off' ? 1 : 2; // 號誌、彎道
         final osmScale = portrait ? 1.0 : (scale * 1.6).clamp(1.0, 1.4).toDouble();
         final osmTop = portrait ? (screenH - 2 * borderSize) * .35 + expSize / 2 + 8 : expTop + expSize + 8;
-        final osmBelow = osmBadge && !portrait ? osmTop + OsmExpBadge.heightOf(osmScale) + 8 : 0.0;
+        final osmBelow = osmBadge && !portrait ? osmTop + OsmExpBadge.heightOf(osmScale, osmChips) + 8 : 0.0;
         final detailsTop = [rightBelow ?? (stacked ? 12.0 : _rightTop), bannerOn ? bannerBottom + 6 : 0.0, osmBelow].reduce(max);
         final stopGoMinTop = detailed ? detailsTop + VehicleDetails.height + 8 : max(rightBelow ?? 0.0, osmBelow);
 
@@ -812,7 +813,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                           Positioned(top: expTop, right: 12, child: ExperimentalBadge(size: expSize)),
                         if (osmBadge)
                           Positioned(top: osmTop, left: portrait ? 12 : null, right: portrait ? null : 12,
-                            child: OsmExpBadge(scale: osmScale)),
+                            child: OsmExpBadge(scale: osmScale, alignEnd: !portrait)),
                       ],
                     ),
                   ),

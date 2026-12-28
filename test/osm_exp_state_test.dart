@@ -14,14 +14,18 @@ void main() {
         reason: 'comma 拒收（分支不支援 / 連不到）時 comma 不會切');
     expect(const OsmExpState(running: false, mode: 'blended', commaOk: true).wantsE2E, false);
   });
-  test('標籤：第一行種類、第二行距離；沒有目標或過了 20 m 不顯示；中英文', () {
-    expect(osmExpBadgeLabel(const OsmExpState(sigM: 85)), isNull, reason: '沒在跑');
-    expect(osmExpBadgeLabel(const OsmExpState(running: true)), isNull);
-    expect(osmExpBadgeLabel(const OsmExpState(running: true, sigM: 85.4, kind: 'rail')), ('平交道', '85 m'));
-    expect(osmExpBadgeLabel(const OsmExpState(running: true, sigM: 85, kind: 'signal')), ('號誌', '85 m'));
-    expect(osmExpBadgeLabel(const OsmExpState(running: true, sigM: -25, kind: 'signal')), isNull);
+  test('標籤：號誌、彎道由上往下，第一行種類、第二行距離；橘框只加在這次要 E2E 的那一個；過了 20 m 不顯示；中英文', () {
+    expect(osmExpBadgeLabels(const OsmExpState(sigM: 85, curveM: 100)), isEmpty, reason: '沒在跑');
+    expect(osmExpBadgeLabels(const OsmExpState(running: true)), isEmpty);
+    expect(osmExpBadgeLabels(const OsmExpState(running: true, sigM: 85.4, kind: 'rail')), [('平交道', '85 m', false)]);
+    expect(osmExpBadgeLabels(const OsmExpState(running: true, sigM: 85, kind: 'signal', mode: 'blended', cmdSrc: 'signal', curveM: 231)),
+        [('號誌', '85 m', true), ('彎道', '231 m', false)]);
+    expect(osmExpBadgeLabels(const OsmExpState(running: true, sigM: 120, kind: 'signal', mode: 'blended', cmdSrc: 'curve', curveM: 231)),
+        [('號誌', '120 m', false), ('彎道', '231 m', true)]);
+    expect(osmExpBadgeLabels(const OsmExpState(running: true, sigM: -25, kind: 'signal', curveM: -30)), isEmpty);
     AppLang.instance.debugSet(LangMode.en);
     addTearDown(() => AppLang.instance.debugSet(LangMode.zh));
-    expect(osmExpBadgeLabel(const OsmExpState(running: true, sigM: 85, kind: 'junction')), ('Junction', '85 m'));
+    expect(osmExpBadgeLabels(const OsmExpState(running: true, sigM: 85, kind: 'junction', curveM: 40)),
+        [('Junction', '85 m', false), ('Curve', '40 m', false)]);
   });
 }
