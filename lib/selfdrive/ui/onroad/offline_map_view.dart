@@ -1,7 +1,9 @@
 // 直向 opview 下方的離線地圖：跟著車子移動，車頭朝上（或北方朝上），日夜自動換色
 //
 //   畫圖：Android MapLibre（OpviewMap.kt），地圖檔、樣式、字型都在手機裡（services/offline_map.dart）
-//   定位：手機 GPS，每秒一次；鏡頭用 1 秒等速滑到預估位置
+//   位置：opview 連線、EKF 可靠時用 EKF（osm_exp_service.dart mapPose：手機 GPS＋comma 車速與轉向，已補 GPS 延遲）；
+//     不可靠或沒連線用手機 GPS。再貼到地圖上的道路（map_roads.dart），沒把握就不貼；切換時慢慢移過去（map_position.dart）
+//     每 0.5 秒更新，鏡頭用 0.5 秒等速滑到「0.5 秒後的位置」。隧道 / 斷訊時照 EKF 推算，超過上限就停住、箭頭變灰
 //   地區：依位置選手機裡的地圖；沒有的話，用地區清單建議要下載哪一個
 //   車子箭頭疊在固定位置，移動的是地圖。不能用手拖曳（避免行車中操作），只有 ＋、－、方向三個按鈕
 //   地圖只供參考：不會傳給 comma，也不影響車輛控制
@@ -13,7 +15,10 @@ import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:opview/common/i18n.dart';
 import 'package:opview/services/map_follow.dart';
+import 'package:opview/services/map_position.dart';
+import 'package:opview/services/map_roads.dart';
 import 'package:opview/services/offline_map.dart';
+import 'package:opview/services/osm/osm_exp_service.dart' show MapPose, OsmExpService;
 import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
@@ -55,13 +60,25 @@ class OfflineMapView extends StatefulWidget {
   static Stream<Position>? debugPositions;
   @visibleForTesting
   static bool? debugNight;
+  /// 測試用：取代 EKF 位置、地圖檔裡的道路、時鐘
+  @visibleForTesting
+  static MapPose? Function()? debugPose;
+  @visibleForTesting
+  static List<RoadLine>? debugRoads;
+  @visibleForTesting
+  static DateTime Function()? debugClock;
 
   // 直向 / 橫向切換時畫面會重建：位置、縮放、走過的路線留在這裡（App 重開才清空）
   static MapFollow _follow = MapFollow();
   static double _zoomOffset = 0;
   static MapTrail trail = MapTrail();
+  static MapPosition _car = MapPosition();
+  static final _roads = MapRoadTiles();
   @visibleForTesting
-  static void debugReset() { _follow = MapFollow(); _zoomOffset = 0; trail = MapTrail(); }
+  static void debugReset() {
+    _follow = MapFollow(); _zoomOffset = 0; trail = MapTrail(); _car = MapPosition();
+    debugPose = null; debugRoads = null; debugClock = null;
+  }
 
   @override
   State<OfflineMapView> createState() => _OfflineMapViewState();
@@ -77,7 +94,19 @@ class _OfflineMapViewState extends State<OfflineMapView> with WidgetsBindingObse
   final _data = OfflineMap.instance;
   MethodChannel? _channel;
   StreamSubscription<Position>? _sub;
-  Timer? _tick;
+  Timer? _tick, _move;
+  /// 更新車子位置的間隔，也是鏡頭滑動的時間
+  static const moveEvery = Duration(milliseconds: 500);
+  static double get _moveS => moveEvery.inMilliseconds / 1000;
+  /// GPS 多久沒更新就不再用車速往前補
+  static const _fixMax = Duration(seconds: 3);
+  Position? _fix;
+  DateTime? _movedAt;
+  double _fixAge = 0; // 收到時已經是幾秒前的位置
+  bool _paused = false;
+  /// 車子位置是即時的（箭頭藍色）；false = 停在最後的位置
+  bool _live = false;
+  MapCamera? _sentCamera;
   _Gps _gps = _Gps.waiting;
   DateTime? _lastFix;
   bool _night = false;
@@ -104,6 +133,7 @@ class _OfflineMapViewState extends State<OfflineMapView> with WidgetsBindingObse
     _night = _nightNow();
     unawaited(_init());
     _tick = Timer.periodic(const Duration(seconds: 5), (_) => _everyFewSeconds());
+    _move = Timer.periodic(moveEvery, (_) => _moveCar());
   }
 
   Future<void> _init() async {
@@ -196,19 +226,68 @@ class _OfflineMapViewState extends State<OfflineMapView> with WidgetsBindingObse
 
   void _onPosition(Position p) {
     if (!mounted || p.accuracy > 100) return; // 誤差太大：位置會亂跳，不採用
-    final first = _lastFix == null;
-    _lastFix = DateTime.now();
-    _follow.update(lat: p.latitude, lon: p.longitude, speed: p.speed, heading: p.heading);
-    if (_gps != _Gps.ok || !_headingUp || first) setState(() => _gps = _Gps.ok);
-    if (first) _pickRegion();
-    // 走過的路線：opview 連線後才開始畫；斷線期間不畫，重新連線後另起一段（不畫直線穿過去）
-    final trail = OfflineMapView.trail;
-    if (widget.uiState.isConnected
-        ? p.accuracy <= 30 && trail.add(p.latitude, p.longitude)
-        : trail.cut()) {
-      _pushTrail();
+    final first = _lastFix == null, now = _now();
+    _lastFix = now;
+    _fix = p;
+    final age = now.difference(p.timestamp).inMilliseconds / 1000;
+    _fixAge = age >= 0 && age <= 2 ? age : .5; // 手機時鐘和 GPS 時間差很多：用一般的延遲
+    if (_gps != _Gps.ok || first) setState(() => _gps = _Gps.ok);
+    _moveCar();
+    if (first) { _pickRegion(); _push(0); }
+  }
+
+  DateTime _now() => (OfflineMapView.debugClock ?? DateTime.now)();
+
+  /// 更新車子位置、軌跡、鏡頭：每 [moveEvery]，以及收到定位時
+  void _moveCar() {
+    if (!mounted || _paused) return;
+    final connected = widget.uiState.isConnected, test = OfflineMapView.debugPositions != null;
+    // 收到第一筆定位才開：這時一定已經有定位權限（服務自己不問）
+    if (!test) OsmExpService.instance.ensureMap(this, connected && _fix != null, ui: widget.uiState);
+    final now = _now(), car = OfflineMapView._car, trail = OfflineMapView.trail;
+    final at = _movedAt;
+    // 剛更新過（定位和計時器同時到）：等下一次，鏡頭才不會一直重新起步
+    if (at != null && car.ready && now.difference(at).inMilliseconds < 250 && !test) return;
+    final dt = at == null ? 1.0 : (now.difference(at).inMilliseconds / 1000).clamp(0.0, 5.0).toDouble();
+    final pose = !connected ? null : test ? OfflineMapView.debugPose?.call() : OsmExpService.instance.mapPose();
+    final p = _fix, last = _lastFix;
+    final fresh = p != null && last != null && now.difference(last) <= _fixMax;
+    final t = now.microsecondsSinceEpoch / 1e6;
+    var good = false, coasting = false; // good：位置準到可以畫軌跡
+    if (connected && (pose == null ? !fresh : pose.predicted && !pose.onRoad)
+        && car.coast(t, speed: widget.uiState.vEgo, roads: _roadsNear(car.lat, car.lon))) { // 隧道：沿隧道比 EKF 準
+      good = coasting = true;
+    } else if (pose != null) {
+      good = true;
+      car.update(t, lat: pose.lat, lon: pose.lon, speed: pose.speed, heading: pose.heading, yawRate: pose.yawRate,
+          roads: _roadsNear(pose.lat, pose.lon), sky: fresh);
+    } else if (fresh) {
+      good = p.accuracy <= 30;
+      final v = p.speed.isFinite && p.speed > 0 ? p.speed : 0.0;
+      final h = v >= MapFollow.minHeadingSpeed && p.heading.isFinite && p.heading >= 0 ? p.heading % 360 : null;
+      // GPS 是之前的位置：照車速補到現在
+      final d = h == null ? 0.0 : v * (_fixAge + now.difference(last).inMilliseconds / 1000);
+      final la = p.latitude + d * math.cos((h ?? 0) * math.pi / 180) / 111320;
+      final lo = p.longitude + d * math.sin((h ?? 0) * math.pi / 180) / (111320 * math.cos(la * math.pi / 180));
+      car.update(t, lat: la, lon: lo, speed: v, heading: h, roads: good ? _roadsNear(la, lo) : null, sky: true);
+    } else {
+      car.hold(_live ? _moveS : 0);
     }
-    _push(first ? 0 : 1000);
+    if (!car.ready) return;
+    _movedAt = now;
+    final live = pose != null || fresh || coasting, turned = (car.heading - _follow.heading).abs() > .5;
+    _follow.place(lat: car.lat, lon: car.lon, speed: car.speed, heading: car.heading, ahead: car.ahead(live ? _moveS : 0), dt: dt);
+    if (live != _live || !_headingUp && turned) setState(() => _live = live);
+    // 走過的路線 = 車子圖示走過的地方。opview 連線後才開始畫；斷線期間不畫，重新連線後另起一段（不畫直線穿過去）
+    if (connected ? good && trail.add(car.lat, car.lon) : trail.cut()) _pushTrail();
+    _push(moveEvery.inMilliseconds, onlyIfMoved: true);
+  }
+
+  /// 車子附近、畫面上這份地圖的道路；沒有地圖、圖磚還在讀 = null
+  List<RoadLine>? _roadsNear(double lat, double lon) {
+    final region = _shown;
+    return OfflineMapView.debugRoads
+        ?? (region == null || OfflineMapView.debugPositions != null ? null : OfflineMapView._roads.near(_data.pathOf(region), lat, lon));
   }
 
   void _everyFewSeconds() {
@@ -225,8 +304,11 @@ class _OfflineMapViewState extends State<OfflineMapView> with WidgetsBindingObse
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
     if (s == AppLifecycleState.paused) {
-      _stopGps(); // 離開 App：不看地圖就不用 GPS
+      _stopGps(); // 離開 App：不看地圖就不用 GPS，EKF 也停（E2E 有開的話照常）
+      _paused = true;
+      OsmExpService.instance.ensureMap(this, false);
     } else if (s == AppLifecycleState.resumed) {
+      _paused = false;
       _askedCatalog = false; // 回到 App 可能剛連上網：需要時再取一次清單
       unawaited(_startGps(ask: false));
     }
@@ -237,6 +319,8 @@ class _OfflineMapViewState extends State<OfflineMapView> with WidgetsBindingObse
     WidgetsBinding.instance.removeObserver(this);
     _data.state.removeListener(_onData);
     _tick?.cancel();
+    _move?.cancel();
+    OsmExpService.instance.ensureMap(this, false);
     _stopGps();
     super.dispose();
   }
@@ -274,10 +358,15 @@ class _OfflineMapViewState extends State<OfflineMapView> with WidgetsBindingObse
 
   MapCamera get _camera => _follow.camera(headingUp: _headingUp, zoomOffset: _zoomOffset);
 
-  void _push(int ms) {
+  /// [onlyIfMoved]：和上次送的幾乎一樣就不送（停等時地圖不用重畫）
+  void _push(int ms, {bool onlyIfMoved = false}) {
     if (!_follow.hasFix) return;
+    final c = _camera, o = _sentCamera;
+    if (onlyIfMoved && o != null && OfflineMapView.debugMapBuilder == null && MapPosition.meters(o.lat, o.lon, c.lat, c.lon) < .3 && (c.zoom - o.zoom).abs() < .02
+        && ((c.bearing - o.bearing + 540) % 360 - 180).abs() < .5) { return; }
+    _sentCamera = c;
     if (OfflineMapView.debugMapBuilder != null) setState(() {});
-    unawaited(_channel?.invokeMethod<void>('camera', _args(_camera, ms)).catchError((Object _) {}));
+    unawaited(_channel?.invokeMethod<void>('camera', _args(c, ms)).catchError((Object _) {}));
   }
 
   void _pushTrail({bool all = false}) {
@@ -361,7 +450,7 @@ class _OfflineMapViewState extends State<OfflineMapView> with WidgetsBindingObse
             left: box.maxWidth / 2 - car / 2, top: box.maxHeight * mapCarY - car / 2,
             child: IgnorePointer(child: Transform.rotate(
               angle: _headingUp ? 0 : _follow.heading * math.pi / 180,
-              child: CustomPaint(size: const Size(car, car), painter: _CarPainter(active: _gps == _Gps.ok)),
+              child: CustomPaint(size: const Size(car, car), painter: _CarPainter(active: _live)),
             )),
           ),
         // OpenStreetMap 授權要求標示來源

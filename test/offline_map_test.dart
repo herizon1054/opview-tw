@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
@@ -19,7 +20,9 @@ import 'package:opview/selfdrive/ui/settings/map_regions.dart';
 import 'package:opview/selfdrive/ui/settings/viewer_settings_dialog.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/services/map_follow.dart';
+import 'package:opview/services/map_roads.dart';
 import 'package:opview/services/offline_map.dart';
+import 'package:opview/services/osm/osm_exp_service.dart' show MapPose;
 import 'package:opview/services/viewer_settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -434,7 +437,10 @@ void main() {
           home: AugmentedRoadView(uiState: state, settings: ViewerSettings()..mapEnabled = true, onExit: () {})));
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 80)));
       await tester.pump(); await tester.pump();
-      Future<void> fix(double lat) async { gps.add(_pos(lat, 120.65, speed: 12, heading: 0)); await tester.pump(); }
+      var now = DateTime(2026, 12, 28, 12);
+      OfflineMapView.debugClock = () => now;
+      addTearDown(() => OfflineMapView.debugClock = null);
+      Future<void> fix(double lat) async { now = now.add(const Duration(seconds: 5)); gps.add(_pos(lat, 120.65, speed: 12, heading: 0)); await tester.pump(); }
       List<dynamic> lines(String j) => (jsonDecode(j) as Map)['coordinates'] as List;
       final trail = OfflineMapView.trail;
       // 沒連線：地圖照樣跟車，不記路線
@@ -444,7 +450,7 @@ void main() {
       // 連線：從現在的位置開始
       state.isConnected = true;
       await fix(24.162); await fix(24.163);
-      expect(lines(trail.liveJson).single.first[1], closeTo(24.162, 1e-6));
+      expect(lines(trail.liveJson).single.first[1], closeTo(24.162, 1e-4));
       // 斷線：已畫的保留，不再增加
       state.isConnected = false;
       await fix(24.164);
@@ -454,7 +460,61 @@ void main() {
       state.isConnected = true;
       await fix(24.1645); await fix(24.165);
       expect(lines(trail.doneJson), hasLength(1));
-      expect(lines(trail.liveJson).single.first[1], closeTo(24.1645, 1e-6));
+      expect(lines(trail.liveJson).single.first[1], closeTo(24.1645, 1e-4));
+      expect(tester.takeException(), isNull);
+      await close(tester);
+    });
+
+    testWidgets('car and trail use the EKF position on the road; phone GPS when it is unreliable; stops when nothing is known', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      var now = DateTime(2026, 12, 28, 12);
+      const m = 1 / 111320;
+      final e = m / math.cos(24.16 * math.pi / 180);
+      MapPose? pose;
+      OfflineMapView.debugClock = () => now;
+      OfflineMapView.debugPose = () => pose;
+      OfflineMapView.debugRoads = [RoadLine.of([(24.15, 120.65), (24.18, 120.65)], kind: 'primary')];
+      addTearDown(() { OfflineMapView.debugClock = null; OfflineMapView.debugPose = null; OfflineMapView.debugRoads = null; });
+      final state = createMockUIState()..isConnected = true;
+      await tester.pumpWidget(MaterialApp(theme: ThemeData.dark(),
+          home: AugmentedRoadView(uiState: state, settings: ViewerSettings()..mapEnabled = true, onExit: () {})));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 80)));
+      await tester.pump(); await tester.pump();
+      Object arrow() => tester.widget<CustomPaint>(find.byWidgetPredicate((w) => w is CustomPaint && w.painter.runtimeType.toString() == '_CarPainter')).painter!;
+      final trail = OfflineMapView.trail;
+      // EKF 在路旁 5 公尺、手機 GPS 在路旁 60 公尺：用 EKF，貼到路上
+      var n = 0.0;
+      Future<void> step({bool gps_ = true}) async {
+        now = now.add(const Duration(milliseconds: 500));
+        n += 5;
+        if (pose != null) pose = MapPose(24.16 + n * m, 120.65 + 5 * e, 0, 10);
+        if (gps_) gps.add(_pos(24.16 + n * m, 120.65 + 60 * e, speed: 10, heading: 0));
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+      pose = MapPose(24.16, 120.65 + 5 * e, 0, 10);
+      for (var i = 0; i < 40; i++) { await step(); }
+      double last() => ((((jsonDecode(trail.liveJson) as Map)['coordinates'] as List).single as List).last as List)[0] as double;
+      expect((last() - 120.65) / e, closeTo(0, 1.2));
+      expect((arrow() as dynamic).active, isTrue);
+      // EKF 不可靠：改用手機 GPS，慢慢移過去，不跳
+      pose = null;
+      var prev = last();
+      for (var i = 0; i < 20; i++) {
+        await step();
+        expect((last() - prev).abs() / e, lessThan(25));
+        prev = last();
+      }
+      expect((last() - 120.65) / e, closeTo(60, 3));
+      // 都沒有：停在原地、箭頭變灰、不再畫
+      now = now.add(const Duration(seconds: 4));
+      await tester.pump(const Duration(milliseconds: 500));
+      final still = trail.points, lat = cam!.lat;
+      for (var i = 0; i < 6; i++) { await step(gps_: false); }
+      expect(trail.points, still);
+      expect(cam!.lat, lat);
+      expect((arrow() as dynamic).active, isFalse);
       expect(tester.takeException(), isNull);
       await close(tester);
     });

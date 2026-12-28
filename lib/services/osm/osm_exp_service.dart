@@ -23,6 +23,8 @@
 //      兩次看到號誌 → 當成有號誌的路口；過路口 10 m 或 90 秒後恢復掃描，離開後 30 秒停止
 //   定位中斷：隧道（OSM tunnel=*）沿道路推算（tunnel_dr.dart）；其他用 EKF 推算最多 40 秒；都不行 → 目標保留 8 秒後放掉
 //   連續路口：預先找好下一個目標，過了目前的馬上接上；一筆定位比對不到道路時目標保留最多 8 秒
+//   地圖的車輛位置（ensureMap / mapPose）：opview 連線、地圖有顯示就跑，只跑定位（1、定位中斷的推算），
+//      不判斷路口與彎道、不開相機、不送指令、不寫行車記錄。E2E 有開時共用同一個 EKF 與 GPS；開關 E2E 會重新開始
 //   記錄：osm_logs/<時間>/<時間>.jsonl（保留 3 天，osm_exp_log.dart）
 //
 // 和 newmain 不同（刻意）：
@@ -88,6 +90,22 @@ class OsmExpState {
   bool get wantsE2E => running && mode == 'blended' && commaOk != false;
 }
 
+/// 地圖用的車輛位置（現在的位置，已補 GPS 延遲）
+class MapPose {
+  const MapPose(this.lat, this.lon, this.heading, this.speed, {this.yawRate = 0, this.predicted = false, this.onRoad = false});
+  final double lat, lon;
+  /// 車頭方向（度）
+  final double heading;
+  /// 車速（m/s）；倒車為負
+  final double speed;
+  /// 轉向角速度（rad/s，右轉為正）
+  final double yawRate;
+  /// 定位中斷，靠車速與轉向推算（隧道、EKF）
+  final bool predicted;
+  /// 位置已經在路上（隧道推算，路口資料）
+  final bool onRoad;
+}
+
 /// 前方目標（號誌 / 路口）
 class _Target {
   _Target(this.id, this.d, this.centerD, this.kind, this.road, this.src, this.odo);
@@ -123,7 +141,11 @@ class OsmExpService {
   static const holdWithinM = 25.0;
 
   bool _want = false;
+  /// 顯示中的地圖（直向 / 橫向切換時新舊畫面會短暫同時存在，所以記是誰要的）
+  final _mapUsers = <Object>{};
   bool _running = false;
+  /// 這次執行有沒有 E2E；false = 只給地圖位置
+  bool _e2e = false;
   int _gen = 0;
   String? _host;
   /// 含沒有號誌標記的路口（收集資料：全部都要有）
@@ -221,7 +243,7 @@ class OsmExpService {
   /// 里程記錄（最近 5 秒，每 0.1 秒）：相機結果換算「擷取當下」的距離
   final _odoHist = <(int, double)>[];
   /// 道路畫面讀：要不要在背景跑辨識（3D 道路畫面沒開時）
-  bool get wantsCamera => _running && _camWantUntil != null && DateTime.now().isBefore(_camWantUntil!);
+  bool get wantsCamera => _running && _e2e && _camWantUntil != null && DateTime.now().isBefore(_camWantUntil!);
   _Target? _cur, _hold;
   /// 2026-12-24：預先找好的下一個目標 / 下一個沒標號誌的路口（同一筆比對、同一個里程基準）。
   /// 目前的過了 [ExpDecider.passM]、新的定位還沒來換目標時直接接上，不讓 E2E 在連續路口之間斷掉、
@@ -316,13 +338,45 @@ class OsmExpService {
     if (log != null) this.log = log;
     if (want == _want) return;
     _want = want;
-    scheduleMicrotask(() {
-      if (_want && !_running) {
-        unawaited(_start());
-      } else if (!_want && _running) {
-        _stop();
-      }
-    });
+    _sync();
+  }
+
+  /// 地圖要不要 EKF 位置（連線、地圖顯示中 = true）
+  void ensureMap(Object user, bool want, {UIState? ui}) {
+    if (ui != null) _ui = ui;
+    if (want ? _mapUsers.add(user) : _mapUsers.remove(user)) _sync();
+  }
+
+  void _sync() => scheduleMicrotask(() {
+    final on = _want || _mapUsers.isNotEmpty;
+    if (_running && (!on || _e2e != _want)) _stop(); // E2E 開關時整個重來：E2E 從頭開始，和沒有地圖時完全一樣
+    if (on && !_running) unawaited(_start());
+  });
+
+  /// 最近一筆定位時 EKF 可不可靠（斷訊時 [EkfSourceSelector] 會先退回 GPS，這裡記住斷訊前的結果）
+  bool _mapEkfOk = false;
+  /// EKF 最近一次採用 GPS 的時間（精度 25 m 以上的定位不給道路比對用，但 EKF 會依精度採用）
+  DateTime? _ekfAt;
+
+  /// 地圖用的車輛位置；null = 不可靠或沒連線（地圖改用手機 GPS），或斷訊太久（地圖停在原地）
+  MapPose? mapPose() {
+    final ui = _ui;
+    if (!_running || ui == null || !ui.isConnected) return null;
+    final now = DateTime.now();
+    final e = _ekf.current(_mono());
+    final v = ui.gearShifter == 'reverse' ? -_speed().abs() : _speed();
+    final roads = _roads, dp = _drPos, tm = _tun.current;
+    if (tm != null && roads != null && dp != null) {
+      // 隧道：沿道路推算的位置，兩次推算之間（0.5 秒）用里程補
+      final m = roads.advance(tm, math.max(0, _odo - dp.$3)) ?? tm;
+      final (la, lo, h) = roads.positionOf(m);
+      return MapPose(la, lo, h, v, predicted: true, onRoad: true);
+    }
+    if (e == null || !e.headingValid || !_mapEkfOk) return null;
+    Duration since(DateTime? t) => t == null ? const Duration(days: 1) : now.difference(t);
+    final gap = since(_fixAt) < since(_ekfAt) ? since(_fixAt) : since(_ekfAt);
+    if (gap > ekfDrMaxAge || !(e.posStdM <= ekfDrMaxStd)) return null;
+    return MapPose(e.lat, e.lon, e.bearingDeg % 360, v, yawRate: _lastYawForLog ?? 0, predicted: gap > fixStale);
   }
 
   /// 2026-12-23：路口號誌 E2E 切換模式（關閉 / 號誌、平交道、路口偵測 / 全部路口）
@@ -333,7 +387,7 @@ class OsmExpService {
   void _setSignalMode(OsmSignalMode m) {
     final prev = _sigMode;
     _sigMode = m;
-    if (!_running) return;
+    if (!_running || !_e2e) return;
     if (!m.usesCamera) {
       _camTarget = null;
       _camWantUntil = null;
@@ -348,6 +402,7 @@ class OsmExpService {
 
   Future<void> _start() async {
     _running = true;
+    final e2e = _e2e = _want;
     final gen = ++_gen;
     _publish(status: tr('載入道路資料…', 'Loading road data…'));
     await _tiles.start(); // 只讀各檔的目錄；道路資料依位置一格一格讀（_onFix）
@@ -357,7 +412,7 @@ class OsmExpService {
     _tileStatus = _tiles.status;
     try {
       var perm = await Geolocator.checkPermission();
-      if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
+      if (perm == LocationPermission.denied && e2e) perm = await Geolocator.requestPermission(); // 地圖自己會問
       if (gen != _gen) return;
       if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) {
         _problem = tr('未允許位置權限', 'Location permission not granted');
@@ -373,12 +428,14 @@ class OsmExpService {
     // 學習補償（跨行程）：每次開始都重讀，車速比例 / GPS 延遲在 EKF 重設前設定
     _learned = await OsmLearned.load();
     if (gen != _gen) return;
-    _client = http.Client();
+    if (e2e) _client = http.Client();
     _decider.reset();
     _curveReset('no_road');
     _curveDecider.reset();
-    ObjectDetectionService.instance.resetSignalOnly(); // 背景號誌偵測從 Lite1 重試
-    ObjectDetectionService.instance.onSignals = _onCamFrame;
+    if (e2e) {
+      ObjectDetectionService.instance.resetSignalOnly(); // 背景號誌偵測從 Lite1 重試
+      ObjectDetectionService.instance.onSignals = _onCamFrame;
+    }
     _odo = 0;
     _lastTick = DateTime.now();
     final today = learnDay(DateTime.now());
@@ -395,7 +452,7 @@ class OsmExpService {
     _srcEkfN = _srcGpsN = _ekfStale = _ekfGated = 0;
     _lagEgo.clear();
     _lagGps.clear();
-    if (log) {
+    if (log && e2e) {
       _logOpen = true;
       unawaited(OsmExpLog.instance.start({
         'feature': 'osm_exp', 'roads': _roads?.nWays, 'roads_osm': _roads?.info.osmAt.toIso8601String(),
@@ -404,12 +461,15 @@ class OsmExpService {
       }));
     }
     _timer = Timer.periodic(tick, (_) => _onTick(gen));
-    debugPrint('[opview] 動態E2E模式-OSM判定 開始'
+    debugPrint('[opview] ${e2e ? '動態E2E模式-OSM判定' : '地圖車輛位置（EKF）'} 開始'
         '（學習補償：車速比例 ${ls?.toStringAsFixed(3) ?? '-'}、GPS 額外延遲 ${ll?.toStringAsFixed(2) ?? '-'} 秒）');
   }
 
   void _stop() {
-    _running = false;
+    final e2e = _e2e;
+    _running = _e2e = false;
+    _mapEkfOk = false;
+    _ekfAt = null;
     _gen++;
     _tiles.stop();
     _roads = null;
@@ -446,8 +506,10 @@ class OsmExpService {
     _curveDecider.reset();
     _jn = null;
     _camConf = _camConfAt = null;
-    _learnScale();
-    unawaited(_learned.save());
+    if (e2e) { // 學習值只在 E2E 執行時記，地圖只拿來用
+      _learnScale();
+      unawaited(_learned.save());
+    }
     ObjectDetectionService.instance.signalPaused = false;
     _adjacent = 0;
     _odoHist.clear();
@@ -466,7 +528,7 @@ class OsmExpService {
       unawaited(OsmExpLog.instance.stop({'feature': 'osm_exp', 'sent': _seq}));
     }
     _publish(status: '');
-    debugPrint('[opview] 動態E2E模式-OSM判定 停止');
+    debugPrint('[opview] ${e2e ? '動態E2E模式-OSM判定' : '地圖車輛位置（EKF）'} 停止');
   }
 
   /// 車速：連上 comma 用 vEgo，否則 GPS 車速
@@ -522,6 +584,7 @@ class OsmExpService {
         ekf: _ekf.current(tm), sinceInitSec: _ekf.secondsSinceInit(tm), gps: gr,
         gpsLat: p.latitude, gpsLon: p.longitude, gpsHeadingDeg: _heading,
         odo: _odo, speedMs: _speed(), fixAgeSec: now.difference(_fixAt!).inMicroseconds / 1e6);
+    _mapEkfOk = pos.fromEkf || _mapEkfOk && _src.why == 'ok'; // 斷訊恢復後不用再等連續 2 筆
     if (pos.fromEkf) {
       _srcEkfN++;
     } else {
@@ -547,6 +610,15 @@ class OsmExpService {
     if (roads != null) {
       final trusted = _trusted != null && _trustedAt != null && now.difference(_trustedAt!) < trustKeep;
       m = roads.match(lat, lon, h, _speed(), prev: trusted ? _trusted : _match, prevTrusted: trusted);
+      if (!_e2e) { // 只給地圖位置：記住在哪一條路（隧道推算用），不找號誌與彎道
+        _match = m;
+        if (m != null && !m.ambiguous && fromFix) {
+          _trusted = m;
+          _trustedAt = now;
+          _trustOdo = odoAtFix;
+        }
+        return;
+      }
       _stacked = false;
       _camTarget = null;
       final prevJn = _jn, prevJnNext = _jnNext;
@@ -696,6 +768,7 @@ class OsmExpService {
       return r;
     }
     _ekfUpd++;
+    if (r.accepted) _ekfAt = arrive;
     if (r.reset) _ekfReset++;
     if (!r.accepted) _ekfRej++;
     if (r.gated) _ekfGated++;
@@ -767,6 +840,7 @@ class OsmExpService {
 
   /// 學習補償（每 30 秒，和 GPS 統計同時）：車速比例、保存（每 60 秒）
   void _learnTick(DateTime now) {
+    if (!_e2e) return;
     _learnScale();
     if (_learned.dirty && (_learnSaveAt == null || now.difference(_learnSaveAt!) >= learnSaveEvery)) {
       _learnSaveAt = now;
@@ -889,6 +963,7 @@ class OsmExpService {
       _unknownWhy = 'gps';
     }
     _gpsStats(now);
+    if (!_e2e) return; // 只給地圖位置：不判斷、不送指令
     // 2026-12-24：舊目標保留到和 ExpDecider 同一個距離（過 passM）就放，同一個 tick 換到新目標。
     // 原本 −12 m 才放、ExpDecider 在 −10 m 就不算，中間 2 m 沒有候選，低速時超過 0.5 秒防彈跳就送出 null
     final hold = _hold;
@@ -1019,6 +1094,7 @@ class OsmExpService {
     final (la, lo, _) = roads.positionOf(m);
     _drPos = (la, lo, _odo);
     _match = m;
+    if (!_e2e) return;
     _known = true;
     _stacked = false;
     _adjacent = 0;
@@ -1399,6 +1475,7 @@ class OsmExpService {
   }
 
   void _publish({_Target? target, double? d, String status = ''}) {
+    if (_running && !_e2e) return;
     final roadName = _match != null && _roads != null ? _roads!.wayName(_match!.way) : '';
     final on = roadName.isEmpty ? '' : tr('（$roadName）', ' ($roadName)');
     final what = switch (target?.kind) {

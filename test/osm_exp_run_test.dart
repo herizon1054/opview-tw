@@ -2,7 +2,8 @@
 //   1. 72 km/h 開向號誌，途中跨過資料格線：不介入 → E2E（中間不斷掉）→ 過號誌 10 m 交回
 //   2. 沒標號誌的路口：預設要相機確認（不送 E2E、要求開背景相機）；「全部路口」直接切；「關閉」不切
 //   3. 急彎：72 km/h 進半徑 60 m 的彎，途中換資料格；E2E 提前切、中間不斷掉、過最急處 10 m 交回；關閉時不切、車速夠慢時不切
-//   4. 85 km/h（一般道路）不切；comma 沒有這個端點（404）→ 狀態寫分支不支援
+//   4. 只有地圖要位置（E2E 沒開）：EKF 有位置，但不送指令、不開相機、不顯示狀態
+//   5. 85 km/h（一般道路）不切；comma 沒有這個端點（404）→ 狀態寫分支不支援
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -94,7 +95,7 @@ void main() {
   /// 從格線北 [from] 公尺往北開到 [to]，每秒一筆定位；回傳送到 comma 的指令
   Future<List<Map<String, Object?>>> drive(double from, double to, double kph,
       {OsmSignalMode mode = OsmSignalMode.signal, String curve = 'off', (double, double, double) Function(double)? path,
-      void Function()? eachFix}) async {
+      void Function()? eachFix, bool stopped = true}) async {
     got.clear();
     final v = kph / 3.6;
     final ui = UIState()..isConnected = true..vEgo = v;
@@ -191,6 +192,52 @@ void main() {
     // 半徑 60 m、0.35 g → 約 51.7 km/h 以上才切
     cmds = await drive(60, 130, 45, mode: OsmSignalMode.off, curve: 'long', path: _mountain);
     expect({for (final c in cmds) c['mode']}, {null});
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('只有地圖要位置：EKF 照跑，不送指令、不開相機、不顯示狀態；E2E 一開就完整運作', () async {
+    final user = Object(), v = 20.0, ui = UIState()..isConnected = true..vEgo = v;
+    got.clear();
+    var cam = false, shown = false;
+    final before = svc.state.value;
+    svc.ensureMap(user, true, ui: ui);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    final sw = Stopwatch()..start();
+    final off = <double>[];
+    for (var next = 0; sw.elapsedMilliseconds < 9000;) {
+      final s = sw.elapsedMilliseconds / 1000, n = -190 + v * s; // 穿過號誌（北 100 m）前後
+      if (s >= next) {
+        next++;
+        geo.ctl.add(Position(latitude: _edge + n / kyM, longitude: _lon, timestamp: DateTime.now(), accuracy: 5, altitude: 0,
+            altitudeAccuracy: 0, heading: 0, headingAccuracy: 1, speed: v, speedAccuracy: 0));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final p = svc.mapPose();
+      if (p != null) {
+        off.add(((p.lat - _edge) * kyM - (-190 + v * sw.elapsedMilliseconds / 1000)).abs());
+        expect(p.speed, closeTo(v, .1));
+        expect((p.heading + 180) % 360 - 180, closeTo(0, 3));
+      }
+      cam = cam || svc.wantsCamera;
+      shown = shown || !identical(svc.state.value, before);
+    }
+    expect(off.length, greaterThan(100), reason: '約 3 秒後 EKF 可用');
+    off.sort();
+    expect(off[off.length ~/ 2], lessThan(20)); // 測試裡的定位沒有延遲，EKF 會往前補約 0.5 秒
+    expect(got, isEmpty);
+    expect([cam, shown], [false, false]);
+    // 沒連線：不給位置
+    ui.isConnected = false;
+    expect(svc.mapPose(), isNull);
+    ui.isConnected = true;
+    // 地圖開著時打開 E2E：和原本一樣判斷；關掉後地圖位置繼續
+    final cmds = await drive(-60, 60, 50, stopped: false);
+    expect(cmds.last['mode'], 'blended');
+    got.clear();
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    expect(got, isEmpty);
+    svc.ensureMap(user, false);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(svc.mapPose(), isNull);
   }, timeout: const Timeout(Duration(seconds: 60)));
 
   test('80 km/h 以上不切；comma 分支沒有這個端點', () async {

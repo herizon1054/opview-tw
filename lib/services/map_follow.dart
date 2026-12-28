@@ -16,6 +16,7 @@ class MapFollow {
 
   double _heading = 0;
   double _speed = 0;
+  (double, double, double)? _ahead;
   double? lat, lon;
   bool get hasFix => lat != null;
   /// 車頭方向（度，正北 = 0）
@@ -25,9 +26,21 @@ class MapFollow {
   void update({required double lat, required double lon, required double speed, required double heading}) {
     this.lat = lat;
     this.lon = lon;
+    _ahead = null;
     final v = speed.isFinite && speed > 0 ? speed : 0.0;
     _speed = _speed == 0 ? v : _speed * .6 + v * .4;
     if (v >= minHeadingSpeed && heading.isFinite && heading >= 0) _heading = heading % 360;
+  }
+
+  /// 已經算好的位置（map_position.dart）：[ahead] = 鏡頭滑動結束時的位置與方向，不再另外預估
+  void place({required double lat, required double lon, required double speed, required double heading,
+      required (double, double, double) ahead, required double dt}) {
+    this.lat = lat;
+    this.lon = lon;
+    final v = speed.isFinite ? speed.abs() : 0.0;
+    _speed = _speed == 0 ? v : v + (_speed - v) * math.pow(.6, dt); // 縮放不要忽大忽小
+    _heading = heading % 360;
+    _ahead = ahead;
   }
 
   /// 車速 → 縮放：市區看得到巷弄，高速公路看遠一點
@@ -45,13 +58,15 @@ class MapFollow {
 
   /// headingUp：車頭朝上；false = 北方朝上。zoomOffset：使用者按 ＋／－ 的調整
   MapCamera camera({required bool headingUp, double zoomOffset = 0}) {
+    final zoom = (zoomFor(_speed) + zoomOffset).clamp(9.0, 18.5).toDouble();
+    if (_ahead case (final la, final lo, final h)?) return MapCamera(la, lo, zoom, headingUp ? h : 0);
     var la = lat ?? 23.7, lo = lon ?? 120.95;
     final d = _speed < minHeadingSpeed ? 0.0 : math.min(_speed, maxLead);
     if (d > 0) {
       la += d * math.cos(_heading * _rad) / 111320;
       lo += d * math.sin(_heading * _rad) / (111320 * math.cos(la * _rad));
     }
-    return MapCamera(la, lo, (zoomFor(_speed) + zoomOffset).clamp(9.0, 18.5).toDouble(), headingUp ? _heading : 0);
+    return MapCamera(la, lo, zoom, headingUp ? _heading : 0);
   }
 }
 

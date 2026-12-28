@@ -34,6 +34,7 @@ final _notShown = <String, RegExp?>{
   // 以下只寫進 log
   'lib/app.dart': RegExp(r'^(懸浮窗|動態E2E模式-OSM判定|App 結束)$'),
   'lib/selfdrive/ui/ui_state.dart': RegExp('看不出有沒有前車'),
+  'lib/services/map_roads.dart': RegExp('^(地圖檔不完整|不是 PMTiles v3|不支援的壓縮格式|圖磚格式錯誤)'),
   'lib/services/app_log.dart': RegExp('jank|prev exit|codec'),
   'lib/services/assistant/gemini_client.dart': RegExp(r'^([一二三四五六日]|回應不是 JSON)$|^6\. |^落雨|^佗位|^今仔日'), // 星期、第 6 條（台語說明，簡體不用）都放進 tr
   'lib/services/assistant/gemini_config.dart': RegExp('沒有變'),
