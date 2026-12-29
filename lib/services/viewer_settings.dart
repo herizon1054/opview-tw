@@ -1,6 +1,4 @@
 import 'package:flutter/foundation.dart';
-import 'package:opview/services/osm/osm_cameras.dart' show camTolOptions, camTolDefault;
-import 'package:opview/services/osm/osm_update.dart' show tlOsmRepoDefault, OsmUpdater;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'viewer_system.dart' as system;
 import 'alert_sound.dart';
@@ -51,19 +49,6 @@ class ViewerSettings extends ChangeNotifier {
   String detectorModel = 'lite0';
   /// 辨識性能（v2.0.10）：ultra 最高 / high 高（左右兩塊，推論 2 次）、mid 中 / low 低（正中央一塊，推論 1 次）；見 detectorModeParams
   String detectorMode = 'mid';
-  /// 前方號誌與測速提示（預設關閉；lib/services/osm/）：手機 GPS＋OSM 道路資料比對在哪一條路，沿路找前方號誌與測速照相。
-  /// 2026-12-29：不再送指令給 comma（原「動態E2E模式-OSM判定」）；設定值沿用同一個 key
-  bool osmExp = false;
-  /// OSM 資料更新來源：GitHub 帳號/repo（Release 有 tw_signals.json / .bin、tw_roads.bin.gz）；空白 = 不自動更新
-  String osmRepo = tlOsmRepoDefault;
-  /// 測速照相提示（2026-12-16）：off 關、fast 只在國道 / 快速道路（預設）、all 所有道路；見 osm_cameras.dart
-  String osmCamera = 'fast';
-  /// 測速照相超速容許值（km/h，2026-12-16）：觸發速度 = 測速點速限 ＋ 這個值
-  /// 2026-12-17：改成 −5 / 0（預設）/ +5 / +10 / +15，另加不切換 e2e 的測試模式；
-  /// 2026-12-26：關閉（僅語音通知，原測試模式）/ 0（預設）/ +5 / +10 / +15；舊的 −5、−10 讀進來當 0；見 osm_cameras.dart camTolOptions
-  int osmCameraTol = 0;
-  /// 測速照相超速語音（2026-12-16 第六版，依使用者「語音部分要可選靜音」）：true 播（預設）、false 靜音（E2E 照切）
-  bool osmCameraVoice = true;
   bool pictureInPicture = false;
   bool tdx = true; // TDX 路況顯示（opview 手機內建抓取：前方車速 + 事件跑馬燈）
   bool autoFullscreen = false; // 連線後自動收起側欄
@@ -139,13 +124,6 @@ class ViewerSettings extends ChangeNotifier {
     detectorModel = const ['lite0', 'lite1'].contains(dm) ? dm! : 'lite0';
     final mode = prefs.getString('viewer_detector_mode');
     detectorMode = const ['ultra', 'high', 'mid', 'low'].contains(mode) ? mode! : 'mid';
-    osmExp = prefs.getBool('viewer_osm_exp') ?? false;
-    osmRepo = prefs.getString('viewer_osm_repo') ?? tlOsmRepoDefault;
-    osmCamera = prefs.getString('viewer_osm_camera') ?? 'fast';
-    if (!const {'off', 'fast', 'all'}.contains(osmCamera)) osmCamera = 'fast';
-    osmCameraTol = prefs.getInt('viewer_osm_camera_tol') ?? camTolDefault;
-    if (!camTolOptions.contains(osmCameraTol)) osmCameraTol = camTolDefault;
-    osmCameraVoice = prefs.getBool('viewer_osm_camera_voice') ?? true;
     prefs.remove('viewer_metric'); // 舊版的單位設定（mph）不再使用
     // v23：取消子母畫面（PiP）功能，一律關閉（舊設定忽略）
     pictureInPicture = false;
@@ -213,25 +191,6 @@ class ViewerSettings extends ChangeNotifier {
 
   void setDetectorAccel(String value) {
     detectorAccel = value; _prefs?.setString('viewer_detector_accel', value); notifyListeners();
-  }
-  void setOsmExp(bool value) {
-    osmExp = value; _prefs?.setBool('viewer_osm_exp', value); notifyListeners();
-  }
-  void setOsmRepo(String value) {
-    osmRepo = value.trim(); _prefs?.setString('viewer_osm_repo', osmRepo); notifyListeners();
-  }
-  void setOsmCamera(String value) {
-    if (value == osmCamera) return;
-    osmCamera = value; _prefs?.setString('viewer_osm_camera', value); notifyListeners();
-    OsmUpdater.instance.camerasWanted = value != 'off';
-  }
-  void setOsmCameraTol(int value) {
-    if (value == osmCameraTol || !camTolOptions.contains(value)) return;
-    osmCameraTol = value; _prefs?.setInt('viewer_osm_camera_tol', value); notifyListeners();
-  }
-  void setOsmCameraVoice(bool value) {
-    if (value == osmCameraVoice) return;
-    osmCameraVoice = value; _prefs?.setBool('viewer_osm_camera_voice', value); notifyListeners();
   }
   void setDetectorModel(String value) {
     detectorModel = value; _prefs?.setString('viewer_detector_model', value); notifyListeners();

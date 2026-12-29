@@ -1,9 +1,8 @@
-// 手機顯示設定（2026-11-14 重新整理；2026-12-10 依使用者改版：主頁＋8 個子頁）
+// 手機顯示設定（2026-11-14 重新整理；2026-12-10 依使用者改版：主頁＋7 個子頁）
 //
-// 全螢幕。主頁：8 個分類（名稱 19、副標題 14，副標題只寫目前狀態；2026-12-11 拿掉快速開關）。
+// 全螢幕。主頁：7 個分類（名稱 19、副標題 14，副標題只寫目前狀態；2026-12-11 拿掉快速開關）。
 // 分類（照用途，不照程式模組）：
-//   畫面 → 行車提醒（含停等與起步、說話速度）→ 駕駛輔助（前方號誌與測速提示、相機辨識、自動煞車維持按鈕）
-//   → 路況與停車 → 當啟動或離開APP時（自動進入、懸浮窗、背景執行）→ 語音助理 → Line通知顯示 → 帳號與工具（金鑰、更新、紀錄、關於）
+//   畫面 → 行車提醒（含停等與起步、說話速度、自動煞車維持）→ 路況與停車 → 當啟動或離開APP時（自動進入、懸浮窗、背景執行）→ 語音助理 → Line通知顯示 → 帳號與工具（金鑰、更新、紀錄、關於）
 //   （2026-12-25 依使用者：「通知與啟動」改名「Line通知顯示」，「打開 App 時」兩項移到「當離開 App 時」並改名「當啟動或離開APP時」）
 // 子頁在同一個畫面切換；系統返回鍵在子頁回主頁。
 //
@@ -12,7 +11,7 @@
 //   ・沒有 ⓘ：長按該列看說明；子頁右上角「？」列出本頁每一項的說明（help_text.dart 格式不變）
 //   ・附屬選項（只在上一項開啟時有意義）縮排＋左側主色細線，緊接在上一項後面
 //   ・較寬的控制（多個按鈕、輸入框、滑桿）放名稱下一行（_Opt.below）
-//   ・顏色跟隨「介面配色」；駕駛輔助固定警示色（assistWarnColor：琥珀，香檳金配色改橘紅）
+//   ・顏色跟隨「介面配色」
 //   ・試聽結果、最近一次播報用 _resultLine，對齊上一列的名稱
 
 import 'dart:async';
@@ -36,10 +35,6 @@ import 'package:opview/services/alert_sound.dart';
 import 'package:opview/services/app_update.dart';
 import '../onroad/stop_go_overlay.dart' show stopGoSettingIcon;
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
-import 'package:opview/services/osm/osm_cameras.dart' show camTolOff;
-import 'package:opview/services/osm/osm_update.dart';
-import 'package:opview/services/osm/osm_exp_service.dart';
-import 'package:opview/services/osm/osm_exp_log.dart';
 import 'package:opview/services/parking/parking_config.dart';
 import 'package:opview/services/line_notifications.dart';
 import 'package:opview/selfdrive/ui/settings/help_text.dart';
@@ -53,8 +48,6 @@ import 'replay_test_page.dart';
 
 // 分享 / 清除 log 的結果文字（顯示在對話框底部）
 final _logResult = ValueNotifier<String?>(null);
-/// 「OSM 判定記錄」分享結果（2026-12-10）
-final _osmLogResult = ValueNotifier<String?>(null);
 
 const _muted = TextStyle(fontSize: 12, color: Colors.white54);
 /// 「試聽」按鈕粗體，讓按鈕更明顯（2026-12-11 依使用者；結果列與說明不加粗）
@@ -253,26 +246,8 @@ const _helpObjectDetection = '道路畫面改成三線道 3D 模型。周圍車�
     '・看不清楚的車道線用相鄰車道線加車道寬補上（車道寬取自左右車道線，看不清楚時用 3.6 公尺）\n'
     '・沒對到雷達點的車輛，距離是平地投影估算，坡道與遠方誤差較大\n'
     '・夜間、逆光、被遮住的車輛可能認不出來\n'
-    '・會增加手機耗電與發熱，可在「駕駛輔助 → 辨識硬體」改用 NPU 或 GPU 分擔\n'
+    '・會增加手機耗電與發熱，可在下面的「辨識硬體」改用 NPU 或 GPU 分擔\n'
     '・裝置性能不足時自動關閉並切回道路畫面，狀態列顯示原因（條件見【自動關閉】）';
-const _helpOsmNotice = '用手機 GPS 和 OpenStreetMap 資料，提示前方的號誌、平交道與測速照相。\n\n'
-    '【說明】\n'
-    '・畫面顯示種類和距離；測速照相可以用語音提醒\n'
-    '・只有提示，不會送任何指令給車子或 comma\n'
-    '・E2E 切換由 comma 端自己判斷（comma 的「OSM/E2E」設定），和這裡無關\n'
-    '・超速容許值：車速超過「測速點速限 ＋ 容許值」才播語音；選「不管車速都提醒」時一律播\n'
-    '・資料可能過期或有誤，請以現場號誌與標誌為準';
-const _helpOsmData = 'OSM 號誌與道路資料，打開 App 自動更新。\n\n'
-    '【自動更新】\n'
-    '・每月由 GitHub 產生（來源可按「更新來源」修改）\n'
-    '・功能開著才下載，至少隔 6 小時檢查一次\n'
-    '・號誌約 1–3 MB、道路約數十 MB\n'
-    '・驗證正確才替換，失敗保留舊資料\n'
-    '・下次啟動生效（行駛中不換）\n\n'
-    '【手動放檔】\n'
-    '・用 tools/osm_signals 產生，放到 Android/data/org.dragonpilot.opview/files/\n\n'
-    '資料 © OpenStreetMap contributors，ODbL 1.0。';
-
 const _helpHudCard = '顯示儀表卡片（MAX｜車速｜前車）。\n\n'
     '【注意】\n'
     '・直向關閉後，下方空間讓給路況卡、停車、LINE 與地圖\n'
@@ -393,7 +368,7 @@ const _helpBackground = '切到其他 App 或關閉螢幕時，繼續連線並�
     '・通知列顯示「opview 背景執行中」，按「停止」可結束\n'
     '・耗電與流量和開著畫面相同\n'
     '・小米、OPPO 等手機請把 opview 的省電策略設為「無限制」\n'
-    '・開啟「懸浮窗」或「前方號誌與測速提示」時，不論這裡開不開，離開 App 都會保持連線';
+    '・開啟「懸浮窗」時，不論這裡開不開，離開 App 都會保持連線';
 const _helpBackgroundIos = '切到其他 App 或關閉螢幕時，繼續連線並播放所有語音與提示音。\n\n'
     '【包含】\n'
     '・前車起步、綠燈起步（起步提醒聲音不是靜音）\n'
@@ -406,8 +381,7 @@ const _helpBackgroundIos = '切到其他 App 或關閉螢幕時，繼續連線�
     '・背景中持續使用定位（路況提醒、打 P 檔時記錄停車位置），iPhone 會顯示定位指示\n'
     '・沒有允許位置權限時，離開 App 就會中斷連線\n'
     '・從 App 切換器往上滑掉 opview 就會結束\n'
-    '・耗電與流量和開著畫面相同\n'
-    '・開啟「前方號誌與測速提示」時，不論這裡開不開，離開 App 都會保持連線';
+    '・耗電與流量和開著畫面相同';
 const _helpUpdateIos = 'iPhone 不允許 App 自己安裝新版。\n\n'
     '【更新方式】\n'
     '・在 GitHub Actions 重新編譯，下載新的 IPA，用電腦重新安裝到 iPhone\n'
@@ -630,72 +604,18 @@ const _helpLog = '記錄連線、探索、WebRTC、影像與各資料收到的�
     '・只保留最近 3 天\n'
     '・不含 LINE 訊息內容與 TDX 金鑰';
 
-const _helpOsmLog = '「前方號誌與測速提示」每次執行都會記錄判斷過程，可分享給開發者分析。\n\n'
-    '【內容】\n'
-    '・每 0.5 秒：GPS、車速、比對到的道路、前方號誌距離、送出的指令\n'
-    '・每張相機辨識的號誌框與路口判定\n\n'
-    '【分享】\n'
-    '・按「分享 OSM 記錄」勾選要分享的幾次（預設最新一次），打包成一個 zip\n'
-    '・同時存一份到「下載/opview/」（只留 3 天內的）\n'
-    '・正在記錄中的那一次也能分享（到按下為止的內容）\n\n'
-    '【注意】\n'
-    '・手機只保留最近 3 天（開 App 時自動清掉更舊的）\n'
-    '・zip 裡每次一個檔，檔名就是開始時間（例 20261216-113000.jsonl），可直接貼給 AI\n'
-    '・記錄含行車 GPS 位置，分享前請留意對象';
-
-/// 分享 OSM 判定記錄：列出所有記錄（新的在前、預設勾最新一次）→ 打包 zip 分享
-Future<void> _shareOsmLogs(BuildContext context) async {
-  _osmLogResult.value = '讀取記錄中…';
-  final list = await OsmExpLog.sessions();
-  if (!context.mounted) return;
-  if (list.isEmpty) {
-    _osmLogResult.value = '還沒有記錄（開啟「前方號誌與測速提示」連上 comma 後開始記錄）';
-    return;
-  }
-  _osmLogResult.value = null;
-  final picked = await showDialog<List<OsmLogSession>>(context: context, builder: (ctx) {
-    final sel = <String>{list.first.name};
-    return StatefulBuilder(builder: (ctx, setState) => AlertDialog(
-      title: const Text('分享 OSM 記錄'),
-      contentPadding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
-      content: SizedBox(width: 360, child: ListView(shrinkWrap: true, children: [
-        for (final x in list)
-          CheckboxListTile(
-            dense: true,
-            value: sel.contains(x.name),
-            title: Text(x.label),
-            subtitle: Text(x.active ? '${x.sizeText}・記錄中' : x.sizeText),
-            onChanged: (v) => setState(() => v == true ? sel.add(x.name) : sel.remove(x.name)),
-          ),
-      ])),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
-        FilledButton(
-          onPressed: sel.isEmpty ? null
-              : () => Navigator.of(ctx).pop([for (final x in list) if (sel.contains(x.name)) x]),
-          child: Text(sel.length <= 1 ? '分享' : '分享 ${sel.length} 次'),
-        ),
-      ],
-    ));
-  });
-  if (picked == null || picked.isEmpty) return;
-  _osmLogResult.value = '打包中…';
-  _osmLogResult.value = await OsmExpLog.instance.share(picked);
-}
-
 /// 「關於 opview」連點三下計數
 final _aboutTaps = TripleTap();
 
-/// 分組標題（子頁裡的小標題）；[warn] = 駕駛輔助頁的警示色
+/// 分組標題（子頁裡的小標題）
 class _Section extends StatelessWidget {
   final String title;
-  final bool warn;
-  const _Section(this.title, {this.warn = false});
+  const _Section(this.title);
   @override
   Widget build(BuildContext context) {
     // 簡約樣式：原本的小標題＋右側橫線
     if (OpStyle.isSimple) {
-      final c = warn ? assistWarnColor() : Theme.of(context).colorScheme.primary;
+      final c = Theme.of(context).colorScheme.primary;
       return Padding(
         padding: const EdgeInsets.fromLTRB(4, 16, 4, 6),
         child: Row(children: [
@@ -705,7 +625,7 @@ class _Section extends StatelessWidget {
         ]),
       );
     }
-    final c = warn ? assistWarnColor() : OpLook.of(UiPalette.current).statusDot;
+    final c = OpLook.of(UiPalette.current).statusDot;
     // 質感樣式（2026-12-13 跟主畫面一致）：小標題放在面板上方，字距拉開，不再畫橫線
     return Padding(
       padding: const EdgeInsets.fromLTRB(6, 18, 0, 8),
@@ -746,11 +666,6 @@ class _Layer extends _Section {
     );
   }
 }
-
-/// 駕駛輔助的警示色（2026-12-10）：固定琥珀色，不跟介面配色；
-/// 「香檳金」主色本身接近琥珀，改用橘紅，才和其他頁分得出來
-Color assistWarnColor() =>
-    UiPalette.current.id == 'gold' ? const Color(0xFFFF8A3D) : const Color(0xFFFFAF03);
 
 /// 一個選項：圖示｜名稱（＋狀態）｜控制項（開關、目前的值 ›）。
 /// 點整行 = 切換開關或開啟選擇；**長按 = 說明**（2026-12-10 拿掉每列的 ⓘ，子頁右上角「？」列出本頁說明）。
@@ -1017,11 +932,10 @@ _Opt _switch({Widget? icon, required String title, String? status, Color? status
 Widget _compactSwitch(bool value, ValueChanged<bool> onChanged) =>
     Switch(value: value, onChanged: onChanged, materialTapTargetSize: MaterialTapTargetSize.shrinkWrap);
 
-/// 設定的子頁（2026-12-10 改版：主頁＋8 個子頁）
+/// 設定的子頁（2026-12-10 改版：主頁＋7 個子頁）
 enum SettingsPage {
   display('行車畫面', Icons.dashboard_outlined),
   alerts('行車提醒', Icons.notifications_active_outlined),
-  assist('駕駛輔助', Icons.directions_car_filled_outlined),
   traffic('路況與停車', Icons.traffic_outlined),
   leaveApp('當啟動或離開APP時', Icons.open_in_new),
   assistant('AI 語音助理', Icons.mic_none),
@@ -1035,9 +949,8 @@ enum SettingsPage {
 
 /// 子頁右上角「？」的開頭說明（點了列出本頁每一項的說明）
 const _pageIntro = <SettingsPage, String>{
-  SettingsPage.display: '行車畫面的版面、亮度與 3D 道路畫面。',
+  SettingsPage.display: '行車畫面的版面、亮度、3D 道路畫面與相機辨識。',
   SettingsPage.alerts: '行駛中與停等時的提醒，以及提醒用的聲音。',
-  SettingsPage.assist: '前方號誌與測速照相的提示，以及相機辨識設定。',
   SettingsPage.traffic: '交通部 TDX 路況、語音播報與附近停車場。TDX 金鑰在「帳號與工具」。',
   SettingsPage.leaveApp: '打開 App 時，以及切到導航等其他 App 時，opview 要怎麼運作。',
   SettingsPage.assistant: 'AI 語音助理（Gemini）。Gemini 金鑰在「帳號與工具」，說話速度在「行車提醒」。',
@@ -1047,10 +960,10 @@ const _pageIntro = <SettingsPage, String>{
 
 /// 手機顯示設定（2026-12-10 依使用者改版）
 ///
-/// 全螢幕；主頁 = 8 個分類（副標題只寫目前狀態；2026-12-11 拿掉快速開關），
+/// 全螢幕；主頁 = 7 個分類（副標題只寫目前狀態；2026-12-11 拿掉快速開關），
 /// 點分類進子頁。子頁在同一個畫面切換（不另開 route）：系統返回鍵在子頁回主頁、在主頁關閉；
 /// 道路畫面有 comma 警示時自動關閉（augmented_road_view.dart）會一起關掉子頁。
-/// 每列沒有 ⓘ：長按看說明，子頁右上角「？」列出本頁說明。顏色跟隨「介面配色」，駕駛輔助固定警示色。
+/// 每列沒有 ⓘ：長按看說明，子頁右上角「？」列出本頁說明。顏色跟隨「介面配色」。
 class ViewerSettingsDialog extends StatefulWidget {
   final ViewerSettings settings;
   /// 取得 comma IP（OP 設定網頁用）；null = 不顯示
@@ -1085,40 +998,6 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
     if (s.running) return '語音合成中 ${s.ready + s.failed} / ${s.total}';
     if (s.failed > 0) return '已合成 ${s.ready} / ${s.total}（${s.failed} 段改用即時語音）';
     return '語音已合成，之後不再合成';
-  }
-
-  /// OSM 資料狀態：build 裡不做任何非同步工作；狀態由功能啟動時或按「立即檢查更新」後填入
-  static String _osmStatus() {
-    final s = OsmUpdater.instance.status.value;
-    return s.isEmpty ? '按「檢查更新」查看目前資料' : s;
-  }
-
-  /// 更新來源（GitHub 帳號/repo）
-  static Future<void> _editOsmRepo(BuildContext context, ViewerSettings settings) async {
-    final ctl = TextEditingController(text: settings.osmRepo);
-    final v = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
-      title: const Text('OSM 資料更新來源'),
-      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('GitHub 公開 repo（帳號/repo）。空白 = 不自動更新。',
-          style: TextStyle(fontSize: 13)),
-        TextField(controller: ctl, autocorrect: false, enableSuggestions: false,
-          decoration: const InputDecoration(isDense: true, hintText: tlOsmRepoDefault),
-          onSubmitted: (t) => Navigator.pop(ctx, t)),
-      ]),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx, tlOsmRepoDefault), child: const Text('還原預設')),
-        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-        TextButton(onPressed: () => Navigator.pop(ctx, ctl.text), child: const Text('儲存')),
-      ],
-    ));
-    ctl.dispose();
-    if (v == null) return;
-    final t = v.trim();
-    if (t.isNotEmpty && !tlOsmRepoValid(t)) {
-      OsmUpdater.instance.status.value = '更新來源格式不對：「$t」（要像 帳號/repo），沒有儲存';
-      return;
-    }
-    settings.setOsmRepo(t);
   }
 
   /// App 更新（帳號與工具）：檢查 → 下載並安裝（進度）→ 系統安裝畫面
@@ -1202,12 +1081,6 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
   // iOS 版只有 CPU（OpviewDetector.swift）
   static List<(String, String)> get _accelOptions => isIosApp ? const <(String, String)>[('auto', '自動（CPU）')] : const <(String, String)>[
     ('auto', '自動（最佳配置）'), ('npu', 'NPU'), ('gpu', 'GPU'), ('cpu', 'CPU')];
-  static const _osmCameraOptions = <(String, String)>[
-    ('off', '關'), ('fast', '國道 / 快速道路（預設）'), ('all', '所有道路')];
-  static const _osmCameraTolOptions = <(int, String)>[
-    (camTolOff, '不管車速都提醒'), (0, '0 km/h（超過速限就提醒，預設）'), (5, '+5 km/h（超過速限 5 才提醒）'),
-    (10, '+10 km/h（超過速限 10 才提醒）'), (15, '+15 km/h（超過速限 15 才提醒）')];
-
   // ───────────── 主頁 ─────────────
 
   /// 各分類的一行狀態摘要（只寫目前狀態）；回傳 (文字, 是否警示)
@@ -1224,10 +1097,6 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
           if (showAutoHold) settings.autoHoldSound != AutoHoldSoundMode.mute,
         ].where((x) => x).length;
         return ('$n 項開啟・${alertSoundLabel(settings.alertSound)}', false);
-      case SettingsPage.assist:
-        final accel = settings.detectorAccel == 'auto' ? '自動' : settings.detectorAccel.toUpperCase();
-        return (settings.osmExp
-            ? '前方提示開・辨識 $accel' : '前方提示關・辨識 $accel', false);
       case SettingsPage.traffic:
         if (!ParkingConfig.instance.hasCredentials) return ('尚未設定 TDX 金鑰', true);
         return ('TDX ${onOff(settings.tdx)}・停車場 '
@@ -1256,10 +1125,9 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
   }
 
   Widget _mainPage(BuildContext context, bool showAutoHold) {
-    final warn = assistWarnColor();
     // iOS 不能讀 LINE 通知：不列這一頁
     final pages = [for (final p in SettingsPage.values) if (!isIosApp || p != SettingsPage.notify) p];
-    // 主頁只有 8 個分類（2026-12-11 依使用者拿掉「常用」快速開關與標籤）
+    // 主頁只有 7 個分類（2026-12-11 依使用者拿掉「常用」快速開關與標籤）
     // 簡約樣式：原本的清單列（名稱 19、狀態 14）
     if (OpStyle.isSimple) {
       // 簡約樣式（2026-12-13 跟簡約主畫面一致）：分類放在主畫面同款圓角卡片裡，圖示用主畫面按鈕的顏色
@@ -1270,11 +1138,10 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
             Builder(builder: (context) {
               final p = pages[i];
               final (text, isWarn) = _summary(p, showAutoHold);
-              final assist = p == SettingsPage.assist;
               return KeyedSubtree(key: ValueKey('settings-cat-${p.name}'), child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 2),
                 child: _Opt(
-                  icon: Icon(p.icon, color: assist ? warn : (pal.multi(i) ?? pal.home)),
+                  icon: Icon(p.icon, color: pal.multi(i) ?? pal.home),
                   title: p.title, status: text, statusColor: isWarn ? _warnColor : null,
                   titleSize: 19, statusSize: 14,
                   control: const Icon(Icons.chevron_right), onTap: () => _go(p))));
@@ -1290,18 +1157,17 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
           Builder(builder: (context) {
             final p = pages[i];
             final (text, isWarn) = _summary(p, showAutoHold);
-            final assist = p == SettingsPage.assist;
             // key：測試與日後跳轉用
             return KeyedSubtree(key: ValueKey('settings-cat-${p.name}'), child: InkWell(
               onTap: () => _go(p),
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 13, 18, 13),
                 child: Row(children: [
-                  OpTile(icon: p.icon, index: i, accent: assist ? warn : null),
+                  OpTile(icon: p.icon, index: i),
                   const SizedBox(width: 14),
                   Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text(p.title, style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w500, letterSpacing: 1.5,
-                        color: assist ? warn : const Color(0xF2FFFFFF))),
+                        color: const Color(0xF2FFFFFF))),
                     if (text.isNotEmpty) ...[
                       const SizedBox(height: 4),
                       Text(text, maxLines: 1, overflow: TextOverflow.ellipsis,
@@ -1408,18 +1274,48 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
             ],
           ],
           const _Section('3D 與效能'),
-          // 3D 道路畫面：辨識設定（模型、硬體、性能）和 OSM 號誌偵測共用，2026-12-10 移到「駕駛輔助」
           _switch(icon: const Icon(Icons.view_in_ar_outlined), title: '3D 道路畫面', help: _helpObjectDetection,
             status: settings.objectDetection && settings.debugMode ? '專業除錯模式中不使用'
                 : !settings.objectDetection
                 ? (ObjectDetectionService.instance.fallbackReason != null
-                    ? '已自動關閉：${ObjectDetectionService.instance.fallbackReason}' : '辨識設定在「駕駛輔助」')
+                    ? '已自動關閉：${ObjectDetectionService.instance.fallbackReason}' : '相機辨識設定在下面')
                 : !ObjectDetectionService.supported ? '這個平台不支援'
                 : ObjectDetectionService.instance.lastError != null ? '辨識失敗：請看記錄'
                 : ObjectDetectionService.instance.running && ObjectDetectionService.instance.frames > 0
                     ? '辨識中｜${ObjectDetectionService.instance.backend}｜每張 ${ObjectDetectionService.instance.lastTotalMs} 毫秒'
-                    : '辨識設定在「駕駛輔助」',
+                    : '相機辨識設定在下面',
             value: settings.objectDetection, onChanged: settings.setObjectDetection),
+          // 相機辨識（3D 道路畫面用；2026-12-29 從「駕駛輔助」移來）
+          _choice<String>(context, icon: const Icon(Icons.model_training), indent: true, title: '辨識模型', help: _helpDetectorModel,
+            value: settings.detectorModel,
+            options: const [('lite0', 'Lite0（預設，最快）'), ('lite1', 'Lite1（較準、較慢）')],
+            short: (v) => v == 'lite1' ? 'Lite1' : 'Lite0',
+            onChanged: settings.setDetectorModel),
+          _choice<String>(context, icon: const Icon(Icons.memory), indent: true, title: '辨識硬體', help: _helpDetectorAccel,
+            // 比速結果＋沒用上 NPU / GPU 的原因
+            status: _accelStatus(), value: settings.detectorAccel, options: _accelOptions,
+            short: (v) => v == 'auto' ? '自動' : v.toUpperCase(),
+            onChanged: settings.setDetectorAccel),
+          _choice<String>(context, icon: const Icon(Icons.speed), indent: true, title: '辨識性能', help: _helpDetectorMode,
+            value: settings.detectorMode,
+            options: const [('ultra', '最高（推論 2 次）'), ('high', '高（推論 2 次）'),
+                ('mid', '中（推論 1 次）'), ('low', '低（推論 1 次）')],
+            short: (v) => switch (v) { 'ultra' => '最高', 'high' => '高', 'low' => '低', _ => '中' },
+            onChanged: settings.setDetectorMode),
+          // 效能測試：只在測試模式顯示（2026-12-01 依使用者）
+          if (test)
+            _Opt(icon: const Icon(Icons.timer_outlined), indent: true, title: '效能測試', help: _helpDetectorPerf,
+              status: ObjectDetectionService.instance.perfRunning ? '測試中'
+                  : ObjectDetectionService.instance.lastPerfReport?.summary ?? '約 2 分鐘，不連 comma、不必開車',
+              // 離線測試：不連 comma、不必開車（開新畫面；關掉設定再開）
+              below: TextButton.icon(
+                icon: const Icon(Icons.play_arrow_rounded),
+                label: const Text('開始離線測試'),
+                onPressed: !ObjectDetectionService.supported || ObjectDetectionService.instance.perfRunning ? null : () {
+                  final nav = Navigator.of(context);
+                  nav.pop();
+                  nav.push(MaterialPageRoute<void>(builder: (_) => OfflinePerfTestPage(settings: settings)));
+                })),
           _switch(icon: const Icon(Icons.battery_saver_outlined), title: '降低儀表板更新頻率', help: _helpHudEvery,
             status: settings.hudEvery == 4 ? '儀表文字約每秒 5 次' : '儀表文字約每秒 20 次',
             value: settings.hudEvery == 4, onChanged: (v) => settings.setHudEvery(v ? 4 : 1)),
@@ -1436,6 +1332,9 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
             title: '巡航解除提示', help: _helpDisengage,
             value: settings.disengageAlert, onChanged: settings.setDisengageAlert),
           if (showAutoHold) ...[
+            _switch(icon: const Icon(Icons.front_hand_rounded, color: Color(0xFF2EAD4B)), // 與按鈕「正在運作」同圖示同色
+              title: '自動煞車維持按鈕', status: '僅限 TSS2 舊款油電', help: _helpAutoHold,
+              value: settings.autoHoldButton, onChanged: settings.setAutoHoldButton),
             _choice<AutoHoldSoundMode>(context, icon: const Icon(Icons.record_voice_over_outlined, color: Color(0xFF2EAD4B)),
               title: '自動煞車維持提示音', help: _helpAutoHoldSound, value: settings.autoHoldSound,
               options: [for (final m in AutoHoldSoundMode.values) (m, autoHoldSoundLabel(m))],
@@ -1479,88 +1378,6 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
                 Future<void>.delayed(const Duration(milliseconds: 300),
                     () => VoiceAssistant.instance.speak('前方一公里有事故，請減速注意', label: '試聽語速'));
               })),
-        ];
-
-      // ── ③ 駕駛輔助（警示色）──
-      case SettingsPage.assist:
-        return [
-          Container(
-            margin: const EdgeInsets.only(top: 8, bottom: 4),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(color: assistWarnColor().withValues(alpha: .14),
-                borderRadius: BorderRadius.circular(10)),
-            child: Row(children: [
-              Icon(Icons.warning_amber_rounded, size: 20, color: assistWarnColor()),
-              const SizedBox(width: 8),
-              Expanded(child: Text('提示僅供參考，請以現場路況為準', style: TextStyle(fontSize: 13, color: assistWarnColor()))),
-            ])),
-          const _Section('前方提示'),
-          // 前方號誌與測速提示（2026-12-08，預設關閉）
-          _switch(icon: const Icon(Icons.alt_route), title: '前方號誌與測速提示',
-            help: _helpOsmNotice,
-            status: !settings.osmExp ? null
-                : OsmExpService.instance.state.value.status.isNotEmpty
-                    ? OsmExpService.instance.state.value.status : '連上 comma 後運作',
-            value: settings.osmExp, onChanged: settings.setOsmExp),
-          if (settings.osmExp || test) ...[
-            _choice<String>(context, indent: true, title: '測速照相提示', help: _helpOsmNotice,
-              value: settings.osmCamera, options: _osmCameraOptions,
-              short: (v) => switch (v) { 'off' => '關', 'all' => '所有道路', _ => '國道 / 快速道路' },
-              onChanged: settings.setOsmCamera),
-            if (settings.osmCamera != 'off')
-              _choice<int>(context, indent: true, title: '測速照相超速容許值', help: _helpOsmNotice,
-                value: settings.osmCameraTol, options: _osmCameraTolOptions,
-                short: (v) => v == camTolOff ? '不管車速' : v == 0 ? '0 km/h' : '+$v km/h',
-                onChanged: settings.setOsmCameraTol),
-            if (settings.osmCamera != 'off')
-              _switch(indent: true, title: '測速照相超速語音', help: _helpOsmNotice,
-                status: settings.osmCameraVoice ? null : '靜音',
-                value: settings.osmCameraVoice, onChanged: settings.setOsmCameraVoice),
-            _Opt(indent: true, title: 'OSM 資料', help: _helpOsmData,
-              status: _osmStatus(),
-              below: Wrap(spacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                OutlinedButton.icon(icon: const Icon(Icons.sync, size: 18), label: const Text('檢查更新'),
-                  onPressed: OsmUpdater.instance.busy ? null : () => OsmUpdater.instance.check(settings.osmRepo)),
-                TextButton(child: const Text('更新來源'), onPressed: () => _editOsmRepo(context, settings)),
-              ])),
-          ],
-          const _Section('相機辨識（3D 畫面與 OSM 號誌共用）', warn: true),
-          _choice<String>(context, icon: const Icon(Icons.model_training), title: '辨識模型', help: _helpDetectorModel,
-            value: settings.detectorModel,
-            options: const [('lite0', 'Lite0（預設，最快）'), ('lite1', 'Lite1（較準、較慢）')],
-            short: (v) => v == 'lite1' ? 'Lite1' : 'Lite0',
-            onChanged: settings.setDetectorModel),
-          _choice<String>(context, icon: const Icon(Icons.memory), title: '辨識硬體', help: _helpDetectorAccel,
-            // 比速結果＋沒用上 NPU / GPU 的原因
-            status: _accelStatus(), value: settings.detectorAccel, options: _accelOptions,
-            short: (v) => v == 'auto' ? '自動' : v.toUpperCase(),
-            onChanged: settings.setDetectorAccel),
-          _choice<String>(context, icon: const Icon(Icons.speed), title: '辨識性能', help: _helpDetectorMode,
-            value: settings.detectorMode,
-            options: const [('ultra', '最高（推論 2 次）'), ('high', '高（推論 2 次）'),
-                ('mid', '中（推論 1 次）'), ('low', '低（推論 1 次）')],
-            short: (v) => switch (v) { 'ultra' => '最高', 'high' => '高', 'low' => '低', _ => '中' },
-            onChanged: settings.setDetectorMode),
-          // 效能測試：只在測試模式顯示（2026-12-01 依使用者）
-          if (test)
-            _Opt(icon: const Icon(Icons.timer_outlined), title: '效能測試', help: _helpDetectorPerf,
-              status: ObjectDetectionService.instance.perfRunning ? '測試中'
-                  : ObjectDetectionService.instance.lastPerfReport?.summary ?? '約 2 分鐘，不連 comma、不必開車',
-              // 離線測試：不連 comma、不必開車（開新畫面；關掉設定再開）
-              below: TextButton.icon(
-                icon: const Icon(Icons.play_arrow_rounded),
-                label: const Text('開始離線測試'),
-                onPressed: !ObjectDetectionService.supported || ObjectDetectionService.instance.perfRunning ? null : () {
-                  final nav = Navigator.of(context);
-                  nav.pop();
-                  nav.push(MaterialPageRoute<void>(builder: (_) => OfflinePerfTestPage(settings: settings)));
-                })),
-          if (showAutoHold) ...[
-            const _Section('車輛功能', warn: true),
-            _switch(icon: const Icon(Icons.front_hand_rounded, color: Color(0xFF2EAD4B)), // 與按鈕「正在運作」同圖示同色
-              title: '自動煞車維持按鈕', status: '僅限 TSS2 舊款油電', help: _helpAutoHold,
-              value: settings.autoHoldButton, onChanged: settings.setAutoHoldButton),
-          ],
         ];
 
       // ── ④ 路況與停車（TDX 金鑰移到「帳號與工具」）──
@@ -1654,11 +1471,9 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
               value: settings.floatTdx, onChanged: settings.setFloatTdx),
           ],
           const _Section('連線'),
-          // 背景執行（2026-12-10 從「啟動」移來）：懸浮窗或 OSM 判定開啟時一定保持連線，狀態列寫原因
+          // 背景執行（2026-12-10 從「啟動」移來）：懸浮窗開啟時一定保持連線，狀態列寫原因
           _switch(icon: const Icon(Icons.play_circle_outline), title: '背景執行',
-            status: settings.floatWindow || settings.osmExp
-                ? '${isIosApp ? '' : '懸浮窗或 '}前方號誌與測速提示開啟中：離開 App 一定保持連線'
-                : '離開 App 時保留連線與語音',
+            status: settings.floatWindow ? '懸浮窗開啟中：離開 App 一定保持連線' : '離開 App 時保留連線與語音',
             help: isIosApp ? _helpBackgroundIos : _helpBackground, value: settings.backgroundRun, onChanged: settings.setBackgroundRun),
         ];
 
@@ -1718,13 +1533,6 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
                   await AppLog.instance.clear();
                   _logResult.value = 'log 已清除';
                 }),
-            ])),
-          // OSM 判定記錄（2026-12-10 依使用者）：選幾次打包成 zip 分享
-          _Opt(icon: const Icon(Icons.route_outlined), title: 'OSM 判定記錄', help: _helpOsmLog,
-            status: _osmLogResult.value ?? '前方號誌與測速提示每次執行的判斷記錄',
-            below: Wrap(spacing: 4, children: [
-              OutlinedButton.icon(icon: const Icon(Icons.share, size: 18), label: const Text('分享 OSM 記錄'),
-                onPressed: () => _shareOsmLogs(context)),
             ])),
           // ── 關於（v2.0.9；連點三下顯示 / 隱藏開發者選項）──
           const _Section('關於'),
@@ -1841,9 +1649,9 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([settings, FloatWindow.instance.permitted, _osmLogResult, system.pipSupported,
+    listenable: Listenable.merge([settings, FloatWindow.instance.permitted, system.pipSupported,
       system.brightnessSupported, _logResult, devOptionsUnlocked, GeminiConfig.instance,
-      TdxTrafficService.instance.status, OsmUpdater.instance.status, OsmExpService.instance.state,
+      TdxTrafficService.instance.status,
       ParkingConfig.instance, AppUpdater.instance.state, OfflineMap.instance.state,
       AppUpdater.instance.autoCheckEnabled]),
     builder: (context, _) {
@@ -1852,7 +1660,6 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
       final showAutoHold = settings.autoHoldSupported || test;
       final p = _page;
       final rows = p == null ? const <Widget>[] : _pageRows(context, p, test: test, showAutoHold: showAutoHold);
-      final assist = p == SettingsPage.assist;
       // 字體放大最多 1.2 倍（和道路畫面的文字上限相同），否則系統字體放大時名稱欄太窄（v2.0.12）
       final mq = MediaQuery.of(context);
       return MediaQuery(
@@ -1874,9 +1681,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
                       ? IconButton(tooltip: '關閉', icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context))
                       : IconButton(tooltip: '返回', icon: const Icon(Icons.arrow_back), onPressed: () => _go(null)),
                   title: Row(children: [
-                    if (assist) ...[Icon(Icons.directions_car_filled_outlined, color: assistWarnColor()), const SizedBox(width: 8)],
-                    Flexible(child: Text(p?.title ?? '手機顯示設定', overflow: TextOverflow.ellipsis,
-                        style: assist ? TextStyle(color: assistWarnColor()) : null)),
+                    Flexible(child: Text(p?.title ?? '手機顯示設定', overflow: TextOverflow.ellipsis)),
                   ]),
                   actions: [
                     if (p != null)
@@ -1903,10 +1708,9 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
                       p == null ? '關閉' : '返回', p == null ? () => Navigator.pop(context) : () => _go(null))),
                 leadingWidth: 62,
                 title: Row(children: [
-                  if (assist) ...[Icon(Icons.directions_car_filled_outlined, color: assistWarnColor()), const SizedBox(width: 8)],
                   Flexible(child: Text(p?.title ?? '手機顯示設定', overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, letterSpacing: 3,
-                          color: assist ? assistWarnColor() : Colors.white))),
+                          color: Colors.white))),
                 ]),
                 actions: [
                   if (p != null)

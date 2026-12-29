@@ -1,4 +1,4 @@
-// 顯示設定（2026-11-14 重新整理；2026-12-10 改版：主頁＋8 個子頁、長按看說明、值靠右）
+// 顯示設定（2026-11-14 重新整理；2026-12-10 改版：主頁＋7 個子頁、長按看說明、值靠右）
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -35,7 +35,7 @@ void main() {
   }
 
   for (final (name, size) in [('portrait', const Size(390, 844)), ('landscape', const Size(844, 390))]) {
-    testWidgets('main page: 8 categories only (no quick toggles), no overflow ($name)', (tester) async {
+    testWidgets('main page: 7 categories only (no quick toggles), no overflow ($name)', (tester) async {
       final settings = await open(tester, size);
       expect(tester.takeException(), isNull);
       // 2026-12-11：快速開關與「常用」標籤拿掉
@@ -139,7 +139,7 @@ void main() {
     settings.setTdx(false);
     await open(tester, const Size(390, 844), page: SettingsPage.alerts, use: settings);
     expect(find.text('自動煞車維持提示音'), findsNothing);
-    await open(tester, const Size(390, 844), page: SettingsPage.assist, use: settings);
+    await open(tester, const Size(390, 844), page: SettingsPage.alerts, use: settings);
     expect(find.text('自動煞車維持按鈕'), findsNothing);
     await open(tester, const Size(390, 844), page: SettingsPage.traffic, use: settings);
     expect(find.text('國道車速驟降提醒'), findsNothing); // TDX 關閉時平常不顯示
@@ -147,14 +147,13 @@ void main() {
     settings.setAutoHoldSupported(true);
     await open(tester, const Size(390, 844), page: SettingsPage.alerts, use: settings);
     expect(find.text('自動煞車維持提示音'), findsOneWidget);
-    await open(tester, const Size(390, 844), page: SettingsPage.assist, use: settings);
+    await open(tester, const Size(390, 844), page: SettingsPage.alerts, use: settings);
     expect(find.text('自動煞車維持按鈕'), findsOneWidget);
 
     settings.setAutoHoldSupported(false);
     settings.setTestMode(true);
-    await open(tester, const Size(390, 844), page: SettingsPage.assist, use: settings);
-    // 測試模式會顯示全部 OSM 選項（2026-12-16 多了測速照相超速容許值），按鈕可能在畫面下方：先捲過去
-    await tester.scrollUntilVisible(find.text('自動煞車維持按鈕'), 200, scrollable: find.byType(Scrollable).last);
+    await open(tester, const Size(390, 844), page: SettingsPage.alerts, use: settings);
+    await tester.scrollUntilVisible(find.text('自動煞車維持按鈕'), 200, scrollable: find.byType(Scrollable).first);
     expect(find.text('自動煞車維持按鈕'), findsOneWidget);
     await open(tester, const Size(390, 844), page: SettingsPage.traffic, use: settings);
     expect(find.text('國道車速驟降提醒'), findsOneWidget);
@@ -170,6 +169,18 @@ void main() {
     await open(tester, const Size(390, 844), page: SettingsPage.alerts, use: settings);
     await tester.scrollUntilVisible(find.text('說話速度'), 80, scrollable: find.byType(Scrollable).first);
     expect(find.text('說話速度'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    settings.dispose();
+  });
+
+  testWidgets('no driving-assist page; camera detection is under "3D 與效能"', (tester) async {
+    final settings = await open(tester, const Size(390, 844));
+    expect(find.text('駕駛輔助'), findsNothing);
+    await open(tester, const Size(390, 844), page: SettingsPage.display, use: settings);
+    for (final t in ['3D 與效能', '辨識模型', '辨識硬體', '辨識性能']) {
+      await tester.scrollUntilVisible(find.text(t), 80, scrollable: find.byType(Scrollable).first);
+      expect(find.text(t), findsOneWidget, reason: t);
+    }
     await tester.pumpWidget(const SizedBox.shrink());
     settings.dispose();
   });

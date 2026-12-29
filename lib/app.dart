@@ -32,8 +32,6 @@ import 'package:opview/services/assistant/voice_assistant.dart';
 import 'package:opview/selfdrive/ui/tdx_voice_synth_banner.dart';
 import 'package:opview/selfdrive/ui/update_notice_banner.dart';
 import 'package:opview/services/app_update.dart';
-import 'package:opview/services/osm/osm_exp_service.dart' show OsmExpService;
-import 'package:opview/services/osm/osm_update.dart';
 import 'package:opview/selfdrive/ui/settings/op_settings_link.dart'
     show opSettingsGuardState;
 
@@ -56,7 +54,6 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   StreamSubscription<void>? _parkSub; // 尋找愛車：打 P 檔記錄停車位置
   StreamSubscription<ProximityTarget>? _proximitySub;
   StreamSubscription<String>? _tdxDropSub;
-  StreamSubscription<({int limit, bool over})>? _spdcamVoiceSub;
   StreamSubscription<void>? _tdxVoiceSub;
   /// TDX 語音播報排程（v2.0.11）
   final _tdxVoice = TdxVoiceAnnouncer();
@@ -144,16 +141,13 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   // 2026-11-24（v2.0.14，依使用者：語音都必須能在背景使用）：原本只看起步提醒，
   // 只開 TDX 語音 / 車速驟降 / 近距離警示 / 巡航解除 / 煞車保持提示音時，離開 App 就斷線、不會響。
   // 懸浮窗（2026-12-10）開啟時也保持連線：離開 App 後狙擊鏡要有前車 / 停等 / TDX 資料
-  // 動態E2E模式-OSM判定（2026-12-10 依使用者）開啟時也保持連線：切到背景時 OSM 判定與小模型號誌辨識照常執行、
-  // 照常切換 comma 的實驗模式（背景辨識的驅動見 augmented_road_view.dart _bgSyncTimer）
   bool get _wantBackground => !_onHome &&
-      ((_settings.backgroundRun && backgroundSoundWanted(_settings)) || _settings.floatWindow || _settings.osmExp);
+      ((_settings.backgroundRun && backgroundSoundWanted(_settings)) || _settings.floatWindow);
 
   /// 背景保持連線的原因（log 用）
   List<String> get _backgroundReasons => [
     if (_settings.backgroundRun) ...backgroundSoundList(_settings),
     if (_settings.floatWindow) '懸浮窗',
-    if (_settings.osmExp) '前方號誌與測速提示',
   ];
 
   /// 懸浮窗：設定開啟且在 opview 畫面才要求 Android 端在離開 App 時顯示（見 float_window.dart）
@@ -280,12 +274,6 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
         playTdxDropBeep();
       }
     });
-    // 測速照相超速語音（2026-12-16 第五版）：接近某支測速點、車速超過設定時播一次（OsmExpService 已避免同一支重播）
-    _spdcamVoiceSub = OsmExpService.instance.spdcamAlerts.listen((a) {
-      _markOtherSound();
-      _tdxVoice.spokeElsewhere(DateTime.now()); // 算進 TDX 語音播報的間隔
-      playSpeedCameraVoice(a.limit, over: a.over);
-    });
     // TDX 語音播報（v2.0.11）：每次 TDX 更新（約每秒）排程一次；開關在顯示設定，要連上 comma
     _tdxVoiceSub = _uiState.tdxUpdates.listen((_) => _onTdxUpdate());
     // 巡航解除：滴滴兩聲（開關在顯示設定；關閉時畫面也不顯示，見 UIState.disengageAlert）
@@ -318,9 +306,6 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     unawaited(AppUpdater.instance.loadPrefs()); // 設定畫面的「自動檢查更新」開關
     _autoUpdateTimer = Timer(const Duration(seconds: 10), () {
       unawaited(AppUpdater.instance.autoCheck());
-      // OSM 號誌 / 道路資料（2026-12-08）：功能開著時打開 App 自動下載更新
-      OsmUpdater.instance.camerasWanted = _settings.osmCamera != 'off';
-      unawaited(OsmUpdater.instance.appOpenCheck(enabled: _settings.osmExp, repo: _settings.osmRepo));
     });
   }
 
@@ -330,7 +315,6 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _parkSub?.cancel();
     _proximitySub?.cancel();
     _tdxDropSub?.cancel();
-    _spdcamVoiceSub?.cancel();
     _tdxVoiceSub?.cancel();
     _disengageSub?.cancel();
     _autoHoldSoundSub?.cancel();
@@ -371,8 +355,6 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
       unawaited(FloatWindow.instance.refreshPermission());
       if (_autoUpdateTimer?.isActive != true) {
         unawaited(AppUpdater.instance.autoCheck());
-        OsmUpdater.instance.camerasWanted = _settings.osmCamera != 'off';
-        unawaited(OsmUpdater.instance.appOpenCheck(enabled: _settings.osmExp, repo: _settings.osmRepo));
       }
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||

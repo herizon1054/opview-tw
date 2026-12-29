@@ -28,8 +28,6 @@ import 'package:opview/services/offline_map.dart';
 import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/services/float_window.dart';
 import 'package:opview/services/object_detection.dart';
-import 'package:opview/services/osm/osm_exp_service.dart';
-import 'osm_exp_badge.dart';
 import 'lane_model_view.dart' show LaneModelView;
 import 'package:opview/services/comma_auto_hold_api.dart';
 import 'package:opview/services/comma_models_api.dart' show CommaApiException;
@@ -92,8 +90,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   late bool _showRail;
   bool _showDetails = false;
   Timer? _freshnessTimer;
-  /// 切到背景時驅動辨識 / OSM 同步（2026-12-10）：背景不會 build，_syncDetection 原本只在 build 呼叫，
-  /// OSM 判定需要相機時（前方有號誌）沒有人啟動小模型辨識。背景每 500 ms 改由這裡呼叫
+  /// 切到背景時停止 3D 辨識：背景不會 build，_syncDetection 平常只在 build 呼叫 → 每 500 ms 由這裡呼叫
   Timer? _bgSyncTimer;
 
   // -- 自動進入全螢幕（顯示設定）--
@@ -220,7 +217,6 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
       _removeDetectListeners();
       ObjectDetectionService.instance.ensure(false); // 停止車型辨識
       ObjectDetectionService.instance.monitor3d(false);
-      OsmExpService.instance.ensure(false); // 停止 動態E2E模式-OSM判定
     }
     super.dispose();
   }
@@ -435,7 +431,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
 
   void _syncDetection(LandscapeHud style) {
     final s = widget.settings;
-    // 背景（2026-12-10）：看不到 3D 畫面，3D 辨識不跑；OSM 需要相機時改用背景號誌偵測（小模型），回前景自動切回 3D
+    // 背景（2026-12-10）：看不到 3D 畫面，3D 辨識不跑，回前景自動恢復
     final model3d = _model3d && _appVisible;
     final want = model3d && s != null && !_stale && widget.videoRenderer != null;
     final svc = ObjectDetectionService.instance;
@@ -443,10 +439,6 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     svc.ensure(want, enabled: s?.objectDetection ?? false, state: widget.uiState, track: _videoTrack,
         accel: s?.detectorAccel, mode: s?.detectorMode, model: s?.detectorModel, signals: true); // 紅綠燈路口偵測：一律開啟（2026-11-24 依使用者，不再有顯示設定）
     svc.monitor3d(model3d); // 3D 畫面顯示中：監看每格繪製時間
-    // 前方號誌與測速提示：連上 comma 就執行（不需要道路畫面）
-    OsmExpService.instance.ensure((s?.osmExp ?? false) && widget.uiState.isConnected,
-        ui: widget.uiState, osmRepo: s?.osmRepo, cameraMode: s?.osmCamera,
-        cameraTolKph: s?.osmCameraTol, cameraVoice: s?.osmCameraVoice);
   }
 
   MediaStreamTrack? _videoTrack() {
@@ -742,8 +734,6 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
         final expTop = stacked ? 8.0 + (16 * 2.2 - expSize) / 2 : _rightTop;
         // 直向符號亮著時，警示列右側讓出符號寬度 + 8 dp 間距
         final marqueeInset = stacked && expShown && modern ? expSize + 8 : 0.0;
-        // 動態E2E模式-OSM判定的「號誌 85 m」：直向維持原本左側中上（實驗模式圖示原本的位置下方），橫向接在圖示下方
-        final osmTop = portrait ? hudH * .35 + expSize / 2 + 8 : expTop + expSize + 8;
         // 右上角由上往下：全螢幕叫回按鈕（橫向全螢幕）→ 實驗模式圖示 → 車輛資訊框（詳細介面）→ 起步提醒圈，
         // 上方警示列出現時一起往下讓位（2026-11-13：原本資訊框與起步提醒圈都貼右上角 12 dp，會疊在一起）
         final rightBelow = expShown ? expTop + expSize + 8 : null;
@@ -846,11 +836,6 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                         // 實驗模式圖示：道路畫面右上角（comma 實際在 E2E 才出現）
                         if (expShown)
                           Positioned(top: expTop, right: 12, child: ExperimentalBadge(size: expSize)),
-                        // 動態E2E模式-OSM判定（2026-12-08）：「號誌 85 m」，直向在左側中上、橫向在實驗模式圖示下方
-                        // 2026-12-19：下面多「測速」「彎道」標籤；橫向貼右邊時靠右對齊
-                        if (!widget.pip && (widget.settings?.osmExp ?? false))
-                          Positioned(top: osmTop, left: portrait ? 12 : null, right: portrait ? null : 12,
-                            child: OsmExpBadge(scale: portrait ? 1.0 : (scale * 1.6).clamp(1.0, 1.4).toDouble(), alignEnd: !portrait)),
                       ],
                     ),
                   ),
