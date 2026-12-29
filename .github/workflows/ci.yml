@@ -122,9 +122,15 @@ jobs:
       - name: 檢查並打包 IPA
         run: bash scripts/ci_ipa.sh
 
-      - uses: actions/upload-artifact@v7
+      - id: upload
+        uses: actions/upload-artifact@v7
         with:
           name: opview-ios-${{ github.run_number }}
           path: dist/*.ipa
           if-no-files-found: error
           retention-days: 14
+
+      - name: 上傳失敗的說明
+        if: failure() && steps.upload.outcome == 'failure'
+        run: |
+          echo "- **IPA 已經編好，但沒有上傳成功。** 最常見的原因是 GitHub 帳號的 Artifacts 存放額度用完；額度在每個計費週期開始時歸零，之後再執行一次即可" | tee -a "$GITHUB_STEP_SUMMARY"
