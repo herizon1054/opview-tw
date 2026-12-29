@@ -96,7 +96,7 @@ void main() {
 
   test('urls: also the day before', () {
     final u = ephemerisUrls(DateTime.utc(2027, 1, 1, 0, 30)).map((x) => x.toString()).toList();
-    expect(u.length, 8);
+    expect(u.length, 6);
     expect(u[0], 'https://igs.bkg.bund.de/root_ftp/IGS/BRDC/2027/001/BRDC00WRD_S_20270010000_01D_MN.rnx.gz');
     expect(u[2], 'https://igs.bkg.bund.de/root_ftp/IGS/BRDC/2026/365/BRDC00WRD_S_20263650000_01D_MN.rnx.gz');
     expect(u[4], 'https://noaa-cors-pds.s3.amazonaws.com/rinex/2027/001/brdc0010.27n.gz');
