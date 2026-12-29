@@ -8,8 +8,10 @@
 //     404 = comma 分支還沒有這個端點；409 = comma 端 opview 開關沒開
 //   comma 端：openpilot/system/ubloxd/phone_assist.py（只在沒有其他校時來源時才用手機時間；只收 GPS 星曆）
 //
-// 星曆：opview-osm 的 Release「agps」（公開廣播星曆，每小時更新，約 2.4 KB），有網路時先抓好存在手機，
-// 之後連上沒有網路的 comma 熱點也能送。約 2 小時過期，過期的不送（comma 也會再檢查）。
+// 星曆：有網路時先抓好存在手機，之後連上沒有網路的 comma 熱點也能送。依序找，前一個不能用才換下一個：
+//   1. 直接從 BKG（備援 NOAA）下載公開廣播星曆，在手機上轉檔（gps_ephemeris.dart）
+//   2. opview-osm 的 Release「agps」：同樣的資料由 GitHub Actions 轉好的，但 GitHub 的排程常晚好幾個小時
+// 星曆約 2～4 小時過期：剩不到 1 小時才重抓，過期的不送（comma 也會再檢查）。
 
 import 'dart:async';
 import 'dart:convert';
@@ -20,21 +22,21 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'comma_host.dart';
 import 'comma_models_api.dart' show commaSettingsPort;
+import 'gps_ephemeris.dart';
 
 class CommaAssist {
   CommaAssist({http.Client? client, DateTime Function()? clock}) : _client = client, _clock = clock ?? DateTime.now;
   static final CommaAssist instance = CommaAssist();
 
   static const agpsUrl = 'https://github.com/herizon1054/opview-osm/releases/download/agps/agps.ubx';
-  static const refreshAfter = Duration(minutes: 40);
-  static const maxAge = Duration(hours: 2);
-  static const _retryDownload = Duration(minutes: 1);
+  static const refreshBelow = Duration(hours: 1);
+  static const _retryOffline = Duration(minutes: 1);
+  static const _retryStale = Duration(minutes: 20);  // 抓到了但剩不到 1 小時、或內容不能用：來源還沒更新
   static const _busyEvery = Duration(seconds: 5);    // comma 還缺東西、或還沒連到
   static const _idleEvery = Duration(minutes: 1);    // 都有了
   static const _unreachableEvery = Duration(seconds: 15);
   static const _unsupportedEvery = Duration(minutes: 10);
   static const _prefData = 'comma_agps_data';
-  static const _prefAt = 'comma_agps_at';
 
   final http.Client? _client;
   final DateTime Function() _clock;
@@ -43,11 +45,14 @@ class CommaAssist {
   bool _busy = false;
   bool _loaded = false;
   Uint8List? _agps;
-  DateTime? _agpsAt;
   DateTime? _nextDownload;
   DateTime? _nextComma;
   String? _lastHost;
   bool _unreachable = false;
+
+  /// 進行中的下載
+  @visibleForTesting
+  Future<void>? refreshing;
 
   /// [host]：目前或最近一次找到的 comma（沒有 = null）
   void start(String? Function() host) {
@@ -69,7 +74,9 @@ class CommaAssist {
     try {
       await _load();
       // 下載不擋住送時間：comma 的熱點沒有網路時，下載要等到逾時
-      unawaited(_refresh());
+      refreshing ??= _refresh()
+          .catchError((Object e) => debugPrint('[opview] assist: 星曆 $e'))
+          .whenComplete(() => refreshing = null);
       await _help();
     } catch (e) {
       debugPrint('[opview] assist: $e');
@@ -82,44 +89,73 @@ class CommaAssist {
     if (_loaded) return;
     _loaded = true;
     final prefs = await SharedPreferences.getInstance();
-    final data = prefs.getString(_prefData), at = prefs.getInt(_prefAt);
-    if (data == null || at == null) return;
+    final data = prefs.getString(_prefData);
+    if (data == null) return;
     try {
       _agps = base64Decode(data);
-      _agpsAt = DateTime.fromMillisecondsSinceEpoch(at);
     } on FormatException {
       _agps = null;
     }
   }
 
-  /// 手機上的星曆，過期就是 null
-  Uint8List? get _freshAgps {
-    final at = _agpsAt;
-    if (at == null) return null;
-    final age = _clock().difference(at);
-    return age.isNegative || age > maxAge ? null : _agps;
+  /// 手機上還有效的星曆，不夠就是 null
+  UsableEphemeris? get _freshAgps {
+    final data = _agps;
+    if (data == null) return null;
+    final u = UsableEphemeris(data, _clock());
+    return u.enough ? u : null;
   }
 
   Future<void> _refresh() async {
-    final now = _clock();
-    final at = _agpsAt;
-    if (at != null && !now.isBefore(at) && now.difference(at) < refreshAfter) return;
-    if (_nextDownload != null && now.isBefore(_nextDownload!)) return;
-    _nextDownload = now.add(_retryDownload);
-    try {
-      final r = await (_client?.get ?? http.get)(Uri.parse(agpsUrl)).timeout(const Duration(seconds: 20));
-      final b = r.bodyBytes;
-      // UBX 訊息以 B5 62 開頭；熱點登入頁之類的網頁不收
-      if (r.statusCode != 200 || b.length < 76 || b.length > 12000 || b[0] != 0xB5 || b[1] != 0x62) return;
-      _agps = b;
-      _agpsAt = now;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_prefData, base64Encode(b));
-      await prefs.setInt(_prefAt, now.millisecondsSinceEpoch);
-      debugPrint('[opview] assist: 已下載 GPS 星曆 ${b.length} bytes');
-    } catch (e) {
-      debugPrint('[opview] assist: 星曆下載失敗（$e）');
+    final current = _freshAgps;
+    if (current != null && current.remaining >= refreshBelow) return;
+    if (_nextDownload != null && _clock().isBefore(_nextDownload!)) return;
+    var online = false;
+    Future<Uint8List?> get(Uri url, int seconds) async {
+      try {
+        final r = await (_client?.get ?? http.get)(url).timeout(Duration(seconds: seconds));
+        online = true;
+        return r.statusCode == 200 ? r.bodyBytes : null;
+      } catch (e) {
+        debugPrint('[opview] assist: 星曆下載失敗 ${url.host}（$e）');
+        return null;
+      }
     }
+
+    UsableEphemeris? found;
+    final ephs = <Eph>[];
+    final failedHosts = <String>{};
+    for (final url in ephemerisUrls(_clock())) {
+      if (failedHosts.contains(url.host)) continue;   // 連不到的主機不再等一次逾時
+      online = false;
+      final file = await get(url, 45);
+      if (!online) failedHosts.add(url.host);
+      if (file == null) continue;
+      try {
+        ephs.addAll(await decodeRinex(file));
+      } catch (e) {
+        debugPrint('[opview] assist: 看不懂 $url（$e）');
+        continue;
+      }
+      final best = BytesBuilder();
+      pickEphemeris(ephs, _clock()).map(ephemerisToUbx).forEach(best.add);
+      found = UsableEphemeris(best.toBytes(), _clock());
+      debugPrint('[opview] assist: ${url.host} 有 ${found.sats} 顆衛星的星曆');
+      if (found.sats >= goodSats) break;
+    }
+    if (found == null || !found.enough) {
+      final file = await get(Uri.parse(agpsUrl), 20);
+      if (file != null) found = UsableEphemeris(file, _clock());
+    }
+
+    final old = _freshAgps;
+    if (found != null && found.enough && (old == null || found.remaining > old.remaining)) {
+      _agps = found.bytes;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefData, base64Encode(found.bytes));
+      debugPrint('[opview] assist: 星曆 ${found.sats} 顆衛星，還能用 ${found.remaining.inMinutes} 分鐘');
+    }
+    _nextDownload = _clock().add(found == null && ephs.isEmpty ? _retryOffline : _retryStale);
   }
 
   Future<void> _help() async {
@@ -155,7 +191,7 @@ class CommaAssist {
     if (needTime || agps != null) {
       final p = await (_client?.post ?? http.post)(uri,
               headers: {'Content-Type': 'application/json'},
-              body: jsonEncode({'unix_ms': _clock().millisecondsSinceEpoch, if (agps != null) 'agps': base64Encode(agps)}))
+              body: jsonEncode({'unix_ms': _clock().millisecondsSinceEpoch, if (agps != null) 'agps': base64Encode(agps.bytes)}))
           .timeout(const Duration(seconds: 3));
       debugPrint('[opview] assist: 送${needTime ? '時間' : ''}${agps != null ? '星曆' : ''}給 comma → ${p.statusCode}');
     }
