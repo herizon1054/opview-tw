@@ -304,7 +304,7 @@ scripts/build.sh ios                 # iOS（需要 macOS + Xcode）
 
 | Workflow | 觸發時機 | 內容 |
 |---|---|---|
-| **CI**（`ci.yml`） | 只有手動執行（Actions → CI → Run workflow） | ① `flutter analyze`（info 不擋、warning 會失敗）＋ `flutter test`（略過 golden）<br>② 建置 release APK，上傳到該次執行的 **Artifacts**<br>③ 勾選「只建置 iOS」或「同時建置 iOS」才建置 iOS，產生沒有簽章的 IPA（見 [IOS_zh-TW.md](IOS_zh-TW.md)） |
+| **CI**（`ci.yml`） | 只有手動執行（Actions → CI → Run workflow） | ① `flutter analyze`（info 不擋、warning 會失敗）＋ `flutter test`（略過 golden）<br>② 建置 release APK，上傳到該次執行的 **Artifacts**<br>③ 勾選「只建置 iOS」或「同時建置 iOS」才建置 iOS，產生沒有簽章的 IPA（見 [IOS_zh-TW.md](IOS_zh-TW.md)）<br>④ 勾選「上傳到 TestFlight」才簽章並上傳 Apple（見 [TESTFLIGHT_zh-TW.md](TESTFLIGHT_zh-TW.md)） |
 | **Release**（`release.yml`） | 推送 `v*` 標籤，或手動執行並輸入標籤 | 分析、測試、建置 APK，並建立 GitHub Release |
 | **APK Size**（`apk-size.yml`） | PR | 比較目標分支與 PR 的 APK 大小，結果留言在 PR |
 | **Screenshots**（`screenshots.yml`） | 手動執行 | 產生各尺寸、各情境的截圖並上傳到 Artifacts |
