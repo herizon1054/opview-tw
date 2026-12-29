@@ -1,6 +1,7 @@
 // TestFlight 版（--dart-define=OPVIEW_OSM_CONTROL=false）：OSM 只提示、不送指令給車子（2026-12-29）
 // 不帶參數執行時檢查預設值：Android 與自己安裝的 IPA 照舊
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opview/selfdrive/ui/onroad/osm_exp_badge.dart';
 import 'package:opview/selfdrive/ui/settings/viewer_settings_dialog.dart';
@@ -10,7 +11,14 @@ import 'package:opview/services/viewer_settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  setUp(() => SharedPreferences.setMockInitialValues({}));
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('org.dragonpilot.opview/system');
+  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    messenger.setMockMethodCallHandler(channel, (call) async => null);
+  });
+  tearDown(() => messenger.setMockMethodCallHandler(channel, null));
   const wantControl = bool.fromEnvironment('OPVIEW_OSM_CONTROL', defaultValue: true);
 
   test('E2E frame on the badge only when commands are sent', () {
