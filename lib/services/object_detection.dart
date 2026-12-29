@@ -680,7 +680,7 @@ class ObjectDetectionService {
     _perfThermal0 = (th['thermal'] as num?)?.toInt() ?? -1;
     _perfThermalMax = _perfThermal0;
     _perfBattery0 = (th['battery'] as num?)?.toDouble();
-    _perfDevice = '${th['model'] ?? 'Android'}（Android API ${th['sdk'] ?? '?'}、${th['cpus'] ?? '?'} 核）';
+    _perfDevice = '${th['model'] ?? 'Android'}（${th['os'] ?? 'Android API'} ${th['sdk'] ?? '?'}、${th['cpus'] ?? '?'} 核）';
     _perfSamples.clear(); _perfBySeg.clear(); _perfErrors.clear(); _perfUiSum.clear(); _perfUiN.clear();
     _perfSeg = 0;
     _perfStartAt = _perfSegAt = DateTime.now();
@@ -748,7 +748,7 @@ class ObjectDetectionService {
   }
 
   bool get running => _running;
-  static bool get supported => !kIsWeb && Platform.isAndroid;
+  static bool get supported => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 
   /// 目前要顯示的相機目標（已確認、未過期）
   List<CameraObject> objects([DateTime? now]) => _running ? tracker.alive(now ?? DateTime.now()) : const [];
@@ -802,7 +802,7 @@ class ObjectDetectionService {
     }
     if (enabled == false) _failed = false; // 設定已關閉（含自動關閉之後）→ 下次開啟重新判定
     if ((enabled ?? want) && !supported) {
-      _fail('此裝置不支援 3D 道路畫面（只支援 Android）');
+      _fail('此裝置不支援 3D 道路畫面');
       return;
     }
     if (want && supported && !_failed) {

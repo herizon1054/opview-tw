@@ -11,6 +11,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:opview/services/app_platform.dart';
 
 const _events = EventChannel('org.dragonpilot.opview/line');
 const _system = MethodChannel('org.dragonpilot.opview/system');
@@ -44,6 +45,7 @@ class LineNotifications extends ChangeNotifier {
 
   /// 開啟 / 關閉接收（顯示設定「顯示 LINE 通知」）
   void setEnabled(bool on) {
+    if (isIosApp) return; // iOS 不能讀其他 App 的通知
     if (on == _enabled) return;
     _enabled = on;
     if (on) {

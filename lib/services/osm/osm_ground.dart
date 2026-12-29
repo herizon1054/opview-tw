@@ -72,7 +72,7 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:opview/services/app_platform.dart';
 
 import 'package:opview/services/osm/osm_roads.dart';
 
@@ -116,7 +116,7 @@ class OsmGround {
   /// 外部檔案目錄的 tw_roads_ground.bin.gz（[roads] 已載入）；回傳 (資料, 原因)
   static Future<(OsmGround?, String)> load(OsmRoads roads) async {
     try {
-      final dir = await getExternalStorageDirectory();
+      final dir = await appFilesDirectory();
       if (dir == null) return (null, 'no_dir');
       final f = File('${dir.path}/$tlGroundFile');
       if (!await f.exists()) return (null, 'no_file');

@@ -29,7 +29,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'package:path_provider/path_provider.dart';
+import 'package:opview/services/app_platform.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:opview/services/osm/osm_cameras.dart';
@@ -196,7 +196,7 @@ class OsmUpdater {
       final info = TlDataInfo.fromHeader(bytes, bytes.length, '外部檔案');
       if (info == null || info.count != count) return ('檔案格式不對，保留舊資料');
 
-      final dir = await getExternalStorageDirectory();
+      final dir = await appFilesDirectory();
       if (dir == null) return ('找不到 App 外部檔案目錄');
       final tmp = File('${dir.path}/$tlSignalsFile.download');
       await tmp.writeAsBytes(bytes, flush: true);
@@ -212,7 +212,7 @@ class OsmUpdater {
 
   /// 手機上的道路資料資訊（下載時存的 tw_roads.json；檔案不在就是 null）
   static Future<Map<String, Object?>?> roadsLocal() async {
-    final dir = await getExternalStorageDirectory();
+    final dir = await appFilesDirectory();
     if (dir == null) return null;
     final f = File('${dir.path}/$tlRoadsFile'), j = File('${dir.path}/$tlRoadsInfoFile');
     if (!await f.exists() || !await j.exists()) return null;
@@ -238,7 +238,7 @@ class OsmUpdater {
       if (sha256.convert(bytes).toString() != sha) return '道路資料驗證失敗（SHA-256 不符），保留舊資料';
       final ok = await compute(_roadsValid, bytes);
       if (ok == null) return '道路資料格式不對，保留舊資料';
-      final dir = await getExternalStorageDirectory();
+      final dir = await appFilesDirectory();
       if (dir == null) return '找不到 App 外部檔案目錄';
       final tmp = File('${dir.path}/$tlRoadsFile.download');
       await tmp.writeAsBytes(bytes, flush: true);
@@ -258,7 +258,7 @@ class OsmUpdater {
 
   /// 手機上的資料資訊 json（資料檔與資訊檔都在才回傳）
   static Future<Map<String, Object?>?> _localInfo(String infoName, String dataName) async {
-    final dir = await getExternalStorageDirectory();
+    final dir = await appFilesDirectory();
     if (dir == null) return null;
     final f = File('${dir.path}/$dataName'), j = File('${dir.path}/$infoName');
     if (!await f.exists() || !await j.exists()) return null;
@@ -288,7 +288,7 @@ class OsmUpdater {
       if (sha256.convert(bytes).toString() != sha) return '地面高程驗證失敗（SHA-256 不符），保留舊資料';
       final (gd, why) = await compute(_groundValid, (bytes, r32, pts));
       if (gd == null) return '地面高程格式不對（$why），保留舊資料';
-      final dir = await getExternalStorageDirectory();
+      final dir = await appFilesDirectory();
       if (dir == null) return '找不到 App 外部檔案目錄';
       final tmp = File('${dir.path}/$tlGroundFile.download');
       await tmp.writeAsBytes(bytes, flush: true);
@@ -335,7 +335,7 @@ class OsmUpdater {
       if (sha256.convert(bytes).toString() != sha) return '測速照相驗證失敗（SHA-256 不符），保留舊資料';
       final ok = await compute(_camerasValid, bytes);
       if (ok == null) return '測速照相格式不對，保留舊資料';
-      final dir = await getExternalStorageDirectory();
+      final dir = await appFilesDirectory();
       if (dir == null) return '找不到 App 外部檔案目錄';
       final tmp = File('${dir.path}/$tlCamerasFile.download');
       await tmp.writeAsBytes(bytes, flush: true);

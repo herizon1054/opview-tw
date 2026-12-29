@@ -16,7 +16,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
-import 'package:path_provider/path_provider.dart';
+import 'package:opview/services/app_platform.dart';
 
 const tlSignalsAsset = 'assets/osm/tw_signals.bin';
 const tlSignalsFile = 'tw_signals.bin';
@@ -60,7 +60,7 @@ class OsmSignals {
   /// 載入資料檔；都沒有 / 格式錯誤 → null（原因寫進 log）
   static Future<OsmSignals?> load() async {
     try {
-      final dir = await getExternalStorageDirectory();
+      final dir = await appFilesDirectory();
       if (dir != null) {
         final f = File('${dir.path}/$tlSignalsFile');
         if (await f.exists()) {
@@ -84,7 +84,7 @@ class OsmSignals {
   /// 只讀檔頭（2026-12-07，自動更新用）：目前會載入的那份資料（外部檔案優先，否則內建）的 OSM 時間與筆數
   static Future<TlDataInfo?> peek() async {
     try {
-      final dir = await getExternalStorageDirectory();
+      final dir = await appFilesDirectory();
       if (dir != null) {
         final f = File('${dir.path}/$tlSignalsFile');
         if (await f.exists()) {

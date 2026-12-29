@@ -13,6 +13,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:opview/services/app_platform.dart';
 import 'package:opview/services/comma_models_api.dart';
 import 'package:opview/services/parked_car.dart';
 import 'package:opview/services/viewer_settings.dart';
@@ -437,9 +438,9 @@ class _SimpleHomePageState extends State<SimpleHomePage> {
             const SizedBox(height: 10),
             _row([buttons[0], buttons[1]]),
             const SizedBox(height: 10),
-            _row([buttons[2], buttons[3]]),
+            _row([buttons[2], if (!isIosApp) buttons[3]]), // iOS 的 App 不能自己關閉
           ] else
-            _row([buttons[0], buttons[1], buttons[2], findCar, buttons[3]]),
+            _row([buttons[0], buttons[1], buttons[2], findCar, if (!isIosApp) buttons[3]]),
         ]),
       )),
     );

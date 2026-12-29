@@ -34,6 +34,7 @@ import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleSta
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'app_platform.dart';
 
 /// 公開的 APK 發佈 repo（只放 Release，不放原始碼）
 const updateReleasesRepo = 'herizon1054/opview-releases';
@@ -131,6 +132,11 @@ class AppUpdater {
   /// 自動檢查：開關關閉、距上次自動檢查不到 [updateAutoCheckInterval]、正在下載 / 安裝時不檢查。
   /// 回傳是否真的去檢查了。失敗不顯示錯誤（狀態恢復成原本的）。
   Future<bool> autoCheck({bool force = false}) async {
+    if (isIosApp) {
+      // iOS 不能在 App 裡安裝新版：只讀目前版本（「關於」顯示用），不檢查、不提醒
+      if (currentVersion.isEmpty) await currentBuild();
+      return false;
+    }
     if (_autoChecking) return false;
     final p = await _prefs();
     if (!autoCheckEnabled.value) return false;

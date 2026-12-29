@@ -8,6 +8,7 @@
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'app_platform.dart';
 import 'stop_go_alerts.dart';
 import 'tdx/tdx_voice.dart' show tdxVoiceAllSegments;
 
@@ -15,9 +16,11 @@ enum AlertSoundMode { mute, voice, beep }
 
 const _channel = MethodChannel('org.dragonpilot.opview/system');
 
+String get _voiceLabel => isIosApp ? 'iOS 語音' : 'Google 語音';
+
 String alertSoundLabel(AlertSoundMode m) => switch (m) {
   AlertSoundMode.mute => '靜音',
-  AlertSoundMode.voice => 'Google 語音',
+  AlertSoundMode.voice => _voiceLabel,
   AlertSoundMode.beep => '嗶嗶聲',
 };
 
@@ -244,7 +247,7 @@ AutoHoldSoundMode autoHoldSoundFromName(String? name) => name == 'meow'
 
 String autoHoldSoundLabel(AutoHoldSoundMode m) => switch (m) {
   AutoHoldSoundMode.mute => '靜音',
-  AutoHoldSoundMode.voice => 'Google 語音',
+  AutoHoldSoundMode.voice => _voiceLabel,
   AutoHoldSoundMode.meow1 => '貓叫聲 1',
   AutoHoldSoundMode.meow2 => '貓叫聲 2',
   AutoHoldSoundMode.waterDrop => '水滴聲',

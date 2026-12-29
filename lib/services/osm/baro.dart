@@ -16,6 +16,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:opview/services/app_platform.dart';
 
 /// 氣壓（hPa）→ 標準大氣高度（m）
 double pressureAltitudeM(double hPa) => 44330.0 * (1 - math.pow(hPa / 1013.25, 0.190263));
@@ -148,7 +149,7 @@ class BaroService {
     track.reset();
     samples = 0;
     error = null;
-    if (defaultTargetPlatform != TargetPlatform.android || kIsWeb) {
+    if (kIsWeb || (defaultTargetPlatform != TargetPlatform.android && !isIosApp)) {
       has = false;
       onInfo?.call(info());
       return;

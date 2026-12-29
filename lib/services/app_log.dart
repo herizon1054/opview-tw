@@ -165,7 +165,7 @@ class AppLog {
       final info = await _channel.invokeMapMethod<String, dynamic>('info') ?? const {};
       _writeRaw('\n========== opview start ${_ts()} ==========');
       _writeRaw('app ${info['version'] ?? '?'} (${info['build'] ?? '?'}) · '
-          '${info['manufacturer'] ?? '?'} ${info['model'] ?? '?'} · Android ${info['release'] ?? '?'} (SDK ${info['sdk'] ?? '?'})');
+          '${info['manufacturer'] ?? '?'} ${info['model'] ?? '?'} · ${info['os'] ?? 'Android'} ${info['release'] ?? '?'} (SDK ${info['sdk'] ?? '?'})');
       for (final l in _pending) {
         _writeRaw(l);
       }
@@ -189,7 +189,7 @@ class AppLog {
         _writeRaw('codec 查詢失敗：$e');
       }
     } on MissingPluginException {
-      // 非 Android（測試 / iOS）：只保留 debugPrint
+      // 沒有原生端（測試）：只保留 debugPrint
     } on PlatformException {
       // best-effort
     }

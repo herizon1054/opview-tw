@@ -12,9 +12,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:opview/common/i18n.dart';
+import 'package:opview/services/app_platform.dart';
 import 'package:opview/services/map_follow.dart';
 import 'package:opview/services/map_roads.dart';
 import 'package:opview/services/offline_map.dart';
+import 'package:opview/services/tdx/tdx_traffic_service.dart' show phoneLocationSettings;
 import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
@@ -179,10 +181,7 @@ class _OfflineMapViewState extends State<OfflineMapView> with WidgetsBindingObse
         _pickRegion();
         _push(0);
       }
-      _sub = Geolocator.getPositionStream(locationSettings: AndroidSettings(
-        accuracy: LocationAccuracy.bestForNavigation, distanceFilter: 0,
-        intervalDuration: const Duration(seconds: 1),
-      )).listen(_onPosition, onError: (Object e) {
+      _sub = Geolocator.getPositionStream(locationSettings: phoneLocationSettings()).listen(_onPosition, onError: (Object e) {
         debugPrint('[opview] 地圖定位中斷：$e');
         _stopGps();
         _setGps(_Gps.off);
@@ -331,13 +330,13 @@ class _OfflineMapViewState extends State<OfflineMapView> with WidgetsBindingObse
     final test = OfflineMapView.debugMapBuilder;
     if (test != null) return test(style, _camera);
     if (_channel == null || _madeFor != _shown?.file) { _madeFor = _shown?.file; _sentNight = _night; _sentEn = AppLang.isEn; }
-    return IgnorePointer(child: AndroidView(
-      key: ValueKey(_shown?.file),
-      viewType: _viewType,
-      creationParams: {..._args(_camera), 'style': style},
-      creationParamsCodec: const StandardMessageCodec(),
-      onPlatformViewCreated: _created,
-    ));
+    final key = ValueKey(_shown?.file);
+    final params = {..._args(_camera), 'style': style};
+    return IgnorePointer(child: isIosApp
+      ? UiKitView(key: key, viewType: _viewType, creationParams: params,
+          creationParamsCodec: const StandardMessageCodec(), onPlatformViewCreated: _created)
+      : AndroidView(key: key, viewType: _viewType, creationParams: params,
+          creationParamsCodec: const StandardMessageCodec(), onPlatformViewCreated: _created));
   }
 
   // ───── 畫面 ─────

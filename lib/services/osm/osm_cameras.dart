@@ -67,7 +67,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:opview/services/app_platform.dart';
 
 import 'package:opview/services/osm/osm_roads.dart';
 
@@ -198,7 +198,7 @@ class OsmCameras {
   /// 外部檔案目錄的 tw_cameras.json.gz；沒有 / 格式不對 = null
   static Future<OsmCameras?> load() async {
     try {
-      final dir = await getExternalStorageDirectory();
+      final dir = await appFilesDirectory();
       if (dir == null) return null;
       final f = File('${dir.path}/$tlCamerasFile');
       if (!await f.exists()) return null;

@@ -17,6 +17,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/services/tdx/tdx_traffic_core.dart' show tdxDistText;
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
+import 'package:opview/services/app_platform.dart';
 import 'package:opview/services/viewer_system.dart' as system;
 import 'gemini_client.dart';
 import 'gemini_config.dart';
@@ -111,8 +112,10 @@ class VoiceAssistant {
       final msg = switch (err) {
         'cancelled' => null,
         'no_match' || 'timeout' => '沒聽清楚，請再按一次',
-        'permission' => '需要麥克風權限才能用語音，請到系統設定允許 opview 使用麥克風',
-        'unavailable' => '這支手機沒有語音辨識服務，請安裝或更新 Google App',
+        'permission' => isIosApp ? '需要麥克風與語音辨識權限，請到「設定 → opview」允許'
+            : '需要麥克風權限才能用語音，請到系統設定允許 opview 使用麥克風',
+        'unavailable' => isIosApp ? '目前無法使用 iOS 語音辨識，請確認手機可以上網'
+            : '這支手機沒有語音辨識服務，請安裝或更新 Google App',
         'network' => '語音辨識需要網路',
         'busy' => '語音辨識忙碌中，請再按一次',
         _ => '語音辨識失敗',
@@ -432,7 +435,7 @@ class VoiceAssistant {
     final name = label ?? query;
     final pos = await WeatherService.instance.lastKnown();
     final uris = <Uri>[
-      if (pos != null) Uri.parse('geo:${pos.lat.toStringAsFixed(6)},${pos.lon.toStringAsFixed(6)}?q=${Uri.encodeComponent(query)}'),
+      if (pos != null && !isIosApp) Uri.parse('geo:${pos.lat.toStringAsFixed(6)},${pos.lon.toStringAsFixed(6)}?q=${Uri.encodeComponent(query)}'),
       Uri.https('www.google.com', '/maps/search/', {'api': '1', 'query': query}),
     ];
     for (final u in uris) {

@@ -37,6 +37,7 @@ import 'package:opview/services/parking/parking_config.dart';
 import 'package:opview/services/parking/parking_quota_store.dart' show parkingGate, parkingApi;
 import 'package:opview/services/parking/parking_startup.dart';
 
+import '../app_platform.dart';
 import 'tdx_auth.dart';
 import 'tdx_traffic_core.dart';
 
@@ -60,6 +61,11 @@ const _maxStaticBytes = 64 * 1024 * 1024;
 LocationSettings phoneLocationSettings() => defaultTargetPlatform == TargetPlatform.android
     ? AndroidSettings(accuracy: LocationAccuracy.bestForNavigation, distanceFilter: 0,
         intervalDuration: const Duration(seconds: 1))
+    : isIosApp
+    // iOS：背景也要拿得到定位（Info.plist 的 UIBackgroundModes 有 location）；大約每秒一次
+    ? AppleSettings(accuracy: LocationAccuracy.bestForNavigation, distanceFilter: 0,
+        activityType: ActivityType.automotiveNavigation, pauseLocationUpdatesAutomatically: false,
+        showBackgroundLocationIndicator: true, allowBackgroundLocationUpdates: true)
     : const LocationSettings(accuracy: LocationAccuracy.bestForNavigation, distanceFilter: 0);
 
 class TdxTrafficService {

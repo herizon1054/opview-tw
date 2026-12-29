@@ -32,7 +32,7 @@ import 'dart:math' as math;
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
-import 'package:path_provider/path_provider.dart';
+import 'package:opview/services/app_platform.dart';
 
 import 'osm_curve.dart' show CurveDecider;
 
@@ -121,7 +121,7 @@ class OsmRoads {
   /// 載入（外部檔案優先，再試內建）；沒有 / 格式錯誤 → null
   static Future<OsmRoads?> load() async {
     try {
-      final dir = await getExternalStorageDirectory();
+      final dir = await appFilesDirectory();
       if (dir != null) {
         final f = File('${dir.path}/$tlRoadsFile');
         if (await f.exists()) {

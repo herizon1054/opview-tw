@@ -40,7 +40,7 @@ comma 回不來 → 影像/資料不通（黑畫面），ICE 逾時或 disconnec
 - 失去 Android 網路切換偵測（WiFi ↔ 行動網路自動切換、依網路類型綁定）。opview 只在區域網路連 comma，
   連線中斷時本來就會重連，影響可忽略。
 - 介面類型改由名稱推斷（rmnet → cellular、wlan → wifi，其餘 unknown），`networkIgnoreMask` 預設不忽略任何類型。
-- iOS / 其他平台未修改。
+- iOS 的修改見文末「iOS」一節；其他平台未修改。
 
 ## 驗證狀態
 - 已做：Java 檔 tree-sitter 語法解析；以上 libwebrtc M137 / flutter_webrtc 1.3.0 原始碼行為逐一對照。
@@ -91,3 +91,13 @@ comma 回不來 → 影像/資料不通（黑畫面），ICE 逾時或 disconnec
 - **已做**：用 Android / WebRTC 介面的替身類別做 `javac` 編譯，語法和型別都正確。
 - **還沒做**：實機驗證。請在出問題的手機上錄一次，log 應該出現 `recording encoder ready` 和 `recording muxer started`，而且開始錄影時畫面不會凍結。
 - 如果所有 Surface 編碼器都失敗，下一步是改用 ByteBuffer 輸入的備援做法：`VideoFrame.getBuffer().toI420()` → NV12 → `queueInputBuffer`，不經過 EGL。
+
+## iOS（2026-12-29，opview iOS 版）
+
+| 檔案（`ios/Classes/`） | 修改 | 原因 |
+|---|---|---|
+| `FlutterWebRTCPlugin.m` | 建立 factory 之前，讓 `RTCNetworkMonitor initWithObserver:` 回傳 nil | 和 Android 的 `disableNetworkMonitor` 相同：iPhone 自己開個人熱點給 comma 時，熱點介面不在系統的網路清單裡，WebRTC 會略過它而連不上。回傳 nil 後 WebRTC 使用全部介面，並每 2 秒重新列舉 |
+| `FlutterRTCFrameCapturer.h/.m`、`FlutterRTCMediaStream.h/.m`、`FlutterWebRTCPlugin.m` | `captureFrame` 支援 `cropBottom`，一律輸出 JPEG（品質 0.92），共用 CIContext | 和 Android 的 `FrameCapturer.java` 相同；3D 道路畫面與背景號誌偵測每秒要擷取多張 |
+| `FlutterRTCFrameCapturer.m` | 擷取完成前自己保留自己 | 同時有兩個擷取（截圖＋辨識）時，先來的會被釋放，Dart 端等到逾時 |
+
+這幾項都還沒有實機驗證。

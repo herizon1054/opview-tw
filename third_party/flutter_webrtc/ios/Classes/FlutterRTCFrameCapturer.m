@@ -9,15 +9,40 @@
 @import CoreImage;
 @import CoreVideo;
 
+// opview（2026-12-29，iOS 版）：
+//   1. cropBottom（0–1）：只壓畫面上方這個比例，和 Android 的 FrameCapturer.java 相同（背景號誌偵測用）
+//   2. 一律存成 JPEG（Android 也是；原版副檔名是 png 時會壓 PNG，每張慢很多）
+//   3. CIContext 共用一個（原版每張都重建）
+//   4. 拍完之前自己保留自己：track 只弱參照 renderer，同時有兩個擷取時先來的會被釋放、Dart 端等到逾時
+static NSMutableSet* opviewActiveCapturers(void) {
+  static NSMutableSet* set;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    set = [NSMutableSet new];
+  });
+  return set;
+}
+
+static CIContext* opviewCIContext(void) {
+  static CIContext* context;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    context = [CIContext contextWithOptions:nil];
+  });
+  return context;
+}
+
 @implementation FlutterRTCFrameCapturer {
   RTCVideoTrack* _track;
   NSString* _path;
   FlutterResult _result;
   bool _gotFrame;
+  double _cropBottom;
 }
 
 - (instancetype)initWithTrack:(RTCVideoTrack*)track
                        toPath:(NSString*)path
+                   cropBottom:(double)cropBottom
                        result:(FlutterResult)result {
   self = [super init];
   if (self) {
@@ -25,6 +50,11 @@
     _track = track;
     _path = path;
     _result = result;
+    _cropBottom = cropBottom > 0.05 && cropBottom < 1.0 ? cropBottom : 1.0;
+    NSMutableSet* active = opviewActiveCapturers();
+    @synchronized(active) {
+      [active addObject:self];
+    }
     [track addRenderer:self];
   }
   return self;
@@ -70,16 +100,17 @@
   } else {
     outputSize = CGRectMake(0, 0, frame.width, frame.height);
   }
-  CIContext* tempContext = [CIContext contextWithOptions:nil];
+  if (_cropBottom < 1.0 && frame.rotation == RTCVideoRotation_0) {
+    // CIImage 原點在左下：留上方就是 y 從 height - cropH 開始
+    CGFloat cropH = MIN(outputSize.size.height, MAX(2, ((int)round(outputSize.size.height * _cropBottom)) & ~1));
+    outputSize = CGRectMake(0, outputSize.size.height - cropH, outputSize.size.width, cropH);
+  }
+  CIContext* tempContext = opviewCIContext();
   CGImageRef cgImage = [tempContext createCGImage:ciImage fromRect:outputSize];
   NSData* imageData;
 #if TARGET_OS_IPHONE
   UIImage* uiImage = [UIImage imageWithCGImage:cgImage];
-  if ([[_path pathExtension] isEqualToString:@"jpg"]) {
-    imageData = UIImageJPEGRepresentation(uiImage, 1.0f);
-  } else {
-    imageData = UIImagePNGRepresentation(uiImage);
-  }
+  imageData = UIImageJPEGRepresentation(uiImage, 0.92f);
 #else
   NSBitmapImageRep* newRep = [[NSBitmapImageRep alloc] initWithCGImage:cgImage];
   [newRep setSize:NSSizeToCGSize(outputSize.size)];
@@ -105,6 +136,10 @@
   dispatch_async(dispatch_get_main_queue(), ^{
     [self->_track removeRenderer:self];
     self->_track = nil;
+    NSMutableSet* active = opviewActiveCapturers();
+    @synchronized(active) {
+      [active removeObject:self];
+    }
   });
 }
 

@@ -1,14 +1,19 @@
 # CI：只在手動執行時跑（Actions → CI → 選分支 → Run workflow）；推送、PR 都不會自動執行（2026-11-20）
 #   test           flutter analyze（info 不擋、warning / error 會失敗）＋ flutter test（略過 golden 截圖測試）
 #   build-android  建置 release APK，上傳到這次執行的 Artifacts（下載後解壓縮即可安裝）
-#   build-ios      Run workflow 時勾選「建置 iOS」才跑（預設不勾）；macOS 執行時間在私人 repo 以 10 倍計算，失敗也不影響整體結果
+#   build-ios      勾選「只建置 iOS」或「同時建置 iOS」才跑（預設不勾）；產生沒有簽章的 IPA，上傳到 Artifacts。
+#                  macOS 每分鐘費用約是 Linux 的 10 倍，平常不要勾。安裝方式見 IOS_zh-TW.md（2026-12-29）
 name: CI
 
 on:
   workflow_dispatch:
     inputs:
+      ios_only:
+        description: '只建置 iOS（不跑測試和 APK；macOS 每分鐘費用約 10 倍）'
+        type: boolean
+        default: false
       ios:
-        description: '建置 iOS（macOS 執行時間 10 倍計算）'
+        description: '測試＋APK 以外，同時建置 iOS'
         type: boolean
         default: false
 
@@ -23,6 +28,7 @@ env:
 jobs:
   test:
     name: 靜態分析與測試
+    if: ${{ !inputs.ios_only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -42,6 +48,7 @@ jobs:
 
   build-android:
     name: 建置 Android APK
+    if: ${{ !inputs.ios_only }}
     runs-on: ubuntu-latest
     env:
       # 選用：設定這 4 個 repository secrets 後，每次建置都用同一把金鑰簽章，可直接覆蓋安裝舊版
@@ -91,10 +98,11 @@ jobs:
           retention-days: 14
 
   build-ios:
-    name: 建置 iOS（手動、不簽章）
-    if: inputs.ios
-    runs-on: macos-latest
-    continue-on-error: true
+    name: 建置 iOS IPA（不簽章）
+    if: ${{ inputs.ios || inputs.ios_only }}
+    # 固定 macos-26（Xcode 26）：macos-latest 換版時 Xcode / CocoaPods 會跟著變
+    runs-on: macos-26
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
 
@@ -104,6 +112,19 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
+      # 原生套件用 CocoaPods（ios/Podfile）；不用 Swift Package Manager
+      - run: flutter config --no-enable-swift-package-manager
+
       - run: flutter pub get
 
       - run: flutter build ios --release --no-codesign
+
+      - name: 檢查並打包 IPA
+        run: bash scripts/ci_ipa.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: opview-ios-${{ github.run_number }}
+          path: dist/*.ipa
+          if-no-files-found: error
+          retention-days: 14

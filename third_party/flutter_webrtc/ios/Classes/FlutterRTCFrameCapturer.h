@@ -10,6 +10,7 @@
 
 - (instancetype)initWithTrack:(RTCVideoTrack*)track
                        toPath:(NSString*)path
+                   cropBottom:(double)cropBottom
                        result:(FlutterResult)result;
 
 + (CVPixelBufferRef)convertToCVPixelBuffer:(RTCVideoFrame *) frame;

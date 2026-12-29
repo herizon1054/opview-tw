@@ -304,13 +304,13 @@ scripts/build.sh ios                 # iOS（需要 macOS + Xcode）
 
 | Workflow | 觸發時機 | 內容 |
 |---|---|---|
-| **CI**（`ci.yml`） | 只有手動執行（Actions → CI → Run workflow） | ① `flutter analyze`（info 不擋、warning 會失敗）＋ `flutter test`（略過 golden）<br>② 建置 release APK，上傳到該次執行的 **Artifacts**<br>③ 勾選「建置 iOS」才建置 iOS，失敗也不影響整體結果 |
+| **CI**（`ci.yml`） | 只有手動執行（Actions → CI → Run workflow） | ① `flutter analyze`（info 不擋、warning 會失敗）＋ `flutter test`（略過 golden）<br>② 建置 release APK，上傳到該次執行的 **Artifacts**<br>③ 勾選「只建置 iOS」或「同時建置 iOS」才建置 iOS，產生沒有簽章的 IPA（見 [IOS_zh-TW.md](IOS_zh-TW.md)） |
 | **Release**（`release.yml`） | 推送 `v*` 標籤，或手動執行並輸入標籤 | 分析、測試、建置 APK，並建立 GitHub Release |
 | **APK Size**（`apk-size.yml`） | PR | 比較目標分支與 PR 的 APK 大小，結果留言在 PR |
 | **Screenshots**（`screenshots.yml`） | 手動執行 | 產生各尺寸、各情境的截圖並上傳到 Artifacts |
 
 **下載 CI 建置的 APK：**
-1. CI 只在手動執行時跑：到 GitHub 的 Actions → CI → Run workflow，選分支後執行（要 iOS 版才勾「建置 iOS」）。跑完點進那次執行。
+1. CI 只在手動執行時跑：到 GitHub 的 Actions → CI → Run workflow，選分支後執行（要 iPhone 版就勾「只建置 iOS」，這時不會建置 APK，步驟見 [IOS_zh-TW.md](IOS_zh-TW.md)）。跑完點進那次執行。
 2. 在頁面下方 Artifacts 下載 `opview-apk-…`。
 3. 解壓縮後安裝。
 

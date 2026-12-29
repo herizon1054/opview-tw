@@ -920,9 +920,11 @@ typedef void (^NavigatorUserMediaSuccessCallback)(RTCMediaStream* mediaStream);
 
 - (void)mediaStreamTrackCaptureFrame:(RTCVideoTrack*)track
                               toPath:(NSString*)path
+                          cropBottom:(double)cropBottom
                               result:(FlutterResult)result {
   self.frameCapturer = [[FlutterRTCFrameCapturer alloc] initWithTrack:track
                                                                toPath:path
+                                                           cropBottom:cropBottom
                                                                result:result];
 }
 

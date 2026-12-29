@@ -18,6 +18,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:opview/services/app_platform.dart';
 import 'package:opview/services/comma_models_api.dart';
 import 'package:opview/services/parked_car.dart';
 import 'package:opview/services/viewer_settings.dart';
@@ -663,8 +664,10 @@ class _QualityHomePageState extends State<QualityHomePage> {
             _primaryButton(l),
             const SizedBox(height: 22),
             _panel(l, portrait: portrait),
-            const SizedBox(height: 16),
-            _exitButton(),
+            if (!isIosApp) ...[ // iOS 的 App 不能自己關閉
+              const SizedBox(height: 16),
+              _exitButton(),
+            ],
           ]),
         );
     return Scaffold(

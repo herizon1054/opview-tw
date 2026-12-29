@@ -26,6 +26,27 @@
 #import "LocalTrack.h"
 #import "LocalAudioTrack.h"
 #import "LocalVideoTrack.h"
+#import <objc/runtime.h>
+
+// opview（2026-12-29，iOS 版）：停用 WebRTC 的網路監聽，和 Android 的 disableNetworkMonitor 同一個原因。
+// iPhone 自己開「個人熱點」給 comma、同一支 iPhone 跑 opview 時，熱點介面（bridge100）不在系統的 nw_path 裡，
+// libwebrtc 會把它當成「不可用」而略過，連不到 comma（黑畫面）。
+// RTCNetworkMonitor 建立失敗（回傳 nil）時 libwebrtc 會改用全部介面，並照常每 2 秒重新列舉一次
+// （webrtc-sdk m137：sdk/objc/native/src/objc_network_monitor.mm、rtc_base/network.cc）。
+static void opviewDisableNetworkMonitor(void) {
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    Class cls = NSClassFromString(@"RTCNetworkMonitor");
+    Method m = cls ? class_getInstanceMethod(cls, NSSelectorFromString(@"initWithObserver:")) : NULL;
+    if (m == NULL) {
+      NSLog(@"opview: RTCNetworkMonitor not found, network monitor stays on");
+      return;
+    }
+    method_setImplementation(m, imp_implementationWithBlock(^id(id me, void* observer) {
+      return nil;
+    }));
+  });
+}
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wprotocol"
@@ -287,6 +308,7 @@ static FlutterWebRTCPlugin *sharedSingleton;
     [self initLoggerCallback:severity];
 
     if (!_peerConnectionFactory) {
+        opviewDisableNetworkMonitor();
         VideoDecoderFactory* decoderFactory = [[VideoDecoderFactory alloc] init];
         VideoEncoderFactory* encoderFactory = [[VideoEncoderFactory alloc] init];
 
@@ -470,7 +492,12 @@ static FlutterWebRTCPlugin *sharedSingleton;
     RTCMediaStreamTrack* track = [self trackForId:trackId peerConnectionId:peerConnectionId];
     if (track != nil && [track isKindOfClass:[RTCVideoTrack class]]) {
       RTCVideoTrack* videoTrack = (RTCVideoTrack*)track;
-      [self mediaStreamTrackCaptureFrame:videoTrack toPath:path result:result];
+      // opview：cropBottom（0–1）只壓畫面上方這個比例
+      NSNumber* cropBottom = argsMap[@"cropBottom"];
+      [self mediaStreamTrackCaptureFrame:videoTrack
+                                  toPath:path
+                              cropBottom:[cropBottom isKindOfClass:[NSNumber class]] ? cropBottom.doubleValue : 1.0
+                                  result:result];
     } else {
       if (track == nil) {
         result([FlutterError errorWithCode:@"Track is nil" message:nil details:nil]);

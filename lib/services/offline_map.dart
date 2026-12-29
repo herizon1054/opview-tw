@@ -13,6 +13,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:opview/common/i18n.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:opview/services/app_platform.dart';
 
 /// 地圖檔放在公開的 herizon1054/opview（opview-tw 是私人 repo，App 下載不到），兩個版本共用同一份
 const mapReleasesRepo = 'herizon1054/opview';
@@ -127,13 +128,14 @@ class OfflineMap {
   OfflineMap._();
   static final instance = OfflineMap._();
 
-  /// 只有 Android 有地圖畫面（OpviewMap.kt）
-  static bool get supported => defaultTargetPlatform == TargetPlatform.android;
+  /// 有地圖畫面的平台：Android（OpviewMap.kt）、iOS（OpviewMapView.swift）
+  static bool get supported => defaultTargetPlatform == TargetPlatform.android || isIosApp;
 
   final state = ValueNotifier<MapState>(const MapState());
   http.Client Function() clientFactory = http.Client.new;
   Future<Directory> Function() dirFactory =
-      () async => Directory('${(await getApplicationSupportDirectory()).path}/map');
+      // iOS 的 Application Support 路徑有空格，地圖引擎的 file:// 網址不一定認得，改放 Library/map
+      () async => Directory('${(await (isIosApp ? getLibraryDirectory() : getApplicationSupportDirectory())).path}/map');
 
   bool _cancel = false;
   Future<void>? _loading;

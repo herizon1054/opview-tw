@@ -17,6 +17,7 @@ import 'dart:typed_data' show Uint8List;
 
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:opview/services/app_platform.dart';
 import 'package:opview/selfdrive/ui/onroad/lane_model_view.dart' show LaneModelView, resetLaneEdgeState;
 import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/services/object_detection.dart';
@@ -73,7 +74,7 @@ class _ReplayTestPageState extends State<ReplayTestPage> {
 
   Future<void> _scan() async {
     try {
-      final base = await getExternalStorageDirectory() ?? await getApplicationDocumentsDirectory();
+      final base = await appFilesDirectory() ?? await getApplicationDocumentsDirectory();
       final dir = Directory('${base.path}/replay');
       if (!await dir.exists()) await dir.create(recursive: true);
       final files = (await dir.list().toList())

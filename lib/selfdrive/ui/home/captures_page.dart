@@ -13,6 +13,7 @@ import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:opview/services/app_platform.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
 
 const _channel = MethodChannel('org.dragonpilot.opview/assistant');
@@ -124,7 +125,7 @@ class _CaptureListState extends State<_CaptureList> with AutomaticKeepAliveClien
   @override
   bool get wantKeepAlive => true;
 
-  bool get _supported => !kIsWeb && Platform.isAndroid;
+  bool get _supported => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 
   @override
   void initState() {
@@ -137,7 +138,7 @@ class _CaptureListState extends State<_CaptureList> with AutomaticKeepAliveClien
 
   Future<void> _load() async {
     if (!_supported) {
-      setState(() => _error = '只支援 Android 手機');
+      setState(() => _error = '這個平台不支援');
       return;
     }
     setState(() => _loading = true);
@@ -147,7 +148,10 @@ class _CaptureListState extends State<_CaptureList> with AutomaticKeepAliveClien
       final err = r?['error'];
       if (err != null) {
         debugPrint('[opview] captures: list ${widget.kind.arg} failed: $err');
-        setState(() { _error = '讀取失敗'; _loading = false; });
+        setState(() {
+          _error = err == 'permission' ? '需要照片權限：請到「設定 → opview → 照片」允許' : '讀取失敗';
+          _loading = false;
+        });
         return;
       }
       final list = (r?['items'] as List?) ?? const [];
@@ -236,7 +240,9 @@ class _CaptureListState extends State<_CaptureList> with AutomaticKeepAliveClien
 
   Widget _header() {
     final where = _where;
-    final hint = _legacy
+    final hint = isIosApp
+        ? '影片存在 iPhone 的「照片」，在照片 App 刪掉的這裡也不會再出現。'
+        : _legacy
         ? '這支手機（Android 9 以下）存在 App 資料夾，相簿看不到，只能在這裡開啟。'
         : '相簿裡的「opview」相簿也看得到；小米等手機可能收在「相簿」分頁最下面的「其他相簿」。';
     return Padding(

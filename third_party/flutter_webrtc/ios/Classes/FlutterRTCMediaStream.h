@@ -15,6 +15,7 @@
 
 - (void)mediaStreamTrackCaptureFrame:(nonnull RTCMediaStreamTrack*)track
                               toPath:(nonnull NSString*)path
+                          cropBottom:(double)cropBottom
                               result:(nonnull FlutterResult)result;
 
 - (void)selectAudioInput:(nonnull NSString*)deviceId result:(nullable FlutterResult)result;

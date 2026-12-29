@@ -23,6 +23,7 @@ import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/services/object_detection.dart' show ObjectDetectionService;
 import 'package:opview/services/viewer_system.dart' as system;
 import 'package:opview/services/app_log.dart';
+import 'package:opview/services/app_platform.dart';
 import 'op_settings_link.dart';
 import 'parking_settings_dialog.dart';
 import 'gemini_settings_dialog.dart';
@@ -509,6 +510,23 @@ const _helpBackground = '切到其他 App 或關閉螢幕時，繼續連線並�
     '・耗電與流量和開著畫面相同\n'
     '・小米、OPPO 等手機請把 opview 的省電策略設為「無限制」\n'
     '・開啟「懸浮窗」或「動態E2E模式-OSM判定」時，不論這裡開不開，離開 App 都會保持連線';
+const _helpBackgroundIos = '切到其他 App 或關閉螢幕時，繼續連線並播放所有語音與提示音。\n\n'
+    '【包含】\n'
+    '・前車起步、綠燈起步（起步提醒聲音不是靜音）\n'
+    '・TDX 語音播報、國道車速驟降提醒（背景也用手機定位抓路況）\n'
+    '・近距離警示、巡航解除、煞車保持提示音\n\n'
+    '【需要】\n'
+    '・上面至少開一項；全部關閉時離開 App 就暫停連線\n'
+    '・TDX 在背景要抓路況：位置權限選「使用 App 期間」即可\n\n'
+    '【注意】\n'
+    '・iPhone 靠播放無聲音訊保持連線；從 App 切換器往上滑掉 opview 就會結束\n'
+    '・來電或其他 App 獨佔聲音時可能中斷，回到 opview 會自動重新連線\n'
+    '・耗電與流量和開著畫面相同\n'
+    '・開啟「動態E2E模式-OSM判定」時，不論這裡開不開，離開 App 都會保持連線';
+const _helpUpdateIos = 'iPhone 不允許 App 自己安裝新版。\n\n'
+    '【更新方式】\n'
+    '・在 GitHub Actions 重新編譯，下載新的 IPA，用電腦重新安裝到 iPhone\n'
+    '・同一個 Apple ID 直接覆蓋安裝，設定與金鑰會保留';
 const _helpFloat = '切到導航等其他 App 時，在畫面上層顯示一顆狙擊鏡，不用切回 opview 也看得到前車狀況。\n\n'
     '【狙擊鏡】\n'
     '・白色、沒有小車：沒有鎖定前車\n'
@@ -1218,6 +1236,11 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
 
   /// App 更新（帳號與工具）：檢查 → 下載並安裝（進度）→ 系統安裝畫面
   Widget _updateOpt() {
+    if (isIosApp) {
+      final v = AppUpdater.instance.currentVersion;
+      return _Opt(icon: const Icon(Icons.system_update_outlined), title: 'App 更新', help: _helpUpdateIos,
+        status: '${v.isEmpty ? '' : '目前 v$v｜'}iPhone 要用電腦重新安裝新版 IPA');
+    }
     final up = AppUpdater.instance;
     final st = up.state.value;
     final info = st.info;
@@ -1289,7 +1312,8 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
     ViewerLayout.detailed => '儀表介面＋資訊框',
   };
 
-  static const _accelOptions = <(String, String)>[
+  // iOS 版只有 CPU（OpviewDetector.swift）
+  static List<(String, String)> get _accelOptions => isIosApp ? const <(String, String)>[('auto', '自動（CPU）')] : const <(String, String)>[
     ('auto', '自動（最佳配置）'), ('npu', 'NPU'), ('gpu', 'GPU'), ('cpu', 'CPU')];
   static const _osmDistOptions = <(String, String)>[
     // 2026-12-24 依使用者：只列距離，延遲距離與長的上限放在問號說明
@@ -1339,7 +1363,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
           if (settings.floatWindow) '懸浮窗',
           if (settings.backgroundRun) '背景執行',
         ];
-        return (on.isEmpty ? '自動進入、懸浮窗、背景執行都關閉' : on.join('・'), false);
+        return (on.isNotEmpty ? on.join('・') : isIosApp ? '自動進入、背景執行都關閉' : '自動進入、懸浮窗、背景執行都關閉', false);
       case SettingsPage.assistant:
         if (cfg.enabled && !cfg.hasKey) return ('開・尚未設定 Gemini 金鑰', true);
         return (cfg.enabled ? '開・${cfg.model}' : '關', false);
@@ -1356,7 +1380,8 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
 
   Widget _mainPage(BuildContext context, bool showAutoHold) {
     final warn = assistWarnColor();
-    final pages = SettingsPage.values;
+    // iOS 不能讀 LINE 通知：不列這一頁
+    final pages = [for (final p in SettingsPage.values) if (!isIosApp || p != SettingsPage.notify) p];
     // 主頁只有 8 個分類（2026-12-11 依使用者拿掉「常用」快速開關與標籤）
     // 簡約樣式：原本的清單列（名稱 19、狀態 14）
     if (OpStyle.isSimple) {
@@ -1512,7 +1537,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
                 : !settings.objectDetection
                 ? (ObjectDetectionService.instance.fallbackReason != null
                     ? '已自動關閉：${ObjectDetectionService.instance.fallbackReason}' : '辨識設定在「駕駛輔助」')
-                : !ObjectDetectionService.supported ? '只支援 Android'
+                : !ObjectDetectionService.supported ? '這個平台不支援'
                 : ObjectDetectionService.instance.lastError != null ? '辨識失敗：請看記錄'
                 : ObjectDetectionService.instance.running && ObjectDetectionService.instance.frames > 0
                     ? '辨識中｜${ObjectDetectionService.instance.backend}｜每張 ${ObjectDetectionService.instance.lastTotalMs} 毫秒'
@@ -1733,8 +1758,8 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
           _switch(icon: const Icon(Icons.fullscreen), title: '自動進入全螢幕', help: _helpAutoFullscreen,
             value: settings.autoFullscreen, onChanged: settings.setAutoFullscreen),
           const _Layer('離開 App 時', Icons.open_in_new),
-          const _Section('懸浮窗'),
-          _switch(icon: const Icon(Icons.gps_fixed), title: '啟用懸浮窗', help: _helpFloat,
+          if (!isIosApp) const _Section('懸浮窗'), // iOS 不能畫在其他 App 上層
+          if (!isIosApp) _switch(icon: const Icon(Icons.gps_fixed), title: '啟用懸浮窗', help: _helpFloat,
             // 只有確定未允許（查詢結果 false）才警告；還沒查到（null）照一般顯示
             status: settings.floatWindow && FloatWindow.instance.permitted.value == false
                 ? '尚未允許「顯示在其他應用程式上層」' : '離開 opview 時顯示狙擊鏡',
@@ -1744,7 +1769,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
               // 打開時：沒有權限才跳到系統設定頁，已允許就不跳
               if (v) FloatWindow.instance.requestIfNeeded();
             }),
-          if (settings.floatWindow) ...[
+          if (!isIosApp && settings.floatWindow) ...[
             if (FloatWindow.instance.permitted.value == false)
               _Opt(icon: const Icon(Icons.layers_outlined), indent: true, title: '顯示在其他應用程式上層',
                 status: '按一下開啟系統設定，允許 opview', statusColor: _warnColor, help: _helpFloatPermission,
@@ -1768,9 +1793,9 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
           // 背景執行（2026-12-10 從「啟動」移來）：懸浮窗或 OSM 判定開啟時一定保持連線，狀態列寫原因
           _switch(icon: const Icon(Icons.play_circle_outline), title: '背景執行',
             status: settings.floatWindow || settings.osmExp
-                ? '懸浮窗或 OSM 判定開啟中：離開 App 一定保持連線'
+                ? '${isIosApp ? '' : '懸浮窗或 '}OSM 判定開啟中：離開 App 一定保持連線'
                 : '離開 App 時保留連線與語音',
-            help: _helpBackground, value: settings.backgroundRun, onChanged: settings.setBackgroundRun),
+            help: isIosApp ? _helpBackgroundIos : _helpBackground, value: settings.backgroundRun, onChanged: settings.setBackgroundRun),
         ];
 
       // ── ⑥ 語音助理 ──

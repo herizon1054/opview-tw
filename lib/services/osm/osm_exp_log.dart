@@ -23,7 +23,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:opview/services/app_platform.dart';
 
 /// 一次記錄（osm_logs/<開始時間>/）
 class OsmLogSession {
@@ -86,7 +86,7 @@ class OsmExpLog {
 
   static Future<Directory?> root() async {
     try {
-      final ext = await getExternalStorageDirectory();
+      final ext = await appFilesDirectory();
       if (ext == null) return null;
       return Directory('${ext.path}/osm_logs');
     } catch (_) {
