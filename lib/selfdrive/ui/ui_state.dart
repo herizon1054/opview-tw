@@ -142,11 +142,7 @@ class UIState extends ChangeNotifier {
   ///   null = 還沒收到 selfdriveState；false = 新版 upstream（已移除實驗模式，sptest2 等），預測線改照新版畫法。
   bool? selfdriveHasExperimentalField;
   /// 右上角實驗模式符號要不要亮：看 comma 回報的 selfdriveState.experimentalMode
-  ///   或「動態E2E模式-OSM判定」正在要求 E2E（[osmE2E]）。刻意和 newmain 不同：newmain 只看 osmE2E，
-  ///   這一版本來就會顯示 comma 自己的實驗模式，所以兩個都算
-  bool get e2eBadge => experimentalMode || osmE2E;
-  /// 動態E2E模式-OSM判定目前要 comma 切 E2E：送 'blended' 且 comma 沒有拒收（AugmentedRoadView 監聽 OsmExpService.state 寫入）
-  bool osmE2E = false;
+  bool get e2eBadge => experimentalMode;
   /// comma 是否使用 openpilot 縱向控制；null = 不知道（當作有）。新版 upstream 有縱向控制時預測線一律畫加速度漸層，沒有時畫原廠綠色漸層。
   /// 2026-12-10：原本由 GET /api/experimental_mode 的 long_control 填入；實驗模式按鈕與端點移除後已沒有來源，一律為 null。
   bool? commaLongControl;

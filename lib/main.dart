@@ -18,7 +18,7 @@ Future<void> main() async {
   AppLog.instance.install();
   AppLog.instance.init();
 
-  unawaited(OsmExpLog.pruneOld()); // 路口 E2E 判斷記錄只留 3 天
+  unawaited(OsmExpLog.pruneOld()); // 前方號誌提示的記錄只留 3 天
 
   // libwebrtc 原生 warning / error（硬體解碼器退回軟體等）寫進 opview log；須早於任何 WebRTC 呼叫
   WebrtcNativeLog.install();

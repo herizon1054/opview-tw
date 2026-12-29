@@ -40,7 +40,7 @@ const updateManifestUrl = 'https://github.com/$updateReleasesRepo/releases/lates
 
 const _logChannel = MethodChannel('org.dragonpilot.opview/log');
 
-/// opview-cn 還沒有自己的發佈處（刻意和 map-test 不同）：[updateReleasesRepo] 放的是公開版，沒有路口 E2E，
+/// opview-cn 還沒有自己的發佈處（刻意和 map-test 不同）：[updateReleasesRepo] 放的是公開版，沒有前方號誌提示，
 /// 裝了會蓋掉這一版（套件名稱相同）→ 不自動檢查、設定畫面也不提供更新。有發佈處之後把網址與這個值一起改
 const updatesPublished = false;
 

@@ -2,8 +2,6 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'viewer_system.dart' as system;
 import 'alert_sound.dart';
-import 'package:opview/services/osm/osm_curve.dart' show curveDistDefault, curveDistOptions;
-import 'package:opview/services/osm/osm_signal_mode.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/selfdrive/ui/op_look.dart';
 import 'package:opview/common/i18n.dart';
@@ -73,14 +71,9 @@ class ViewerSettings extends ChangeNotifier {
   bool floatStopGo = true;
   /// 瞄準鏡中間的圖示：car 原本小車（預設）/ pig 豬 / sheep 羊 / chicken 雞
   String floatIcon = 'car';
-  // 動態E2E模式-OSM判定（移植自 opview-tw newmain，2026-12-28）：路口前請 comma 切 E2E；見 OsmExpService。預設關閉
+  // 前方號誌提示：手機 GPS＋OSM 路口資料；見 OsmExpService。預設關閉
+  // 2026-12-29：不再送指令給 comma（原「動態E2E模式-OSM判定」），設定值沿用同一個 key
   bool osmExp = false;
-  /// 路口 E2E 切換距離：short / mid（預設）/ long；見 ExpDecider
-  String osmEnterDist = 'mid';
-  /// 路口 E2E 切換：關閉 / 號誌、平交道、路口偵測（預設）/ 全部路口
-  OsmSignalMode osmSignalMode = OsmSignalMode.defaultMode;
-  /// 彎道提前 E2E 距離：off（預設）/ short / mid / long；見 osm_curve.dart curveDistParams
-  String osmCurveDist = curveDistDefault;
   bool rainbowPath = false; // 彩虹模式：儀表介面的行駛路徑改為流動彩虹色
   bool hideHudCard = false; // 儀表介面不顯示儀表卡片
   bool mapEnabled = false; // 直向：下方空白處顯示離線地圖（2026-12-24，offline_map_view.dart）
@@ -141,11 +134,6 @@ class ViewerSettings extends ChangeNotifier {
     floatStopGo = prefs.getBool('viewer_float_stop_go') ?? true;
     floatIcon = _floatIconOf(prefs.getString('viewer_float_icon'));
     osmExp = prefs.getBool('viewer_osm_exp') ?? false;
-    osmSignalMode = OsmSignalMode.parse(prefs.getString('viewer_osm_signal_mode'));
-    osmEnterDist = prefs.getString('viewer_osm_enter_dist') ?? 'mid';
-    if (!const {'short', 'mid', 'long'}.contains(osmEnterDist)) osmEnterDist = 'mid';
-    osmCurveDist = prefs.getString('viewer_osm_curve_dist') ?? curveDistDefault;
-    if (!curveDistOptions.contains(osmCurveDist)) osmCurveDist = curveDistDefault;
     rainbowPath = prefs.getBool('viewer_rainbow_path') ?? false;
     hideHudCard = prefs.getBool('viewer_hide_hud_card') ?? false;
     mapEnabled = prefs.getBool('viewer_map') ?? false;
@@ -212,16 +200,6 @@ class ViewerSettings extends ChangeNotifier {
   }
   void setOsmExp(bool value) {
     osmExp = value; _prefs?.setBool('viewer_osm_exp', value); notifyListeners();
-  }
-  void setOsmSignalMode(OsmSignalMode value) {
-    osmSignalMode = value; _prefs?.setString('viewer_osm_signal_mode', value.name); notifyListeners();
-  }
-  void setOsmEnterDist(String value) {
-    osmEnterDist = value; _prefs?.setString('viewer_osm_enter_dist', value); notifyListeners();
-  }
-  void setOsmCurveDist(String value) {
-    if (value == osmCurveDist || !curveDistOptions.contains(value)) return;
-    osmCurveDist = value; _prefs?.setString('viewer_osm_curve_dist', value); notifyListeners();
   }
   void setMapEnabled(bool value) {
     mapEnabled = value; _prefs?.setBool('viewer_map', value); notifyListeners();

@@ -2,7 +2,7 @@
 //
 // 全螢幕。主頁：6 個分類（名稱 19、副標題 14，副標題只寫目前狀態；2026-12-11 拿掉快速開關）。
 // 分類（照用途，不照程式模組）：
-//   畫面 → 行車提醒（含停等與起步、說話速度）→ 駕駛輔助（路口 E2E、相機辨識）
+//   畫面 → 行車提醒（含停等與起步、說話速度）→ 駕駛輔助（前方號誌提示、相機辨識）
 //   → 開啟或離開 APP（上層：打開時自動進入；下層：離開時背景執行、懸浮窗）→ 語音助理 → 語言、帳號與工具（金鑰、更新、紀錄、關於）
 // 子頁在同一個畫面切換；系統返回鍵在子頁回主頁。
 //
@@ -20,7 +20,6 @@ import 'package:flutter/material.dart';
 import 'package:opview/services/offline_map.dart';
 import 'package:opview/services/osm/osm_exp_log.dart';
 import 'package:opview/services/osm/osm_exp_service.dart';
-import 'package:opview/services/osm/osm_signal_mode.dart';
 import 'package:opview/services/osm/road_tiles.dart';
 import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/services/object_detection.dart' show ObjectDetectionService;
@@ -836,128 +835,27 @@ String get _helpLog => tr('記錄連線、探索、WebRTC、影像與各資料�
         '・Keys are never included');
 
 
-// ---- 動態E2E模式-OSM判定（移植自 opview-tw newmain）----
-String get _helpOsmExp => tr('接近有號誌的路口時請 comma 切到 E2E，過路口 10 m 交回 comma 自己判斷。\n\n'
-    '【判斷】\n'
-    '・手機 GPS＋路口資料判斷所在道路，往前找 300 m\n'
-    '・目標：路口號誌、行人穿越號誌、平交道\n'
-    '・沒標號誌的路口：相機看到號誌兩次才算\n'
-    '・80 km/h 以上不切（國道 / 省道等級道路上的號誌 90 km/h）\n'
-    '・切換方式與距離見下面兩項；急彎要另外開，見「彎道提前 E2E 距離」\n\n'
-    '【高架 / 平行道路】\n'
-    '・分不出在哪一條：70 km/h 以下照距離切，以上要相機確認\n\n'
-    '【comma 端】\n'
-    '・需要支援的分支；不支援的分支不會有任何改變，狀態會寫「分支不支援」\n'
-    '・1.5 秒沒收到指令 → 回到 comma 自己判斷\n\n'
-    '【畫面】\n'
-    '・道路畫面顯示「號誌 85 m」：藍點 = comma 已收到，橘框 = 正在要求 E2E\n\n'
-    '【記錄】\n'
+// ---- 前方號誌提示（移植自 opview-tw newmain）----
+String get _helpOsmHint => tr('用手機 GPS 和 OpenStreetMap 資料，在道路畫面提示前方的號誌、平交道與距離。\n\n'
+    '【說明】\n'
+    '・顯示種類和距離，例如「號誌 85 m」，往前找 300 m\n'
+    '・只有提示，不會送任何指令給車子或 comma\n'
+    '・E2E 切換由 comma 端自己判斷（comma 的「OSM/E2E」設定），和這裡無關\n'
     '・每次執行都會記錄（含行車位置），只存在手機、保留 3 天；分享在「語言、帳號與工具」\n\n'
     '【注意】\n'
-    '・只會要求切到 E2E，不控制油門與煞車；停不停由 openpilot 的模型決定\n'
-    '・路口資料來自 OpenStreetMap，中國大陸很多號誌沒有標，沒切換不代表前方沒有紅綠燈\n'
-    '・切到其他 APP 或關閉螢幕時照常判斷，會增加耗電\n'
-    '・駕駛人要隨時注意路況並自己踩煞車', 'Asks comma to switch to E2E near junctions with signals, and hands back 10 m after the junction.\n\n'
-        '【How it decides】\n'
-        '・Phone GPS and junction data find your road, then look 300 m ahead\n'
-        '・Targets: traffic signals, pedestrian signals, rail crossings\n'
-        '・Junctions without a mapped signal: only after the camera sees a signal twice\n'
-        '・Never above 80 km/h (90 km/h for signals on trunk and primary roads)\n'
-        '・The two options below set which junctions and how early. Sharp curves have their own option, "E2E before curves"\n\n'
-        '【Elevated or parallel roads】\n'
-        '・If it can\'t tell which road you are on: by distance below 70 km/h, camera needed above that\n\n'
-        '【On comma】\n'
-        '・Needs a branch that supports it; other branches are unchanged and the status says so\n'
-        '・No command for 1.5 s: comma goes back to its own decision\n\n'
-        '【On screen】\n'
-        '・The road view shows "Signal 85 m": blue dot = received by comma, orange frame = asking for E2E\n\n'
-        '【Logs】\n'
+    '・路口資料來自 OpenStreetMap，中國大陸很多號誌沒有標，沒顯示不代表前方沒有紅綠燈\n'
+    '・開啟時離開 APP 也會保持連線，會增加耗電\n'
+    '・請以現場號誌與標誌為準', 'Uses phone GPS and OpenStreetMap data to show the next traffic signal or rail crossing and its distance on the road view.\n\n'
+        '【How it works】\n'
+        '・Shows the type and distance, e.g. "Signal 85 m", up to 300 m ahead\n'
+        '・Display only: nothing is sent to the car or comma\n'
+        '・Switching to E2E is decided on comma itself (its "OSM/E2E" settings) and has nothing to do with this\n'
         '・Every run is logged (with your location), kept on the phone for 3 days; share it from Language & tools\n\n'
         '【Notes】\n'
-        '・It only asks for E2E and never controls gas or brake; the openpilot model decides whether to stop\n'
-        '・Junction data is from OpenStreetMap. Many signals in mainland China are not mapped, so no switch does not mean no traffic light\n'
-        '・Keeps working in other apps or with the screen off, which uses more battery\n'
-        '・Always watch the road and brake yourself');
-String get _helpOsmCurve => tr('前面的彎需要明顯減速時才切到 E2E，利用 E2E 開得比較慢、比較保守的特性，讓車子進彎前自己慢下來。'
-    '不是每個彎都切。預設關閉。\n\n'
-    '【什麼時候才切】三個條件都成立才切\n'
-    '・前方 700 m 內有急彎：半徑 200 m 以下，而且整個彎至少轉 6°（濾掉地圖畫線的小折點）\n'
-    '・照目前車速過這個彎太快：用地圖半徑預估側向加速度（車速² ÷ 半徑），超過 0.35 g\n'
-    '  （半徑 50 m 約 47 km/h、100 m 約 67 km/h、200 m 約 94 km/h 以上才切）\n'
-    '・離彎的距離已經小於下面的提前距離\n\n'
-    '【提前距離】延遲距離 ＋ 比例 × 預留距離\n'
-    '・延遲距離 = 車速 × 約 1.35 秒（確認、判斷、送指令、comma 開始減速）\n'
-    '・預留距離 = 車速 × 1 秒 ＋ 以 0.8 m/s² 減到建議過彎車速的距離'
-    '（半徑 200 m 建議約 72 km/h、100 m 約 51 km/h）\n'
-    '・短：預留 0.6 倍，最多 240 m\n'
-    '・中：預留 1 倍，最多 400 m\n'
-    '・長：預留 1.5 倍，最多 600 m\n'
-    '例：90 km/h 進半徑 100 m 的彎，短約 210 m、中約 325 m、長約 470 m 前切\n\n'
-    '【注意】\n'
-    '・切到 E2E 後怎麼減速、減多少由模型決定，不是照建議過彎車速控制\n'
-    '・通過彎道最急處 10 m 就交回\n'
-    '・上下重疊分不出哪一層時不切\n'
-    '・和路口 E2E 各自判斷，任一個要 E2E 就切；路口切換關閉時彎道照樣可以用\n'
-    '・道路畫面會顯示「彎道」和距離，要切 E2E 時加橘框',
-    'Switches to E2E only when a curve ahead needs clear slowing. E2E drives slower and more cautiously, so the car slows before the curve. '
-        'Not every curve triggers it. Off by default.\n\n'
-        '【When it switches】 All three must be true\n'
-        '・A sharp curve within 700 m: radius 200 m or less and at least 6° of turning (filters small kinks in the map)\n'
-        '・Your current speed is too high for it: the expected lateral acceleration (speed² ÷ map radius) is over 0.35 g\n'
-        '  (about 47 km/h for a 50 m radius, 67 km/h for 100 m, 94 km/h for 200 m)\n'
-        '・The curve is closer than the distance below\n\n'
-        '【Distance】 Delay distance + factor × reserve distance\n'
-        '・Delay distance = speed × about 1.35 s (confirm, decide, send, comma starts to slow)\n'
-        '・Reserve distance = speed × 1 s + the distance to slow to the suggested curve speed at 0.8 m/s² '
-        '(about 72 km/h for a 200 m radius, 51 km/h for 100 m)\n'
-        '・Short: 0.6 × reserve, up to 240 m\n'
-        '・Medium: 1 × reserve, up to 400 m\n'
-        '・Long: 1.5 × reserve, up to 600 m\n'
-        'Example: at 90 km/h into a 100 m radius curve, about 210 m (short), 325 m (medium) or 470 m (long)\n\n'
-        '【Notes】\n'
-        '・After switching, the model decides how much to slow. It does not follow the suggested speed\n'
-        '・Control returns 10 m after the sharpest point\n'
-        '・Not used where stacked roads can\'t be told apart\n'
-        '・Works separately from junctions: either one can ask for E2E, and it still works with junction switching off\n'
-        '・The road view shows "Curve" and the distance, with an orange frame while asking for E2E');
-
-String get _helpOsmSignalMode => tr('號誌、平交道、路口要不要切 E2E。\n\n'
-    '【三種模式】\n'
-    '・關閉：都不切，也不為路口開相機\n'
-    '・號誌、平交道、路口偵測（預設）：有號誌的路口和平交道照距離切；沒標號誌的路口要相機看到號誌才切\n'
-    '・全部路口（不用相機）：所有路口都照距離切，不開相機；市區巷口也算，E2E 會開得比較久\n\n'
-    '【全部路口的例外】\n'
-    '・高速公路的匯入點不算路口\n'
-    '・高架 / 平面分不出哪一層時，不算沒標號誌的路口\n'
-    '・高架 / 平行道路 70 km/h 以上沒有相機確認，不切', 'Which junctions switch to E2E.\n\n'
-        '【Modes】\n'
-        '・Off: never switches, and no camera for junctions\n'
-        '・Signals, rail crossings, camera (default): mapped signals and rail crossings by distance; other junctions only after the camera sees a signal\n'
-        '・All junctions (no camera): every junction by distance, side streets too, so E2E stays on longer\n\n'
-        '【Exceptions for all junctions】\n'
-        '・Motorway merges don\'t count\n'
-        '・If the road level is unclear, junctions without signals are skipped\n'
-        '・Elevated or parallel roads above 70 km/h never switch without the camera');
-String get _helpOsmEnterDist => tr('離路口多遠開始切到 E2E。選項只列基本距離，實際還會加上延遲距離和最小距離。\n\n'
-    '【延遲距離】三段都有\n'
-    '・車速 × 約 1.35 秒：確認、判斷、送指令與 comma 開始減速的時間\n\n'
-    '【短、中】40～90 km/h 依車速插值，再加延遲距離\n'
-    '・短：40 m ～ 160 m\n'
-    '・中（預設）：50 m ～ 170 m\n'
-    '・中低速另有最小距離：車速 × 1 秒＋停下來的距離＋停止線 10 m\n\n'
-    '【長】依車速計算\n'
-    '・延遲距離＋車速 × 1 秒＋以 1.0 m/s² 停下來的距離\n'
-    '・30 km/h 約 61 m、50 約 129 m、70 約 235 m；最多 300 m', 'How far before a junction E2E starts. The options show the base distance; a delay distance and a minimum are added.\n\n'
-        '【Delay distance】 all three\n'
-        '・Speed × about 1.35 s: confirming, deciding, sending, and comma starting to slow down\n\n'
-        '【Short, medium】 between 40 and 90 km/h, plus the delay distance\n'
-        '・Short: 40 m to 160 m\n'
-        '・Medium (default): 50 m to 170 m\n'
-        '・At low speed there is a minimum: speed × 1 s + stopping distance + 10 m for the stop line\n\n'
-        '【Long】 from speed\n'
-        '・Delay distance + speed × 1 s + distance to stop at 1.0 m/s²\n'
-        '・About 61 m at 30 km/h, 129 m at 50, 235 m at 70; at most 300 m');
-String get _helpRoadData => tr('路口 E2E 要用的道路與路口資料，依省份下載。\n\n'
+        '・Data is from OpenStreetMap. Many signals in mainland China are not mapped, so no label does not mean no traffic light\n'
+        '・While on, the connection is kept after leaving the app, which uses more battery\n'
+        '・Always follow the actual signals and signs');
+String get _helpRoadData => tr('前方號誌提示要用的道路與路口資料，依省份下載。\n\n'
     '【使用】\n'
     '・下載會開車經過的省份就好，依位置自動切換\n'
     '・下載後不用網路\n'
@@ -965,7 +863,7 @@ String get _helpRoadData => tr('路口 E2E 要用的道路與路口資料，依�
     '【注意】\n'
     '・和離線地圖是不同的檔案，要分開下載\n'
     '・中國大陸 31 個省級行政區；不含香港、澳門\n'
-    '・資料 © OpenStreetMap contributors、Overture Maps Foundation（ODbL）', 'Road and junction data for junction E2E, downloaded by province.\n\n'
+    '・資料 © OpenStreetMap contributors、Overture Maps Foundation（ODbL）', 'Road and junction data for the signal hints, downloaded by province.\n\n'
         '【How to use】\n'
         '・Download the provinces you drive in; it switches by location\n'
         '・No internet needed afterwards\n'
@@ -974,18 +872,16 @@ String get _helpRoadData => tr('路口 E2E 要用的道路與路口資料，依�
         '・Separate from the offline map files\n'
         '・Covers the 31 provinces of mainland China, not Hong Kong or Macau\n'
         '・© OpenStreetMap contributors, Overture Maps Foundation (ODbL)');
-String get _helpOsmLog => tr('「動態E2E模式-OSM判定」每次執行都會記錄判斷過程，可分享給開發者分析切換時機。\n\n'
+String get _helpOsmLog => tr('「前方號誌提示」每次執行都會記錄判斷過程，可分享給開發者分析。\n\n'
     '【內容】\n'
-    '・每 0.5 秒：GPS、車速、比對到的道路、前方目標距離、送出的指令\n'
-    '・每張相機辨識的號誌框與路口判定\n\n'
+    '・每 0.5 秒：GPS、車速、比對到的道路、前方目標距離\n\n'
     '【分享】\n'
     '・勾選要分享的幾次，打包成一個 zip，同時存一份到「下載/opview/」\n\n'
     '【注意】\n'
     '・手機只保留最近 3 天\n'
-    '・記錄含行車 GPS 位置，分享前請留意對象', 'Every junction E2E run is logged. Share it with the developer to check when it switched. Log text is in Chinese.\n\n'
+    '・記錄含行車 GPS 位置，分享前請留意對象', 'Every run of the signal hints is logged and can be shared with the developer. Log text is in Chinese.\n\n'
         '【Contents】\n'
-        '・Every 0.5 s: GPS, speed, matched road, distance to the target, the command sent\n'
-        '・Signal boxes and the decision for each camera frame\n\n'
+        '・Every 0.5 s: GPS, speed, matched road, distance to the target\n\n'
         '【Sharing】\n'
         '・Pick the runs to share; they are zipped, with a copy in Download/opview/\n\n'
         '【Notes】\n'
@@ -1001,7 +897,7 @@ Future<void> _shareOsmLogs(BuildContext context) async {
   final list = await OsmExpLog.sessions();
   if (!context.mounted) return;
   if (list.isEmpty) {
-    _osmLogResult.value = tr('還沒有記錄（開啟路口 E2E、連上 comma 後開始記錄）', 'No logs yet (they start once junctions E2E is on and comma is connected)');
+    _osmLogResult.value = tr('還沒有記錄（開啟前方號誌提示、連上 comma 後開始記錄）', 'No logs yet (they start once signal hints are on and comma is connected)');
     return;
   }
   _osmLogResult.value = null;
@@ -1351,7 +1247,7 @@ enum SettingsPage {
 Map<SettingsPage, String> get _pageIntro => <SettingsPage, String>{
   SettingsPage.display: tr('行車畫面的版面、亮度與 3D 道路畫面。', 'Layout, brightness and the 3D road view.'),
   SettingsPage.alerts: tr('行駛中與停等時的提醒，以及提醒用的聲音。', 'Alerts while driving and when stopped, and their sounds.'),
-  SettingsPage.assist: tr('路口前請 comma 切到 E2E，以及 3D 道路畫面用的相機辨識設定。', 'Ask comma to switch to E2E before junctions, and camera detection for the 3D road view.'),
+  SettingsPage.assist: tr('前方號誌的提示，以及 3D 道路畫面用的相機辨識設定。', 'Hints for signals ahead, and camera detection settings for the 3D road view.'),
   SettingsPage.openLeave: tr('開啟 APP 時的行為，以及切到導航等其他 APP 時 opview 要怎麼運作。', 'What happens when the app opens, and what opview does when you switch to navigation or another app.'),
   SettingsPage.assistant: tr('AI 語音助理（Gemini）。Gemini 金鑰在「語言、帳號與工具」，說話速度在「行車提醒」。', 'AI voice assistant (Gemini). The Gemini key is in "Language & tools", speech speed is in "Driving alerts".'),
   SettingsPage.tools: tr('語言、金鑰、App 更新、OP 設定網頁、紀錄分享與關於。', 'Language, keys, app updates, OP settings page, log sharing and about.'),
@@ -1401,7 +1297,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
     final cur = up.currentVersion.isEmpty ? '' : tr('目前 v${up.currentVersion}', 'Current v${up.currentVersion}');
     if (!up.published) {
       return _Opt(icon: const Icon(Icons.system_update_outlined), title: tr('App 更新', 'App update'),
-        status: tr('opview-cn 沒有自動更新；公開版沒有路口 E2E，裝了會蓋掉這一版', 'No auto update; the public app lacks junction E2E'));
+        status: tr('opview-cn 沒有自動更新；公開版沒有前方號誌提示，裝了會蓋掉這一版', 'No auto update; the public app lacks signal hints'));
     }
     String? status;
     Color? statusColor;
@@ -1477,14 +1373,6 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
       control: const Icon(Icons.chevron_right), onTap: () => unawaited(showRoadRegions(context)));
   }
 
-  static List<(String, String)> get _osmDistOptions => <(String, String)>[
-    ('short', tr('短（40～160 m）', 'Short (40～160 m)')), ('mid', tr('中（50～170 m，預設）', 'Medium (50～170 m, default)')),
-    ('long', tr('長（依車速計算）', 'Long (from speed)'))];
-
-  static List<(String, String)> get _osmCurveDistOptions => <(String, String)>[
-    ('off', tr('關閉（預設）', 'Off (default)')), ('short', tr('短（最多 240 m）', 'Short (up to 240 m)')),
-    ('mid', tr('中（最多 400 m）', 'Medium (up to 400 m)')), ('long', tr('長（最多 600 m）', 'Long (up to 600 m)'))];
-
   static String _layoutLabel(ViewerLayout l) => switch (l) {
     ViewerLayout.dashboard => tr('儀表介面', 'Dashboard'),
     ViewerLayout.classic => tr('原版介面', 'Stock'),
@@ -1510,11 +1398,8 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
         return (tr('$n 項開啟・${alertSoundLabel(settings.alertSound)}', '$n on · ${alertSoundLabel(settings.alertSound)}'), false);
       case SettingsPage.assist:
         final accel = settings.detectorAccel == 'auto' ? tr('自動', 'Auto') : settings.detectorAccel.toUpperCase();
-        final osm = !settings.osmExp ? tr('路口 E2E 關', 'Junction E2E off')
-            : !settings.osmSignalMode.enabled ? settings.osmCurveDist != 'off' ? tr('只有彎道 E2E 開', 'E2E for curves only') : tr('路口 E2E 開・切換關閉', 'Junction E2E on · switching off')
-            : tr('路口 E2E 開・${settings.osmSignalMode.short}', 'Junction E2E on · ${settings.osmSignalMode.short}');
-        return (tr('$osm・辨識 $accel', '$osm · detection $accel'), settings.osmExp && (settings.osmSignalMode.enabled || settings.osmCurveDist != 'off') &&
-            !OfflineMap.roads.state.value.ready && RoadTiles.manual.value.isEmpty);
+        final osm = settings.osmExp ? tr('號誌提示開', 'Signal hints on') : tr('號誌提示關', 'Signal hints off');
+        return (tr('$osm・辨識 $accel', '$osm · detection $accel'), settings.osmExp && !OfflineMap.roads.state.value.ready && RoadTiles.manual.value.isEmpty);
       case SettingsPage.openLeave:
         if (settings.floatWindow && FloatWindow.instance.permitted.value == false) {
           return (tr('懸浮窗尚未允許顯示在其他應用程式上層', 'Floating window not allowed to show over other apps'), true);
@@ -1744,29 +1629,16 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
               })),
         ];
 
-      // ── ③ 駕駛輔助（動態 E2E、相機辨識）──
+      // ── ③ 駕駛輔助（前方號誌提示、相機辨識）──
       case SettingsPage.assist:
         return [
-          _Section(tr('動態 E2E（會改變 openpilot 的行為）', 'Dynamic E2E (changes how openpilot drives)'), color: _warnColor),
-          // 動態E2E模式-OSM判定（移植自 opview-tw newmain，預設關閉）
-          _switch(icon: const Icon(Icons.alt_route), title: tr('動態E2E模式-\nOSM判定', 'E2E before junctions'), help: _helpOsmExp,
-            status: !settings.osmExp ? tr('路口、急彎前請 comma 切到 E2E', 'Ask comma to use E2E before junctions and sharp curves')
+          _Section(tr('前方提示', 'Hints ahead')),
+          _switch(icon: const Icon(Icons.alt_route), title: tr('前方號誌提示', 'Signals ahead'), help: _helpOsmHint,
+            status: !settings.osmExp ? tr('顯示前方號誌、平交道的距離', 'Shows the distance to signals and rail crossings')
                 : OsmExpService.instance.state.value.status.isNotEmpty
                     ? OsmExpService.instance.state.value.status : tr('連上 comma 後運作', 'Works once connected to comma'),
             value: settings.osmExp, onChanged: settings.setOsmExp),
           if (settings.osmExp || test) ...[
-            _choice<OsmSignalMode>(context, indent: true, title: tr('路口 E2E 切換', 'Which junctions'), help: _helpOsmSignalMode,
-              value: settings.osmSignalMode, options: [for (final m in OsmSignalMode.values) (m, m.label)],
-              short: (v) => v.short, onChanged: settings.setOsmSignalMode),
-            if (settings.osmSignalMode.enabled || test)
-              _choice<String>(context, indent: true, title: tr('切換距離', 'Switch distance'), help: _helpOsmEnterDist,
-                value: settings.osmEnterDist, options: _osmDistOptions,
-                short: (v) => switch (v) { 'short' => '40～160 m', 'long' => tr('依車速', 'By speed'), _ => '50～170 m' },
-                onChanged: settings.setOsmEnterDist),
-            _choice<String>(context, indent: true, title: tr('彎道提前 E2E 距離', 'E2E before curves'), help: _helpOsmCurve,
-              value: settings.osmCurveDist, options: _osmCurveDistOptions,
-              short: (v) => switch (v) { 'short' => tr('短', 'Short'), 'mid' => tr('中', 'Medium'), 'long' => tr('長', 'Long'), _ => tr('關閉', 'Off') },
-              onChanged: settings.setOsmCurveDist),
             _roadDataOpt(),
           ],
           _Section(tr('相機辨識（3D 道路畫面用）', 'Camera detection (for the 3D road view)')),
@@ -1816,7 +1688,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
           // 背景執行：懸浮窗開啟時一定保持連線，狀態列寫原因
           _switch(icon: const Icon(Icons.play_circle_outline), title: tr('背景執行', 'Run in background'),
             status: settings.floatWindow || settings.osmExp
-                ? tr('懸浮窗或路口 E2E 開啟中：離開 APP 一定保持連線', 'Floating window or junction E2E is on: always stays connected')
+                ? tr('懸浮窗或前方號誌提示開啟中：離開 APP 一定保持連線', 'Floating window or signal hints are on: always stays connected')
                 : tr('離開 APP 時保留連線與語音', 'Keep the connection and voice after leaving the app'),
             help: _helpBackground, value: settings.backgroundRun, onChanged: settings.setBackgroundRun),
           _switch(icon: const Icon(Icons.gps_fixed), title: tr('啟用懸浮窗', 'Enable floating window'), help: _helpFloat,
@@ -1890,8 +1762,8 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
                 }),
             ])),
           // OSM 判定記錄：選幾次打包成 zip 分享
-          _Opt(icon: const Icon(Icons.route_outlined), title: tr('OSM 判定記錄', 'Junction E2E logs'), help: _helpOsmLog,
-            status: _osmLogResult.value ?? tr('路口 E2E 每次執行的判斷記錄', 'What junction E2E decided on each run'),
+          _Opt(icon: const Icon(Icons.route_outlined), title: tr('OSM 判定記錄', 'Signal hint logs'), help: _helpOsmLog,
+            status: _osmLogResult.value ?? tr('前方號誌提示每次執行的記錄', 'What the signal hints found on each run'),
             below: OutlinedButton.icon(icon: const Icon(Icons.share, size: 18), label: Text(tr('分享 OSM 記錄', 'Share logs')),
               onPressed: () => unawaited(_shareOsmLogs(context)))),
           // ── 關於（v2.0.9；連點三下顯示 / 隱藏開發者選項）──

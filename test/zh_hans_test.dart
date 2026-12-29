@@ -32,7 +32,7 @@ final _notShown = <String, RegExp?>{
   'lib/selfdrive/ui/op_look.dart': RegExp('質感|簡約|夜間道路主視覺|方塊按鈕'), // label / short / desc 用 tr
   'lib/selfdrive/ui/ui_palette.dart': RegExp(r'^[^，。]{2,8}$'), // 配色名稱（name 用 tr）
   // 以下只寫進 log
-  'lib/app.dart': RegExp(r'^(懸浮窗|動態E2E模式-OSM判定|App 結束)$'),
+  'lib/app.dart': RegExp(r'^(懸浮窗|前方號誌提示|App 結束)$'),
   'lib/selfdrive/ui/ui_state.dart': RegExp('看不出有沒有前車'),
   'lib/services/map_roads.dart': RegExp('^(地圖檔不完整|不是 PMTiles v3|不支援的壓縮格式|圖磚格式錯誤)'),
   'lib/services/app_log.dart': RegExp('jank|prev exit|codec'),

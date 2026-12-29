@@ -1,5 +1,5 @@
 // 離線地圖的地區：下載 / 更新 / 刪除（顯示設定「行車畫面 → 離線地圖」與行車畫面的地圖共用）；
-// 路口資料（路口 E2E 用）的地區也用同一個畫面（showRoadRegions）
+// 路口資料（前方號誌提示用）的地區也用同一個畫面（showRoadRegions）
 import 'dart:async';
 
 import 'package:flutter/material.dart';

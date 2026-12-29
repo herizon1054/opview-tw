@@ -7,8 +7,6 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opview/services/osm/osm_curve.dart';
 import 'package:opview/services/osm/osm_roads.dart';
-import 'package:opview/services/viewer_settings.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 const _lat0 = 24.0, _lon0 = 121.5, _ky = 110540.0;
 final _kxAt = 111320.0 * math.cos(_lat0 * math.pi / 180);
@@ -458,26 +456,6 @@ void main() {
       final s = firstOn('short'), m = firstOn('mid'), l = firstOn('long');
       expect(s, lessThan(m));
       expect(m, lessThan(l));
-    });
-    test('設定：預設關閉、會保存、不認得的值當關閉', () async {
-      TestWidgetsFlutterBinding.ensureInitialized();
-      Future<ViewerSettings> load(Map<String, Object> init) async {
-        SharedPreferences.setMockInitialValues(init);
-        final a = ViewerSettings();
-        await a.load();
-        addTearDown(a.dispose);
-        return a;
-      }
-      expect((await load({'viewer_osm_curve_dist': 'xx'})).osmCurveDist, 'off');
-      final cur = await load({});
-      expect(cur.osmCurveDist, 'off');
-      cur.setOsmCurveDist('long');
-      final again = ViewerSettings();
-      addTearDown(again.dispose);
-      await again.load();
-      expect(again.osmCurveDist, 'long');
-      cur.setOsmCurveDist('xx'); // 不認得的值不存
-      expect(cur.osmCurveDist, 'long');
     });
   });
 }
