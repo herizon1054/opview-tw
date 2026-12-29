@@ -140,15 +140,13 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   // 2026-11-24（v2.0.14，依使用者：語音都必須能在背景使用）：原本只看起步提醒，
   // 只開近距離警示 / 巡航解除時，離開 App 就斷線、不會響。
   // 懸浮窗（2026-12-10）開啟時也保持連線：離開 App 後狙擊鏡要有前車 / 停等資料
-  // 前方號誌提示開啟時也保持連線：回到 opview 時距離是接續的
   bool get _wantBackground => !_onHome &&
-      ((_settings.backgroundRun && backgroundSoundWanted(_settings)) || _settings.floatWindow || _settings.osmExp);
+      ((_settings.backgroundRun && backgroundSoundWanted(_settings)) || _settings.floatWindow);
 
   /// 背景保持連線的原因（log 用）
   List<String> get _backgroundReasons => [
     if (_settings.backgroundRun) ...backgroundSoundList(_settings),
     if (_settings.floatWindow) '懸浮窗',
-    if (_settings.osmExp) '前方號誌提示',
   ];
 
   /// 懸浮窗：設定開啟且在 opview 畫面才要求 Android 端在離開 App 時顯示（見 float_window.dart）

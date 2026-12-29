@@ -28,11 +28,11 @@ final _notShown = <String, RegExp?>{
   'lib/services/assistant/local_commands.dart': null, // 語音關鍵字；輸出經過 _out / _poi
   'lib/selfdrive/ui/settings/language_picker.dart': RegExp('繁體中文|简体中文|語言 / Language'), // 語言名稱用該語言寫
   'lib/selfdrive/ui/settings/viewer_settings_dialog.dart': // SettingsPage 的標題（title 用 tr）、語言名稱
-      RegExp(r'^(行車畫面|行車提醒|駕駛輔助|開啟或離開 APP|AI 語音助理|語言、帳號與工具|简体中文 / 繁體中文 / English)$'),
+      RegExp(r'^(行車畫面|行車提醒|開啟或離開 APP|AI 語音助理|語言、帳號與工具|简体中文 / 繁體中文 / English)$'),
   'lib/selfdrive/ui/op_look.dart': RegExp('質感|簡約|夜間道路主視覺|方塊按鈕'), // label / short / desc 用 tr
   'lib/selfdrive/ui/ui_palette.dart': RegExp(r'^[^，。]{2,8}$'), // 配色名稱（name 用 tr）
   // 以下只寫進 log
-  'lib/app.dart': RegExp(r'^(懸浮窗|前方號誌提示|App 結束)$'),
+  'lib/app.dart': RegExp(r'^(懸浮窗|App 結束)$'),
   'lib/selfdrive/ui/ui_state.dart': RegExp('看不出有沒有前車'),
   'lib/services/map_roads.dart': RegExp('^(地圖檔不完整|不是 PMTiles v3|不支援的壓縮格式|圖磚格式錯誤)'),
   'lib/services/app_log.dart': RegExp('jank|prev exit|codec'),

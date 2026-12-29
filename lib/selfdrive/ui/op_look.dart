@@ -214,7 +214,7 @@ class OpPanel extends StatelessWidget {
 }
 
 /// 圓角方塊圖示：糖果色 = 第 [index] 組實心漸層＋白色圖示；其他配色 = 深色描邊方塊＋淺色圖示。
-/// [accent] 指定時（例如駕駛輔助的警示琥珀色）一律用該顏色描邊與圖示
+/// [accent] 指定時一律用該顏色描邊與圖示
 class OpTile extends StatelessWidget {
   final IconData icon;
   final int index;

@@ -16,7 +16,6 @@
 - **橫向 HUD**：吉米、樣式1、樣式2、樣式3、混合（行車畫面和地圖並排，可左右交換）。
 - **3D 道路畫面**：用手機辨識周圍車輛，畫成三線道 3D 模型（Android）。
 - **離線地圖**：直向畫面下方顯示地圖，跟著車子移動，下載所在地區後不需要網路（Android）。目前有台灣、日本、韓國、香港、中國大陸、澳洲、紐西蘭、英國、西班牙、葡萄牙、加拿大（分省）、美國（分州）。地圖資料 © OpenStreetMap contributors。連線時車輛位置用 EKF（手機 GPS＋comma 車速與轉向）並貼到道路上，隧道裡照車速往前（只有 opview-cn 分支）。
-- **前方號誌提示**（只有 opview-cn 分支）：道路畫面顯示前方號誌、平交道的距離，預設關閉。只有顯示，不送指令；E2E 由 comma 端自己判斷。需要路口資料，見 [說明](docs/opview-cn_zh-TW.md)。資料 © OpenStreetMap contributors、Overture Maps Foundation。
 - **行車提醒**：前車起步、綠燈起步、停等計時、近距離警示、巡航解除提示。提醒聲可選 Google 語音或提示音。
 - **AI 語音助理**：語音截圖、錄影，查車速、天氣、所在道路，或打開 Google 地圖找附近地點。其他問題由 Gemini 回答，需自備免費金鑰。
 - **離開 APP 時**：背景保留連線與提醒聲，也可顯示懸浮窗，看前車距離與停等狀態。
@@ -99,7 +98,6 @@ opview shows [openpilot](https://github.com/commaai/openpilot)'s driving view li
 - **Landscape HUD:** Jimmy, Style 1, Style 2, Style 3 and Split (camera and map side by side, sides can be swapped).
 - **3D road view:** detects nearby vehicles on the phone and draws them on a three-lane 3D road (Android).
 - **Offline map:** a map below the video in portrait that follows the car. Download your region once, no internet needed after that (Android). Available now: Taiwan, Japan, South Korea, Hong Kong, mainland China, Australia, New Zealand, the United Kingdom, Spain, Portugal, Canada (by province) and the United States (by state). Map data © OpenStreetMap contributors. While connected, the car position uses the EKF (phone GPS + comma speed and yaw), snaps to the road and keeps moving in tunnels (opview-cn branch only).
-- **Signals ahead** (opview-cn branch only): shows the distance to traffic signals and rail crossings on the road view, off by default. Display only, nothing is sent to comma; switching to E2E is decided on comma itself. Needs junction data, see the [notes](docs/opview-cn_zh-TW.md) (in Chinese). Data © OpenStreetMap contributors, Overture Maps Foundation.
 - **Driving alerts:** lead car moving, green light, stop timer, close-range warning and cruise disengaged, with Google voice or a tone.
 - **AI voice assistant:** take screenshots, record, ask for speed, weather or the current road, or find nearby places in Google Maps. Gemini answers other questions with your own free API key.
 - **Outside the app:** keeps the connection and alert sounds in the background, with an optional floating window.

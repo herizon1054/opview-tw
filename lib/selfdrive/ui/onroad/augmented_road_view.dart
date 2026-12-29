@@ -16,8 +16,6 @@ import 'throttled_hud.dart';
 import 'event_marquee.dart';
 import 'stop_go_overlay.dart';
 import 'experimental_badge.dart';
-import 'package:opview/services/osm/osm_exp_service.dart';
-import 'osm_exp_badge.dart';
 import 'package:opview/services/stop_go_alerts.dart';
 import 'blindspot_glow.dart';
 import 'vehicle_details.dart';
@@ -89,7 +87,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   late bool _showRail;
   bool _showDetails = false;
   Timer? _freshnessTimer;
-  /// 切到背景時驅動前方號誌提示：背景不會 build，_syncDetection 平常只在 build 呼叫 → 每 500 ms 由這裡呼叫
+  /// 切到背景時停止 3D 辨識：背景不會 build，_syncDetection 平常只在 build 呼叫 → 每 500 ms 由這裡呼叫
   Timer? _bgSyncTimer;
   // -- 自動進入全螢幕（顯示設定）--
   // 連線（false→true）或剛開啟此設定時排程；畫面資料開始更新後倒數 3 秒收起側欄。
@@ -214,7 +212,6 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     if (!widget.pip) {
       _removeDetectListeners();
       ObjectDetectionService.instance.ensure(false); // 停止車型辨識
-      OsmExpService.instance.ensure(false); // 停止前方號誌提示
       ObjectDetectionService.instance.monitor3d(false);
     }
     super.dispose();
@@ -407,8 +404,6 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     svc.ensure(want, enabled: s?.objectDetection ?? false, state: widget.uiState, track: _videoTrack,
         accel: s?.detectorAccel, mode: s?.detectorMode, model: s?.detectorModel, signals: true); // 紅綠燈路口偵測：一律開啟（2026-11-24 依使用者，不再有顯示設定）
     svc.monitor3d(model3d); // 3D 畫面顯示中：監看每格繪製時間
-    // 前方號誌提示：連上 comma 就執行（不需要道路畫面）
-    OsmExpService.instance.ensure((s?.osmExp ?? false) && widget.uiState.isConnected, ui: widget.uiState);
   }
 
   MediaStreamTrack? _videoTrack() {
@@ -689,14 +684,8 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
         // 上方警示列出現時一起往下讓位（2026-11-13：原本資訊框與起步提醒圈都貼右上角 12 dp，會疊在一起）
         final rightBelow = expShown ? expTop + expSize + 8 : null;
         final detailed = widget.settings?.layout == ViewerLayout.detailed;
-        // 前方號誌提示的「號誌 85 m」：直向在左側中上，橫向在實驗模式圖示的位置下方；
-        // 橫向和車輛資訊框、起步提醒圈同一側 → 開著時一律讓出它的位置（和 newmain 不同：newmain 詳細介面會疊在一起）
-        final osmBadge = !widget.pip && !_stale && !spDebug && (widget.settings?.osmExp ?? false);
-        final osmScale = portrait ? 1.0 : (scale * 1.6).clamp(1.0, 1.4).toDouble();
-        final osmTop = portrait ? (screenH - 2 * borderSize) * .35 + expSize / 2 + 8 : expTop + expSize + 8;
-        final osmBelow = osmBadge && !portrait ? osmTop + OsmExpBadge.heightOf(osmScale, 1) + 8 : 0.0;
-        final detailsTop = [rightBelow ?? (stacked ? 12.0 : _rightTop), bannerOn ? bannerBottom + 6 : 0.0, osmBelow].reduce(max);
-        final stopGoMinTop = detailed ? detailsTop + VehicleDetails.height + 8 : max(rightBelow ?? 0.0, osmBelow);
+        final detailsTop = max(rightBelow ?? (stacked ? 12.0 : _rightTop), bannerOn ? bannerBottom + 6 : 0.0);
+        final stopGoMinTop = detailed ? detailsTop + VehicleDetails.height + 8 : rightBelow ?? 0.0;
 
         // recompute transform only when inputs change
         final transform = _getTransform(screenW, screenH);
@@ -790,9 +779,6 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                         // 實驗模式圖示：道路畫面右上角（comma 在實驗模式、或正在要求 E2E 才出現）
                         if (expShown)
                           Positioned(top: expTop, right: 12, child: ExperimentalBadge(size: expSize)),
-                        if (osmBadge)
-                          Positioned(top: osmTop, left: portrait ? 12 : null, right: portrait ? null : 12,
-                            child: OsmExpBadge(scale: osmScale, alignEnd: !portrait)),
                       ],
                     ),
                   ),

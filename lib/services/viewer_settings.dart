@@ -71,9 +71,6 @@ class ViewerSettings extends ChangeNotifier {
   bool floatStopGo = true;
   /// 瞄準鏡中間的圖示：car 原本小車（預設）/ pig 豬 / sheep 羊 / chicken 雞
   String floatIcon = 'car';
-  // 前方號誌提示：手機 GPS＋OSM 路口資料；見 OsmExpService。預設關閉
-  // 2026-12-29：不再送指令給 comma（原「動態E2E模式-OSM判定」），設定值沿用同一個 key
-  bool osmExp = false;
   bool rainbowPath = false; // 彩虹模式：儀表介面的行駛路徑改為流動彩虹色
   bool hideHudCard = false; // 儀表介面不顯示儀表卡片
   bool mapEnabled = false; // 直向：下方空白處顯示離線地圖（2026-12-24，offline_map_view.dart）
@@ -133,7 +130,6 @@ class ViewerSettings extends ChangeNotifier {
     floatOpacity = (prefs.getDouble('viewer_float_opacity') ?? .9).clamp(.3, 1.0).toDouble();
     floatStopGo = prefs.getBool('viewer_float_stop_go') ?? true;
     floatIcon = _floatIconOf(prefs.getString('viewer_float_icon'));
-    osmExp = prefs.getBool('viewer_osm_exp') ?? false;
     rainbowPath = prefs.getBool('viewer_rainbow_path') ?? false;
     hideHudCard = prefs.getBool('viewer_hide_hud_card') ?? false;
     mapEnabled = prefs.getBool('viewer_map') ?? false;
@@ -197,9 +193,6 @@ class ViewerSettings extends ChangeNotifier {
   }
   void setHideHudCard(bool value) {
     hideHudCard = value; _prefs?.setBool('viewer_hide_hud_card', value); notifyListeners();
-  }
-  void setOsmExp(bool value) {
-    osmExp = value; _prefs?.setBool('viewer_osm_exp', value); notifyListeners();
   }
   void setMapEnabled(bool value) {
     mapEnabled = value; _prefs?.setBool('viewer_map', value); notifyListeners();

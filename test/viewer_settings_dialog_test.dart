@@ -154,4 +154,16 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     settings.dispose();
   });
+
+  testWidgets('no driving-assist page; camera detection is under "3D 與效能"', (tester) async {
+    final settings = await open(tester, const Size(390, 844));
+    expect(find.text('駕駛輔助'), findsNothing);
+    await open(tester, const Size(390, 844), page: SettingsPage.display, use: settings);
+    for (final t in ['3D 與效能', '辨識模型', '辨識硬體', '辨識性能']) {
+      await tester.scrollUntilVisible(find.text(t), 80, scrollable: find.byType(Scrollable).first);
+      expect(find.text(t), findsOneWidget, reason: t);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    settings.dispose();
+  });
 }

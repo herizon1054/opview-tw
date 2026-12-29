@@ -3,6 +3,9 @@
 //   （osm_mapd，dp1.0_osm / dp1.0_acm「動態 E2E（OSM）」）。背景相機號誌偵測、彎道判斷也不再啟動。
 //   原本移植自 opview-tw newmain（d2bca3b，2026-12-28）「動態E2E模式-OSM判定」；檔名與設定的 key 沿用。
 //
+//   2026-12-29 第二次（依使用者「駕駛輔助整個刪掉」）：前方號誌提示的開關和畫面都拿掉，App 只用地圖的車輛位置（ensureMap）；
+//   ensure() 的提示流程只剩測試在用，之後要整理可以刪
+//
 //   1. 手機 GPS（bestForNavigation、1 秒一次、精度 25 m 內）＋航向，和 comma 車速 / 角速度融合（vehicle_ekf.dart），
 //      比對 OSM 道路資料（road_tiles.dart 依位置讀一格）→ 在哪一條路、往哪個方向
 //   2. 沿這條路往前 300 m 找號誌（路口號誌、行人穿越號誌、平交道）
