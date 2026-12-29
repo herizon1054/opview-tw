@@ -46,8 +46,7 @@ List<Uri> ephemerisUrls(DateTime now) {
       for (final k in ['S', 'R'])
         Uri.parse('https://igs.bkg.bund.de/root_ftp/IGS/BRDC/$y/$d/BRDC00WRD_${k}_$y${d}0000_01D_MN.rnx.gz'),
     for (final (y, d) in days)
-      for (final b in ['https://noaa-cors-pds.s3.amazonaws.com', 'https://geodesy.noaa.gov/corsdata'])
-        Uri.parse('$b/rinex/$y/$d/brdc${d}0.${y.substring(2)}n.gz'),
+      Uri.parse('https://noaa-cors-pds.s3.amazonaws.com/rinex/$y/$d/brdc${d}0.${y.substring(2)}n.gz'),
   ];
 }
 
