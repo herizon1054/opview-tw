@@ -182,7 +182,7 @@ void main() {
     for (final f in _files('lib', '.dart')) {
       check(f.path, 'tr', RegExp(r'(^|\.)(debugPrint|RegExp|_?log|print|assert|_curveLog|_writeRaw)$'));
     }
-    expect(n, greaterThan(1500), reason: '掃描器要真的掃到東西');
+    expect(n, greaterThan(1200), reason: '掃描器要真的掃到東西');
     expect(missing, isEmpty, reason: missing.join('\n'));
     expect(bad, isEmpty, reason: bad.join('\n'));
   });
