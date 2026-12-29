@@ -156,22 +156,11 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
   void _addDetectListeners() {
     ObjectDetectionService.instance.fallback.addListener(_onDetectFallback);
     ObjectDetectionService.instance.downgrade.addListener(_onDetectDowngrade);
-    OsmExpService.instance.state.addListener(_onOsmExp);
-    _onOsmExp();
   }
 
   void _removeDetectListeners() {
     ObjectDetectionService.instance.fallback.removeListener(_onDetectFallback);
     ObjectDetectionService.instance.downgrade.removeListener(_onDetectDowngrade);
-    OsmExpService.instance.state.removeListener(_onOsmExp);
-  }
-
-  /// 動態E2E模式-OSM判定要不要 comma 切實驗模式 → UIState.osmE2E（右上角實驗模式符號，2026-12-18）
-  void _onOsmExp() {
-    final want = (widget.settings?.osmExp ?? false) && OsmExpService.instance.state.value.wantsE2E;
-    if (want == widget.uiState.osmE2E) return;
-    widget.uiState.osmE2E = want;
-    if (mounted) setState(() {});
   }
 
   /// 辨識性能太慢：自動降一級（最高 → 高 → 中 → 低）並提示
@@ -232,7 +221,6 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
       ObjectDetectionService.instance.ensure(false); // 停止車型辨識
       ObjectDetectionService.instance.monitor3d(false);
       OsmExpService.instance.ensure(false); // 停止 動態E2E模式-OSM判定
-      widget.uiState.osmE2E = false;
     }
     super.dispose();
   }
@@ -451,22 +439,14 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     final model3d = _model3d && _appVisible;
     final want = model3d && s != null && !_stale && widget.videoRenderer != null;
     final svc = ObjectDetectionService.instance;
-    // 背景號誌偵測（2026-12-08）：3D 道路畫面沒開、OSM 實驗模式需要相機時（前方 200 m 有號誌、或上下重疊），只偵測號誌框
-    // （固定寬畫幅推論 2 次、Lite1 太慢退 Lite0；不畫 3D、不改任何顯示設定；見 object_detection.dart _signalOnly）
-    final bg = !model3d && (s?.osmExp ?? false) && OsmExpService.instance.wantsCamera;
-    if (bg) {
-      svc.ensure(s != null && !_stale && widget.videoRenderer != null, signalOnly: true, state: widget.uiState,
-          track: _videoTrack, accel: s?.detectorAccel);
-    } else {
-      svc.ensure(want, enabled: s?.objectDetection ?? false, state: widget.uiState, track: _videoTrack,
-          accel: s?.detectorAccel, mode: s?.detectorMode, model: s?.detectorModel, signals: true); // 紅綠燈路口偵測：一律開啟（2026-11-24 依使用者，不再有顯示設定）
-    }
+    // 2026-12-29：背景號誌偵測只為了 E2E 判斷，手機不再控制 E2E，拿掉
+    svc.ensure(want, enabled: s?.objectDetection ?? false, state: widget.uiState, track: _videoTrack,
+        accel: s?.detectorAccel, mode: s?.detectorMode, model: s?.detectorModel, signals: true); // 紅綠燈路口偵測：一律開啟（2026-11-24 依使用者，不再有顯示設定）
     svc.monitor3d(model3d); // 3D 畫面顯示中：監看每格繪製時間
-    // 動態E2E模式-OSM判定（2026-12-08）：連上 comma 就執行（不需要道路畫面）
-    OsmExpService.instance.ensure((s?.osmExp ?? false) && widget.uiState.isConnected, host: widget.opHost?.call(),
-        ui: widget.uiState, osmRepo: s?.osmRepo, enterProfile: s?.osmEnterDist, cameraMode: s?.osmCamera,
-        cameraTolKph: s?.osmCameraTol, cameraVoice: s?.osmCameraVoice, curveDist: s?.osmCurveDist,
-        signalMode: s?.osmSignalMode);
+    // 前方號誌與測速提示：連上 comma 就執行（不需要道路畫面）
+    OsmExpService.instance.ensure((s?.osmExp ?? false) && widget.uiState.isConnected,
+        ui: widget.uiState, osmRepo: s?.osmRepo, cameraMode: s?.osmCamera,
+        cameraTolKph: s?.osmCameraTol, cameraVoice: s?.osmCameraVoice);
   }
 
   MediaStreamTrack? _videoTrack() {

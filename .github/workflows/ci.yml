@@ -52,9 +52,6 @@ jobs:
       # expanded：失敗原因直接印在 log（預設的 GitHub 格式會把錯誤收在可展開的群組裡）
       - run: flutter test --exclude-tags golden --reporter expanded
 
-      # TestFlight 版（不送 OSM 指令給車子）的編譯參數
-      - run: flutter test test/osm_notice_test.dart --dart-define=OPVIEW_OSM_CONTROL=false --reporter expanded
-
   build-android:
     name: 建置 Android APK
     if: ${{ !inputs.ios_only && !inputs.testflight }}
@@ -167,8 +164,6 @@ jobs:
     env:
       IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      # 選用：設成 true 時 TestFlight 版也會送 OSM 指令給車子（退件風險高，見 TESTFLIGHT_zh-TW.md）
-      OPVIEW_OSM_CONTROL: ${{ vars.IOS_OSM_CONTROL || 'false' }}
     steps:
       - uses: actions/checkout@v6
 

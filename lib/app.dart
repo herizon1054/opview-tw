@@ -153,7 +153,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   List<String> get _backgroundReasons => [
     if (_settings.backgroundRun) ...backgroundSoundList(_settings),
     if (_settings.floatWindow) '懸浮窗',
-    if (_settings.osmExp) '動態E2E模式-OSM判定',
+    if (_settings.osmExp) '前方號誌與測速提示',
   ];
 
   /// 懸浮窗：設定開啟且在 opview 畫面才要求 Android 端在離開 App 時顯示（見 float_window.dart）
@@ -280,7 +280,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
         playTdxDropBeep();
       }
     });
-    // 測速照相超速語音（2026-12-16 第五版）：為某支測速點切到 E2E 時播一次（OsmExpService 已避免同一支重播）
+    // 測速照相超速語音（2026-12-16 第五版）：接近某支測速點、車速超過設定時播一次（OsmExpService 已避免同一支重播）
     _spdcamVoiceSub = OsmExpService.instance.spdcamAlerts.listen((a) {
       _markOtherSound();
       _tdxVoice.spokeElsewhere(DateTime.now()); // 算進 TDX 語音播報的間隔

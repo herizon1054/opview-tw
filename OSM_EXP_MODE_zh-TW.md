@@ -1,5 +1,8 @@
 # 動態E2E模式-OSM判定（opview，2026-12-08）
 
+> **2026-12-29 更新：手機控制 E2E 已移除。** E2E 改由 comma 端自己判斷（dp1.0_crazy「動態 E2E（OSM）」，`dragonpilot/selfdrive/osm_mapd/`），
+> opview 不再呼叫 `/api/opview/exp_command`，comma 端也沒有這個端點。opview 只留前方號誌／測速的距離與語音提示。以下保留作歷史紀錄。
+
 手機（opview）用 GPS＋OSM 道路資料判斷「在哪一條路、前方多遠有路口或號誌」，依車速在路口前要求 comma 用 E2E，
 通過路口 10 m 後交回 comma 自己的判斷（sunnypilot `long_blend.py`、dragonpilot AEM）；comma 只照指令切換。2026-12-08 第三版起實際送指令給 comma，並一律記錄（含沒標號誌的路口）；早期的「只收集資料」開關（`OsmExpService.collectOnly`）2026-12-17 已移除。
 設定頁：主開關「動態E2E模式-OSM判定」，子項「路口號誌 E2E 切換距離」（短 / 中 / 長）與「OSM 資料」（檢查更新、更新來源）。

@@ -152,8 +152,8 @@ class UIState extends ChangeNotifier {
   /// comma 的 selfdriveState 有沒有 experimentalMode 欄位（2026-12-05）：
   ///   null = 還沒收到 selfdriveState；false = 新版 upstream（已移除實驗模式，sptest2 等），預測線改照新版畫法。
   bool? selfdriveHasExperimentalField;
-  /// 動態E2E模式-OSM判定目前要 comma 切實驗模式（E2E）（2026-12-18）：OsmExpService 送 'blended' 且 comma 沒有拒收。
-  ///   由 AugmentedRoadView 監聽 OsmExpService.state 寫入；功能關閉、停止或交回 comma 判斷時為 false。
+  /// 右上角 E2E 符號。2026-12-29：手機不再控制 E2E，目前沒有來源、一律 false；
+  /// comma 端判斷的結果（longitudinalPlanExt.osmE2e.active）之後要顯示時寫這裡。
   bool osmE2E = false;
   /// 右上角實驗模式符號要不要亮：只看 OSM 判定（comma 的實驗模式開關已取消，不再依開關顯示）
   bool get e2eBadge => osmE2E;

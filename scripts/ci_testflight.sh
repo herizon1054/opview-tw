@@ -13,14 +13,12 @@ bundle=${IOS_BUNDLE_ID:?沒有設定 IOS_BUNDLE_ID}
 run=${GITHUB_RUN_NUMBER:-0}
 # 同一個版本號每次上傳的 build 都要比之前大：pubspec 的 build 加上 Actions 執行編號，例如 221.250
 base=$(sed -n 's/^version: .*+\([0-9]*\).*/\1/p' pubspec.yaml)
-# OSM 判定送不送指令給車子：TestFlight 預設不送（見 TESTFLIGHT_zh-TW.md 的退件風險）
-control=${OPVIEW_OSM_CONTROL:-false}
 
 do_archive() {
   # 只改 App 自己的 Bundle ID；用 xcodebuild 參數改會連套件的一起改掉，上傳會被拒絕
   sed -i '' "s/PRODUCT_BUNDLE_IDENTIFIER = org.dragonpilot.opview;/PRODUCT_BUNDLE_IDENTIFIER = ${bundle};/" ios/Runner.xcodeproj/project.pbxproj
   flutter build ios --release --no-codesign --config-only \
-    --build-number "${base}.${run}" --dart-define="OPVIEW_OSM_CONTROL=${control}"
+    --build-number "${base}.${run}"
   # 封裝時不需要開發憑證（那會要求團隊先登記一台 iPhone）：先用本機簽章，匯出時才換成發佈憑證
   xcodebuild archive -quiet -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release \
     -destination 'generic/platform=iOS' -archivePath "${archive}" \

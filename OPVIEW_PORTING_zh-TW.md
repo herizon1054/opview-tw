@@ -15,7 +15,7 @@ opview 的 comma 端邏輯集中在一個資料夾，**dplcc、dp0111pre、Candy
 
 | 檔案 | 內容 |
 |---|---|
-| `system/opview/common.py` | opview 開關 `opview_enabled()`；:5088 的 Auto Hold 判斷與回應格式、動態E2E指令解析 |
+| `system/opview/common.py` | opview 開關 `opview_enabled()`；:5088 的 Auto Hold 判斷與回應格式 |
 | `system/opview/stream.py` | service 別名 / 不轉送的 service、精簡 modelV2 與欄位表、opviewTracks / opviewEgpu / opviewAutoHold、主通道訊息組裝 `OpviewOutgoing`、專業模式除錯通道（`OpviewDebugLinkBase` 加上 aiortc 版 `OpviewDebugLinkAiortc`、libdatachannel 版 `OpviewDebugLinkLdc`） |
 | `system/opview/tests/test_opview_shared.py` | 共用模組測試（不需要 aiortc / libdatachannel） |
 
@@ -53,14 +53,14 @@ opview 的 comma 端邏輯集中在一個資料夾，**dplcc、dp0111pre、Candy
 
 | 檔案 | 分支內路徑 | 說明 |
 |---|---|---|
-| `docs/comma_reference/shared/system/opview/common.py` | `system/opview/common.py`（Candy：`openpilot/system/opview/`） | **三個分支同一份**：開關、Auto Hold、動態E2E指令（實驗模式 2026-12-10 移除） |
+| `docs/comma_reference/shared/system/opview/common.py` | `system/opview/common.py`（Candy：`openpilot/system/opview/`） | **三個分支同一份**：開關、Auto Hold（實驗模式 2026-12-10、動態E2E指令 2026-12-29 移除） |
 | `docs/comma_reference/shared/system/opview/stream.py` | `system/opview/stream.py` | **三個分支同一份**：精簡資料、雷達點、eGPU、Auto Hold 欄位、主通道訊息組裝、專業模式除錯通道（aiortc / libdatachannel 兩種） |
 | `docs/comma_reference/shared/system/opview/tests/test_opview_shared.py` | `system/opview/tests/` | 共用模組測試 |
 | `docs/comma_reference/dragonpilot/webrtcd.py` | `system/webrtc/webrtcd.py`（dplcc / dp0111pre 同一份） | aiortc 傳輸層：接共用模組、`bufferedAmount` 壅塞判斷、`opviewDebug` 通道分流 |
 | `docs/comma_reference/dragonpilot/serverd.py` | `dragonpilot/dashy/serverd.py` | dashy :5088：Auto Hold 端點交給 `common.py`；IPv4 + IPv6 雙協定 |
 | `docs/comma_reference/sunnypilot/webrtcd.py` | Candy0707 test `openpilot/system/webrtc/webrtcd.py` | libdatachannel 傳輸層：區網開放、請求轉換、不逾時、不綁定路由、記憶體回收、`send()` 壅塞判斷、`opviewDebug` 通道分流 |
 | `docs/comma_reference/sunnypilot/test_opview.py` | `openpilot/system/webrtc/tests/` | 請求轉換、別名、tdx、bridge_services_in 403、壅塞與節流 |
-| `docs/comma_reference/sunnypilot/opviewd.py` | `openpilot/sunnypilot/opview/opviewd.py` | 沒有 dashy 的分支用的 :5088 服務（車型讀寫；Auto Hold 交給 `common.py`；動態E2E指令發 `opviewIntersection`；雙協定） |
+| `docs/comma_reference/sunnypilot/opviewd.py` | `openpilot/sunnypilot/opview/opviewd.py` | 沒有 dashy 的分支用的 :5088 服務（車型讀寫；Auto Hold 交給 `common.py`；雙協定） |
 | `docs/comma_reference/sunnypilot/test_opviewd.py` | `openpilot/sunnypilot/opview/tests/` | opviewd 測試 |
 | `docs/comma_reference/{dragonpilot,sunnypilot}/loggerd.h`、`process_config.py` | `system/loggerd/`、`system/manager/` | 720p 那一段（4.1）、`opview_enabled()`（3.4） |
 
@@ -444,7 +444,7 @@ data channel 是可靠、有序的，送出佇列沒有上限。網路（例如 
 
 ## 7. :5088 設定服務（E1–E4）
 
-opview 的車型讀寫、Auto Hold 按鈕、動態E2E指令走 `http://<comma>:5088`。Auto Hold 的判斷、回應格式、錯誤訊息都在共用模組 `common.py`（`auto_hold_status`、`handle_auto_hold`），dp serverd 與 sp opviewd 只負責 HTTP。（實驗模式按鈕 2026-12-10 移除）
+opview 的車型讀寫、Auto Hold 按鈕走 `http://<comma>:5088`。Auto Hold 的判斷、回應格式、錯誤訊息都在共用模組 `common.py`（`auto_hold_status`、`handle_auto_hold`），dp serverd 與 sp opviewd 只負責 HTTP。（實驗模式按鈕 2026-12-10 移除）
 - dp：dashy `serverd`，原生就有車型端點；Auto Hold 端點是另外加的（參考檔 `dragonpilot/serverd.py`）。
 - sp：沒有 dashy，用 `opviewd.py`。manager 在 `OpviewEnabled` 時啟動，offroad 也跑。
 
@@ -458,7 +458,7 @@ opview 的車型讀寫、Auto Hold 按鈕、動態E2E指令走 `http://<comma>:5
 
 - **分支判斷**：opview 以 `/api/init` 的 `branch == "sp"` 判斷是 sunnypilot，「OP 設定」按鈕就改開 sunnylink 網頁，而不是 :5088 網頁。所以 sp 的 `/api/init` **刻意不帶** `dp_dev_dashy`。
 - **sp 車型寫入**：寫 `CarPlatformBundle`（`{**car_list[name], "name": name}`），與設定 → 車輛 → 車型選擇相同，下次發動生效。
-- **實驗模式（2026-12-10 移除）**：opview 拿掉實驗模式切換按鈕，`/api/experimental_mode` 與 `common.py` 的實驗模式函式一併移除。分支若還留著舊端點也無妨（opview 不再呼叫）。E2E 改由「動態E2E模式-OSM判定」的 `/api/opview/exp_command` 自動切換。
+- **實驗模式（2026-12-10 移除）**：opview 拿掉實驗模式切換按鈕，`/api/experimental_mode` 與 `common.py` 的實驗模式函式一併移除。分支若還留著舊端點也無妨（opview 不再呼叫）。2026-12-29：手機控制 E2E 的 `/api/opview/exp_command` 也移除，E2E 改由 comma 端自己判斷。
 - **錯誤訊息**：回應的 `error` 字串 opview 會直接顯示給使用者，請寫中文。
 - **opview 端的保險**：串流連線中，POST 回應的值與要求不同時，opview 最多等 1.5 秒看 `selfdriveState.experimentalMode`，已經切換就算成功（2026-11-30，實車曾出現回應相反但實際已切換）。
 

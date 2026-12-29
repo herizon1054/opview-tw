@@ -2,7 +2,7 @@
 //
 // 全螢幕。主頁：8 個分類（名稱 19、副標題 14，副標題只寫目前狀態；2026-12-11 拿掉快速開關）。
 // 分類（照用途，不照程式模組）：
-//   畫面 → 行車提醒（含停等與起步、說話速度）→ 駕駛輔助（會控制車：OSM 判定、相機辨識、自動煞車維持按鈕）
+//   畫面 → 行車提醒（含停等與起步、說話速度）→ 駕駛輔助（前方號誌與測速提示、相機辨識、自動煞車維持按鈕）
 //   → 路況與停車 → 當啟動或離開APP時（自動進入、懸浮窗、背景執行）→ 語音助理 → Line通知顯示 → 帳號與工具（金鑰、更新、紀錄、關於）
 //   （2026-12-25 依使用者：「通知與啟動」改名「Line通知顯示」，「打開 App 時」兩項移到「當離開 App 時」並改名「當啟動或離開APP時」）
 // 子頁在同一個畫面切換；系統返回鍵在子頁回主頁。
@@ -39,7 +39,6 @@ import 'package:opview/services/tdx/tdx_traffic_service.dart';
 import 'package:opview/services/osm/osm_cameras.dart' show camTolOff;
 import 'package:opview/services/osm/osm_update.dart';
 import 'package:opview/services/osm/osm_exp_service.dart';
-import 'package:opview/services/osm/osm_signal_mode.dart';
 import 'package:opview/services/osm/osm_exp_log.dart';
 import 'package:opview/services/parking/parking_config.dart';
 import 'package:opview/services/line_notifications.dart';
@@ -256,134 +255,13 @@ const _helpObjectDetection = '道路畫面改成三線道 3D 模型。周圍車�
     '・夜間、逆光、被遮住的車輛可能認不出來\n'
     '・會增加手機耗電與發熱，可在「駕駛輔助 → 辨識硬體」改用 NPU 或 GPU 分擔\n'
     '・裝置性能不足時自動關閉並切回道路畫面，狀態列顯示原因（條件見【自動關閉】）';
-const _helpOsmSignalMode = '號誌、平交道、路口要不要切 E2E。測速照相、彎道照各自的設定。\n\n'
-    '【三種模式】\n'
-    '・關閉：號誌、平交道、路口都不切，也不為路口開相機\n'
-    '・號誌、平交道、路口偵測（預設）：有號誌的路口和平交道照距離切；沒標號誌的路口要相機看到號誌才切\n'
-    '・全部路口（不用相機）：所有路口都照距離切，不開相機；市區巷口也算，E2E 會開得比較久\n\n'
-    '【全部路口的例外】\n'
-    '・國道交流道匯入點不算路口\n'
-    '・高架 / 平面分不出哪一層時，不算沒標號誌的路口\n'
-    '・高架 / 平行道路 70 km/h 以上沒有相機確認，不切';
-
-const _helpOsmNotice = '用手機 GPS 和 OpenStreetMap 資料，提示前方的號誌、平交道、彎道與測速照相。\n\n'
+const _helpOsmNotice = '用手機 GPS 和 OpenStreetMap 資料，提示前方的號誌、平交道與測速照相。\n\n'
     '【說明】\n'
     '・畫面顯示種類和距離；測速照相可以用語音提醒\n'
     '・只有提示，不會送任何指令給車子或 comma\n'
+    '・E2E 切換由 comma 端自己判斷（comma 的「OSM/E2E」設定），和這裡無關\n'
+    '・超速容許值：車速超過「測速點速限 ＋ 容許值」才播語音；選「不管車速都提醒」時一律播\n'
     '・資料可能過期或有誤，請以現場號誌與標誌為準';
-const _helpOsmExp = '接近有號誌的路口時切到 E2E，過路口 10 m 交回 comma 自己判斷。\n\n'
-    '【判斷】\n'
-    '・GPS＋OSM 道路資料判斷所在道路，往前找 300 m\n'
-    '・目標：路口號誌、行人穿越號誌、平交道\n'
-    '・沒標號誌的路口：相機看到號誌兩次才算（背景偵測分數 0.3 以上就算看到）\n'
-    '・可改成關閉或全部路口，見「路口E2E切換」\n'
-    '・切換距離見「路口E2E切換距離」\n'
-    '・80 km/h 以上不切（省道號誌 90 km/h）\n\n'
-    '【高架 / 平行道路】\n'
-    '・先沿用原本的道路判斷\n'
-    '・分不出來：70 km/h 以下照距離切，以上要相機確認\n\n'
-    '【相機】\n'
-    '・只在需要時於背景偵測號誌，不用開 3D 畫面\n'
-    '・只看畫面中央地平線以上；Lite1 太慢改用 Lite0\n'
-    '・依車速提早開始偵測：切換距離＋車速×（辨識延遲＋啟動約 2 秒），200–300 m；確認時路口最遠 130–160 m\n\n'
-    '【comma 端】\n'
-    '・需要支援的分支；舊分支不會有任何改變\n'
-    '・1.5 秒沒收到指令 → 回到 comma 自己判斷\n\n'
-    '【畫面】\n'
-    '・左上顯示「號誌 85 m」：藍點 = comma 已收到，橘框 = 正在要求 E2E\n\n'
-    '【背景】\n'
-    '・切到其他 App 或關閉螢幕時照常判斷、照常切換 E2E（保持連線，通知列顯示「opview 背景執行中」）\n'
-    '・背景一律用小模型只偵測號誌（開了 3D 道路畫面也一樣），回到 opview 自動恢復\n\n'
-    '【記錄】\n'
-    '・存在 Android/data/org.dragonpilot.opview/files/osm_logs/（保留 3 天）\n'
-    '・檔名就是開始時間，例 20261216-113000.jsonl\n'
-    '・分享：帳號與工具 →「OSM 判定記錄」';
-
-const _helpOsmEnterDist = '離有號誌的路口多遠開始切到 E2E。選項只列基本距離，短、中實際還會加上延遲距離和最小距離。\n\n'
-    '【延遲距離】三段都有\n'
-    '車速 × 約 1.35 秒：確認 0.5 秒、判斷 0.1 秒、送指令到 comma（實測）、comma 開始減速約 0.6 秒，和彎道同一套。'
-    '進入確認實際只要連續 0.25 秒（2026-12-25 起），所以會比下面的距離再早一點送出\n\n'
-    '【短、中：40 km/h ～ 90 km/h 依車速插值，再加延遲距離】\n'
-    '・短：40 m ～ 160 m\n'
-    '・中（預設）：50 m ～ 170 m\n'
-    '・40 以下、90 以上用兩端的距離\n\n'
-    '【短、中的最小距離】中低速不會太近\n'
-    '車速 × 1 秒 ＋ 停下來的距離（短 1.5、中 1.2 m/s²）＋ 停止線 10 m，最多短 100 m、中 110 m，和上面的距離取大的再加延遲距離。'
-    'OSM 號誌點多半畫在路口中心，停止線大約還在前面 10 m；號誌點明顯畫在路口中心前面時不加這 10 m\n'
-    '・短：40 km/h 共約 77 m、50 km/h 約 107 m、60 km/h 約 123 m\n'
-    '・中：40 km/h 共約 88 m、50 km/h 約 123 m、60 km/h 約 133 m\n'
-    '・65 km/h 以上照上面的表\n\n'
-    '【長：依車速計算】\n'
-    '延遲距離 ＋ 車速 × 1 秒 ＋ 以 1.0 m/s² 停下來的距離\n'
-    '・至少和中一樣，最多 300 m（前方只找 300 m 內的號誌）\n'
-    '・30 km/h 約 61 m、50 km/h 約 129 m、60 km/h 約 178 m、70 km/h 約 235 m、80 km/h 約 299 m\n\n'
-    '【注意】\n'
-    '・已經過了的號誌、路口不會再切 E2E（切了的會維持到過 10 m，交回時仍要連續 0.5 秒）';
-
-const _helpOsmCamera = '前方有測速照相、而且車速超過它的速限時，提前切到 E2E，通過測速點 3 秒後交回。\n\n'
-    '【提前距離（依車速和速限動態計算）】\n'
-    '車速 × 2 秒（opview 和 comma 的反應延遲）＋ 減到速限的距離（舒適減速 0.8 m/s²）＋ 速限車速 × 1 秒\n'
-    '・國道速限 100：105 km/h 約 136 m、110 約 190 m、120 約 307 m、130 約 433 m\n'
-    '・一般道路速限 60：70 km/h 約 118 m、80 約 196 m\n'
-    '・上限：國道 / 快速道路 600 m、一般道路 300 m（測速告示牌的距離）\n\n'
-    '【離開距離】\n'
-    '・通過測速點後車速 × 3 秒（100 km/h 約 83 m，至少 10 m）\n\n'
-    '【規則】\n'
-    '・沒超速不切；切了之後一定要通過測速點才交回（減速到速限以下、停下來都維持）\n'
-    '・切的時候語音提示「前方測速照相，限速 X 公里，您已超速，請調整巡航車速」，同一支只播一次；比速限高超過 40 km/h 時不播\n'
-    '・區間測速：區間內超速就切，降到速限 −3 以下交回，區間終點後 3 秒交回\n'
-    '・和路口號誌一起運作，任一個要 E2E 就切\n'
-    '・測速資料每天更新（約數百 KB），關閉時不下載\n'
-    '・資料沒寫速限的測速點（OSM 來源），用那條路的速限；路也沒標就不切\n'
-    '・高架和底下平面道路重疊的地方，只算自己這一層的測速點\n\n'
-    '【注意】\n'
-    '・E2E 不會照測速速限減速，實際怎麼減速看模型\n'
-    '・車速用 comma 的實際車速，儀表通常顯示高 2–5%\n'
-    '・前方 700 m 內有測速照相時，道路畫面號誌標籤下方顯示「測速」和距離（兩行），要切 E2E 時加橘框';
-
-const _helpOsmCameraTol = '車速超過「測速點速限 ＋ 容許值」才提前切到 E2E。\n\n'
-    '【選項】\n'
-    '・關閉（僅語音通知）：測速照相不切 E2E。不管車速多少，到提前距離就語音提示一次；有超速才會說「您已超速」\n'
-    '  「測速照相超速語音」也關閉時，不會有任何提示\n'
-    '・0：超過速限就切（預設）\n'
-    '・+5 / +10 / +15：可以比速限高這麼多（速限 100 時，105 / 110 / 115 以上才切）\n\n'
-    '【提前距離】\n'
-    '・改成減到「速限 ＋ 容許值」所需的距離，容許值越大，切得越晚、越近\n\n'
-    '【注意】\n'
-    '・車速用 comma 的實際車速，儀表通常顯示高 2–5%';
-
-const _helpOsmCameraVoice = '因為超速提前切到 E2E 的那一刻，語音提示一次：\n'
-    '「前方測速照相，限速 X 公里，您已超速，請調整巡航車速」（X 是測速點的速限）。\n\n'
-    '・同一支測速點只播一次\n'
-    '・車速比速限高超過 40 km/h 時不播\n'
-    '・容許值選「關閉（僅語音通知）」時，不管車速多少都播；沒超速只報測速照相和速限\n'
-    '・關閉 = 靜音：E2E 照樣提前切，只是不播語音';
-
-const _helpOsmCurve = '只在前面的彎需要明顯減速時才切到 E2E，利用 E2E 開得比較慢、比較保守的特性，讓車子進彎前自己慢下來。'
-    '不是每個彎都切，也不會因為前面有彎就提早降速。預設關閉。\n\n'
-    '【什麼時候才切】下面三個條件都成立才切：\n'
-    '・前方 700 m 內有急彎：半徑 200 m 以下，而且整個彎至少轉 6°（濾掉 OSM 畫線的小折點）\n'
-    '・照目前車速過這個彎太快：用地圖半徑預估側向加速度（車速² ÷ 半徑），超過 0.35 g（約 3.43 m/s²）\n'
-    '  （半徑 50 m 約 47 km/h、100 m 約 67 km/h、200 m 約 94 km/h 以上才切）\n'
-    '・離彎的距離已經小於下面的提前距離\n'
-    '一般彎道、車速本來就夠慢的彎、高速公路的緩彎都不會切。'
-    '車速超過 70 km/h 時量彎的距離拉長（90 km/h 以上前後各 50 m），地圖畫線的小折點不會被當成急彎。\n\n'
-    '【提前距離】急彎前多遠切，讓 E2E 有時間慢下來（2026-12-19 改版）。選項只列最遠距離，實際還會加上延遲距離\n'
-    '延遲距離 ＋ 比例 × 預留距離\n'
-    '・延遲距離 = 車速 × 延遲秒數，三段都一樣、另外加：確認 0.5 秒 ＋ 判斷週期 0.1 秒 ＋ 指令送到 comma 的來回時間（實測，約 0.15 秒）'
-    '＋ comma 開始減速約 0.6 秒，合計約 1.35 秒\n'
-    '・預留距離 = 車速 × 1 秒 ＋ 以 0.8 m/s² 減到建議過彎車速的距離'
-    '（建議過彎車速 = √(2.0 ÷ 曲率)，半徑 200 m 約 72 km/h、100 m 約 51 km/h）\n'
-    '・短：預留 0.6 倍，最多 240 m\n'
-    '・中：預留 1 倍，最多 400 m\n'
-    '・長：預留 1.5 倍，最多 600 m\n'
-    '例：90 km/h 進半徑 100 m 的彎，短約 210 m、中約 325 m、長約 470 m 前切（其中約 34 m 是延遲）\n\n'
-    '【注意】\n'
-    '・切到 E2E 後怎麼減速、減多少由模型決定，不是照建議過彎車速控制\n'
-    '・通過彎道最急處 10 m 就交回；上下重疊分不出哪一層時不切\n'
-    '・號誌、測速照相照舊，任一個要 E2E 就切\n'
-    '・道路畫面號誌標籤下方會顯示「彎道」和距離（兩行），要切 E2E 時加橘框';
-
 const _helpOsmData = 'OSM 號誌與道路資料，打開 App 自動更新。\n\n'
     '【自動更新】\n'
     '・每月由 GitHub 產生（來源可按「更新來源」修改）\n'
@@ -515,7 +393,7 @@ const _helpBackground = '切到其他 App 或關閉螢幕時，繼續連線並�
     '・通知列顯示「opview 背景執行中」，按「停止」可結束\n'
     '・耗電與流量和開著畫面相同\n'
     '・小米、OPPO 等手機請把 opview 的省電策略設為「無限制」\n'
-    '・開啟「懸浮窗」或「動態E2E模式-OSM判定」時，不論這裡開不開，離開 App 都會保持連線';
+    '・開啟「懸浮窗」或「前方號誌與測速提示」時，不論這裡開不開，離開 App 都會保持連線';
 const _helpBackgroundIos = '切到其他 App 或關閉螢幕時，繼續連線並播放所有語音與提示音。\n\n'
     '【包含】\n'
     '・前車起步、綠燈起步（起步提醒聲音不是靜音）\n'
@@ -529,7 +407,7 @@ const _helpBackgroundIos = '切到其他 App 或關閉螢幕時，繼續連線�
     '・沒有允許位置權限時，離開 App 就會中斷連線\n'
     '・從 App 切換器往上滑掉 opview 就會結束\n'
     '・耗電與流量和開著畫面相同\n'
-    '・開啟「動態E2E模式-OSM判定」時，不論這裡開不開，離開 App 都會保持連線';
+    '・開啟「前方號誌與測速提示」時，不論這裡開不開，離開 App 都會保持連線';
 const _helpUpdateIos = 'iPhone 不允許 App 自己安裝新版。\n\n'
     '【更新方式】\n'
     '・在 GitHub Actions 重新編譯，下載新的 IPA，用電腦重新安裝到 iPhone\n'
@@ -752,7 +630,7 @@ const _helpLog = '記錄連線、探索、WebRTC、影像與各資料收到的�
     '・只保留最近 3 天\n'
     '・不含 LINE 訊息內容與 TDX 金鑰';
 
-const _helpOsmLog = '「動態E2E模式-OSM判定」每次執行都會記錄判斷過程，可分享給開發者分析切換時機。\n\n'
+const _helpOsmLog = '「前方號誌與測速提示」每次執行都會記錄判斷過程，可分享給開發者分析。\n\n'
     '【內容】\n'
     '・每 0.5 秒：GPS、車速、比對到的道路、前方號誌距離、送出的指令\n'
     '・每張相機辨識的號誌框與路口判定\n\n'
@@ -771,7 +649,7 @@ Future<void> _shareOsmLogs(BuildContext context) async {
   final list = await OsmExpLog.sessions();
   if (!context.mounted) return;
   if (list.isEmpty) {
-    _osmLogResult.value = '還沒有記錄（開啟「動態E2E模式-OSM判定」連上 comma 後開始記錄）';
+    _osmLogResult.value = '還沒有記錄（開啟「前方號誌與測速提示」連上 comma 後開始記錄）';
     return;
   }
   _osmLogResult.value = null;
@@ -869,7 +747,7 @@ class _Layer extends _Section {
   }
 }
 
-/// 駕駛輔助（會控制車）的警示色（2026-12-10）：固定琥珀色，不跟介面配色；
+/// 駕駛輔助的警示色（2026-12-10）：固定琥珀色，不跟介面配色；
 /// 「香檳金」主色本身接近琥珀，改用橘紅，才和其他頁分得出來
 Color assistWarnColor() =>
     UiPalette.current.id == 'gold' ? const Color(0xFFFF8A3D) : const Color(0xFFFFAF03);
@@ -1143,7 +1021,7 @@ Widget _compactSwitch(bool value, ValueChanged<bool> onChanged) =>
 enum SettingsPage {
   display('行車畫面', Icons.dashboard_outlined),
   alerts('行車提醒', Icons.notifications_active_outlined),
-  assist(osmControlAllowed ? '駕駛輔助（會控制車）' : '駕駛輔助', Icons.directions_car_filled_outlined),
+  assist('駕駛輔助', Icons.directions_car_filled_outlined),
   traffic('路況與停車', Icons.traffic_outlined),
   leaveApp('當啟動或離開APP時', Icons.open_in_new),
   assistant('AI 語音助理', Icons.mic_none),
@@ -1159,8 +1037,7 @@ enum SettingsPage {
 const _pageIntro = <SettingsPage, String>{
   SettingsPage.display: '行車畫面的版面、亮度與 3D 道路畫面。',
   SettingsPage.alerts: '行駛中與停等時的提醒，以及提醒用的聲音。',
-  SettingsPage.assist: osmControlAllowed ? '這一頁的功能會改變 openpilot 的行為（送指令給 comma），開啟前請先看說明。'
-      : '前方號誌與測速照相的提示，以及相機辨識設定。',
+  SettingsPage.assist: '前方號誌與測速照相的提示，以及相機辨識設定。',
   SettingsPage.traffic: '交通部 TDX 路況、語音播報與附近停車場。TDX 金鑰在「帳號與工具」。',
   SettingsPage.leaveApp: '打開 App 時，以及切到導航等其他 App 時，opview 要怎麼運作。',
   SettingsPage.assistant: 'AI 語音助理（Gemini）。Gemini 金鑰在「帳號與工具」，說話速度在「行車提醒」。',
@@ -1325,17 +1202,11 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
   // iOS 版只有 CPU（OpviewDetector.swift）
   static List<(String, String)> get _accelOptions => isIosApp ? const <(String, String)>[('auto', '自動（CPU）')] : const <(String, String)>[
     ('auto', '自動（最佳配置）'), ('npu', 'NPU'), ('gpu', 'GPU'), ('cpu', 'CPU')];
-  static const _osmDistOptions = <(String, String)>[
-    // 2026-12-24 依使用者：只列距離，延遲距離與長的上限放在問號說明
-    ('short', '短（40～160 m）'), ('mid', '中（50～170 m，預設）'), ('long', '長（依車速計算）')];
   static const _osmCameraOptions = <(String, String)>[
     ('off', '關'), ('fast', '國道 / 快速道路（預設）'), ('all', '所有道路')];
   static const _osmCameraTolOptions = <(int, String)>[
-    (camTolOff, '關閉（僅語音通知）'), (0, '0 km/h（超過速限就切，預設）'), (5, '+5 km/h（超過速限 5 才切）'),
-    (10, '+10 km/h（超過速限 10 才切）'), (15, '+15 km/h（超過速限 15 才切）')];
-  static const _osmCurveDistOptions = <(String, String)>[
-    // 2026-12-24 依使用者：只列距離，預留比例與延遲距離放在問號說明
-    ('off', '關閉（預設）'), ('short', '短（最多 240 m）'), ('mid', '中（最多 400 m）'), ('long', '長（最多 600 m）')];
+    (camTolOff, '不管車速都提醒'), (0, '0 km/h（超過速限就提醒，預設）'), (5, '+5 km/h（超過速限 5 才提醒）'),
+    (10, '+10 km/h（超過速限 10 才提醒）'), (15, '+15 km/h（超過速限 15 才提醒）')];
 
   // ───────────── 主頁 ─────────────
 
@@ -1356,9 +1227,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
       case SettingsPage.assist:
         final accel = settings.detectorAccel == 'auto' ? '自動' : settings.detectorAccel.toUpperCase();
         return (settings.osmExp
-            ? !settings.osmSignalMode.enabled ? 'OSM 判定開・路口號誌關・辨識 $accel'
-                : 'OSM 判定開・${settings.osmSignalMode.short}・距離 ${_osmDistShort(settings.osmEnterDist)}・辨識 $accel'
-            : 'OSM 判定關・辨識 $accel', false);
+            ? '前方提示開・辨識 $accel' : '前方提示關・辨識 $accel', false);
       case SettingsPage.traffic:
         if (!ParkingConfig.instance.hasCredentials) return ('尚未設定 TDX 金鑰', true);
         return ('TDX ${onOff(settings.tdx)}・停車場 '
@@ -1385,8 +1254,6 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
         return ('金鑰 $keys/2${up ? '・有新版' : ''}', false);
     }
   }
-
-  static String _osmDistShort(String v) => switch (v) { 'short' => '短', 'long' => '長', _ => '中' };
 
   Widget _mainPage(BuildContext context, bool showAutoHold) {
     final warn = assistWarnColor();
@@ -1614,7 +1481,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
               })),
         ];
 
-      // ── ③ 駕駛輔助（會控制車，警示色）──
+      // ── ③ 駕駛輔助（警示色）──
       case SettingsPage.assist:
         return [
           Container(
@@ -1625,44 +1492,30 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
             child: Row(children: [
               Icon(Icons.warning_amber_rounded, size: 20, color: assistWarnColor()),
               const SizedBox(width: 8),
-              Expanded(child: Text(osmControlAllowed ? '這頁的功能會改變 openpilot 的行為' : '提示僅供參考，請以現場路況為準', style: TextStyle(fontSize: 13, color: assistWarnColor()))),
+              Expanded(child: Text('提示僅供參考，請以現場路況為準', style: TextStyle(fontSize: 13, color: assistWarnColor()))),
             ])),
-          _Section(osmControlAllowed ? '動態 E2E' : '前方提示', warn: osmControlAllowed),
-          // 動態E2E模式-OSM判定（2026-12-08，預設關閉）
-          _switch(icon: const Icon(Icons.alt_route), title: osmControlAllowed ? '動態E2E模式-OSM判定' : '前方號誌與測速提示',
-            help: osmControlAllowed ? _helpOsmExp : _helpOsmNotice,
+          const _Section('前方提示'),
+          // 前方號誌與測速提示（2026-12-08，預設關閉）
+          _switch(icon: const Icon(Icons.alt_route), title: '前方號誌與測速提示',
+            help: _helpOsmNotice,
             status: !settings.osmExp ? null
                 : OsmExpService.instance.state.value.status.isNotEmpty
                     ? OsmExpService.instance.state.value.status : '連上 comma 後運作',
             value: settings.osmExp, onChanged: settings.setOsmExp),
           if (settings.osmExp || test) ...[
-            // 路口號誌 E2E 切換三選一（2026-12-23）：關閉 / 號誌、平交道、路口偵測（預設）/ 全部路口（不用相機）
-            if (osmControlAllowed) _choice<OsmSignalMode>(context, indent: true, title: '路口E2E切換', help: _helpOsmSignalMode,
-              value: settings.osmSignalMode, options: [for (final m in OsmSignalMode.values) (m, m.label)],
-              short: (v) => v.short,
-              onChanged: settings.setOsmSignalMode),
-            if (osmControlAllowed && (settings.osmSignalMode.enabled || test))
-            _choice<String>(context, indent: true, title: '路口E2E\n切換距離', help: _helpOsmEnterDist,
-              value: settings.osmEnterDist, options: _osmDistOptions,
-              short: (v) => switch (v) { 'short' => '短 40～160 m', 'long' => '長 依車速計算', _ => '中 50～170 m' },
-              onChanged: settings.setOsmEnterDist),
-            _choice<String>(context, indent: true, title: osmControlAllowed ? '測速照相提前 E2E' : '測速照相提示', help: osmControlAllowed ? _helpOsmCamera : _helpOsmNotice,
+            _choice<String>(context, indent: true, title: '測速照相提示', help: _helpOsmNotice,
               value: settings.osmCamera, options: _osmCameraOptions,
               short: (v) => switch (v) { 'off' => '關', 'all' => '所有道路', _ => '國道 / 快速道路' },
               onChanged: settings.setOsmCamera),
             if (settings.osmCamera != 'off')
-              _choice<int>(context, indent: true, title: '測速照相超速容許值', help: osmControlAllowed ? _helpOsmCameraTol : _helpOsmNotice,
+              _choice<int>(context, indent: true, title: '測速照相超速容許值', help: _helpOsmNotice,
                 value: settings.osmCameraTol, options: _osmCameraTolOptions,
-                short: (v) => v == camTolOff ? '關閉（僅語音）' : v == 0 ? '0 km/h' : '+$v km/h',
+                short: (v) => v == camTolOff ? '不管車速' : v == 0 ? '0 km/h' : '+$v km/h',
                 onChanged: settings.setOsmCameraTol),
             if (settings.osmCamera != 'off')
-              _switch(indent: true, title: '測速照相超速語音', help: osmControlAllowed ? _helpOsmCameraVoice : _helpOsmNotice,
-                status: settings.osmCameraVoice ? null : osmControlAllowed && settings.osmCameraTol == camTolOff ? '靜音，且不切 E2E：不會有任何提示' : '靜音',
+              _switch(indent: true, title: '測速照相超速語音', help: _helpOsmNotice,
+                status: settings.osmCameraVoice ? null : '靜音',
                 value: settings.osmCameraVoice, onChanged: settings.setOsmCameraVoice),
-            if (osmControlAllowed) _choice<String>(context, indent: true, title: '彎道提前 E2E 距離', help: _helpOsmCurve,
-              value: settings.osmCurveDist, options: _osmCurveDistOptions,
-              short: (v) => switch (v) { 'short' => '短', 'mid' => '中', 'long' => '長', _ => '關閉' },
-              onChanged: settings.setOsmCurveDist),
             _Opt(indent: true, title: 'OSM 資料', help: _helpOsmData,
               status: _osmStatus(),
               below: Wrap(spacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
@@ -1804,7 +1657,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
           // 背景執行（2026-12-10 從「啟動」移來）：懸浮窗或 OSM 判定開啟時一定保持連線，狀態列寫原因
           _switch(icon: const Icon(Icons.play_circle_outline), title: '背景執行',
             status: settings.floatWindow || settings.osmExp
-                ? '${isIosApp ? '' : '懸浮窗或 '}OSM 判定開啟中：離開 App 一定保持連線'
+                ? '${isIosApp ? '' : '懸浮窗或 '}前方號誌與測速提示開啟中：離開 App 一定保持連線'
                 : '離開 App 時保留連線與語音',
             help: isIosApp ? _helpBackgroundIos : _helpBackground, value: settings.backgroundRun, onChanged: settings.setBackgroundRun),
         ];
@@ -1868,7 +1721,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
             ])),
           // OSM 判定記錄（2026-12-10 依使用者）：選幾次打包成 zip 分享
           _Opt(icon: const Icon(Icons.route_outlined), title: 'OSM 判定記錄', help: _helpOsmLog,
-            status: _osmLogResult.value ?? '動態E2E模式-OSM判定每次執行的判斷記錄',
+            status: _osmLogResult.value ?? '前方號誌與測速提示每次執行的判斷記錄',
             below: Wrap(spacing: 4, children: [
               OutlinedButton.icon(icon: const Icon(Icons.share, size: 18), label: const Text('分享 OSM 記錄'),
                 onPressed: () => _shareOsmLogs(context)),

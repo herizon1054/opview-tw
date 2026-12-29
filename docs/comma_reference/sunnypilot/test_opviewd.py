@@ -93,38 +93,9 @@ class TestOpviewd(OpenpilotTestCase):
   def test_not_found(self):
     assert self._req("/api/settings")[0] == 404
 
-  def test_exp_command(self):
-    # 動態E2E模式-OSM判定（2026-12-09）：驗證後發 cereal 訊息 opviewIntersection（這裡換成記錄發了什麼）
-    sent = []
-    real = self.server.publish_exp
-    self.server.publish_exp = sent.append
-    try:
-      status, j = self._req("/api/opview/exp_command", {"seq": 1, "mode": "blended", "ttl_ms": 1500, "sig_m": 80})
-      assert status == 200 and j == {"ok": True}
-      assert len(sent) == 1 and sent[0]["mode"] == "blended" and sent[0]["ttl_s"] == 1.5 and sent[0]["sig_m"] == 80.0
-      assert self._req("/api/opview/exp_command", {"mode": "e2e"})[0] == 400
-      assert len(sent) == 1  # 格式錯誤不發
-      assert self._req("/api/opview/exp_command")[0] == 405
-    finally:
-      self.server.publish_exp = real
-
-  def test_exp_command_message(self):
-    # 真的發一次 cereal 訊息，用 SubMaster 收回來，再用規劃器的同一個函式判斷
-    import openpilot.cereal.messaging as messaging
-    from openpilot.sunnypilot.opview.opviewd import ExpCommandPublisher
-    from openpilot.system.opview.common import exp_command_mode_from_sm, parse_exp_command
-    sm = messaging.SubMaster(['opviewIntersection'])
-    pub = ExpCommandPublisher()
-    rec = parse_exp_command({"seq": 2, "mode": "blended", "ttl_ms": 1500, "sig_m": 42.5, "kind": "signal", "road": "中山路"})[1]
-    for _ in range(50):
-      pub(rec)
-      sm.update(20)
-      if sm.updated['opviewIntersection']:
-        break
-    assert sm.updated['opviewIntersection']
-    o = sm['opviewIntersection']
-    assert str(o.mode) == "blended" and o.ttlMs == 1500 and abs(o.distance - 42.5) < 1e-3 and o.road == "中山路"
-    assert exp_command_mode_from_sm(sm) == "blended"
+  def test_exp_command_removed(self):
+    # 2026-12-29：手機控制 E2E 移除
+    assert self._req("/api/opview/exp_command", {"seq": 1, "mode": "blended"})[0] == 404
 
   # --- opview Auto Hold 按鈕 ---
   def test_auto_hold_status(self):

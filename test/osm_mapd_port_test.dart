@@ -10,8 +10,6 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opview/services/osm/osm_curve.dart';
 import 'package:opview/services/osm/osm_roads.dart';
-import 'package:opview/services/viewer_settings.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 const _lat0 = 24.0, _lon0 = 121.5, _ky = 110540.0;
 final _kxAt = 111320.0 * math.cos(_lat0 * math.pi / 180);
@@ -461,36 +459,6 @@ void main() {
       final s = firstOn('short'), m = firstOn('mid'), l = firstOn('long');
       expect(s, lessThan(m));
       expect(m, lessThan(l));
-    });
-    test('設定：預設關閉；第一版開過 → 中、關過 → 關閉；會保存並清掉舊 key', () async {
-      TestWidgetsFlutterBinding.ensureInitialized();
-      Future<ViewerSettings> load(Map<String, Object> init) async {
-        SharedPreferences.setMockInitialValues(init);
-        final a = ViewerSettings();
-        await a.load();
-        return a;
-      }
-      final def = await load({});
-      expect(def.osmCurveDist, 'off');
-      final on = await load({'viewer_osm_curve': true});
-      expect(on.osmCurveDist, 'mid');
-      final off = await load({'viewer_osm_curve': false});
-      expect(off.osmCurveDist, 'off');
-      final bad = await load({'viewer_osm_curve_dist': 'xx'});
-      expect(bad.osmCurveDist, 'off');
-      final cur = await load({'viewer_osm_curve': true});
-      cur.setOsmCurveDist('long');
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('viewer_osm_curve_dist'), 'long');
-      expect(prefs.getBool('viewer_osm_curve'), isNull);
-      final again = ViewerSettings();
-      await again.load();
-      expect(again.osmCurveDist, 'long');
-      cur.setOsmCurveDist('xx'); // 不認得的值不存
-      expect(cur.osmCurveDist, 'long');
-      for (final x in [def, on, off, bad, cur, again]) {
-        x.dispose();
-      }
     });
   });
 }

@@ -1,7 +1,5 @@
 import 'package:flutter/foundation.dart';
 import 'package:opview/services/osm/osm_cameras.dart' show camTolOptions, camTolDefault;
-import 'package:opview/services/osm/osm_curve.dart' show curveDistOptions, curveDistDefault;
-import 'package:opview/services/osm/osm_signal_mode.dart';
 import 'package:opview/services/osm/osm_update.dart' show tlOsmRepoDefault, OsmUpdater;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'viewer_system.dart' as system;
@@ -53,18 +51,12 @@ class ViewerSettings extends ChangeNotifier {
   String detectorModel = 'lite0';
   /// 辨識性能（v2.0.10）：ultra 最高 / high 高（左右兩塊，推論 2 次）、mid 中 / low 低（正中央一塊，推論 1 次）；見 detectorModeParams
   String detectorMode = 'mid';
-  /// 動態E2E模式-OSM判定（2026-12-08，預設關閉；lib/services/osm/）：手機 GPS＋OSM 道路資料比對在哪一條路、
-  /// 沿路找前方號誌，依車速決定「E2E / ACC」並送指令給 comma（一律記錄、含沒標號誌的路口）；見 OsmExpService
+  /// 前方號誌與測速提示（預設關閉；lib/services/osm/）：手機 GPS＋OSM 道路資料比對在哪一條路，沿路找前方號誌與測速照相。
+  /// 2026-12-29：不再送指令給 comma（原「動態E2E模式-OSM判定」）；設定值沿用同一個 key
   bool osmExp = false;
   /// OSM 資料更新來源：GitHub 帳號/repo（Release 有 tw_signals.json / .bin、tw_roads.bin.gz）；空白 = 不自動更新
   String osmRepo = tlOsmRepoDefault;
-  /// 路口號誌 E2E 切換距離（2026-12-09）：short 短、mid 中（預設）、long 長；見 ExpDecider.enterProfiles / longM
-  /// （2026-12-21 起短 = 40 km/h 40 m ～ 90 km/h 160 m、中 = 50 ～ 170 m、長 = 依車速計算）
-  String osmEnterDist = 'mid';
-  /// 路口號誌 E2E 切換（2026-12-23，osm_signal_mode.dart）：off 關閉 / signal 號誌、平交道、路口偵測（預設，原本的行為）/
-  /// all 全部路口（不用相機）。只管號誌 / 平交道 / 路口；測速照相、彎道照各自的設定
-  OsmSignalMode osmSignalMode = OsmSignalMode.defaultMode;
-  /// 測速照相提前 E2E（2026-12-16）：off 關、fast 只在國道 / 快速道路（預設）、all 所有道路；見 osm_cameras.dart
+  /// 測速照相提示（2026-12-16）：off 關、fast 只在國道 / 快速道路（預設）、all 所有道路；見 osm_cameras.dart
   String osmCamera = 'fast';
   /// 測速照相超速容許值（km/h，2026-12-16）：觸發速度 = 測速點速限 ＋ 這個值
   /// 2026-12-17：改成 −5 / 0（預設）/ +5 / +10 / +15，另加不切換 e2e 的測試模式；
@@ -72,9 +64,6 @@ class ViewerSettings extends ChangeNotifier {
   int osmCameraTol = 0;
   /// 測速照相超速語音（2026-12-16 第六版，依使用者「語音部分要可選靜音」）：true 播（預設）、false 靜音（E2E 照切）
   bool osmCameraVoice = true;
-  /// 彎道提前 E2E 距離（2026-12-17，移植 osm_mapd 彎道建議車速）：off 關閉（預設）/ short 短 / mid 中 / long 長；
-  /// 見 osm_curve.dart curveDistParams。舊版開關 viewer_osm_curve：開過 true → mid、false → off、沒存過 → off
-  String osmCurveDist = curveDistDefault;
   bool pictureInPicture = false;
   bool tdx = true; // TDX 路況顯示（opview 手機內建抓取：前方車速 + 事件跑馬燈）
   bool autoFullscreen = false; // 連線後自動收起側欄
@@ -151,18 +140,12 @@ class ViewerSettings extends ChangeNotifier {
     final mode = prefs.getString('viewer_detector_mode');
     detectorMode = const ['ultra', 'high', 'mid', 'low'].contains(mode) ? mode! : 'mid';
     osmExp = prefs.getBool('viewer_osm_exp') ?? false;
-    osmSignalMode = OsmSignalMode.parse(prefs.getString('viewer_osm_signal_mode')); // 沒存過 = 號誌、平交道、路口偵測
     osmRepo = prefs.getString('viewer_osm_repo') ?? tlOsmRepoDefault;
-    osmEnterDist = prefs.getString('viewer_osm_enter_dist') ?? 'mid';
-    if (!const {'short', 'mid', 'long'}.contains(osmEnterDist)) osmEnterDist = 'mid';
     osmCamera = prefs.getString('viewer_osm_camera') ?? 'fast';
     if (!const {'off', 'fast', 'all'}.contains(osmCamera)) osmCamera = 'fast';
     osmCameraTol = prefs.getInt('viewer_osm_camera_tol') ?? camTolDefault;
     if (!camTolOptions.contains(osmCameraTol)) osmCameraTol = camTolDefault;
     osmCameraVoice = prefs.getBool('viewer_osm_camera_voice') ?? true;
-    final curveOld = prefs.getBool('viewer_osm_curve'); // 第一版開關
-    osmCurveDist = prefs.getString('viewer_osm_curve_dist') ?? (curveOld == true ? 'mid' : curveDistDefault);
-    if (!curveDistOptions.contains(osmCurveDist)) osmCurveDist = curveDistDefault;
     prefs.remove('viewer_metric'); // 舊版的單位設定（mph）不再使用
     // v23：取消子母畫面（PiP）功能，一律關閉（舊設定忽略）
     pictureInPicture = false;
@@ -231,19 +214,11 @@ class ViewerSettings extends ChangeNotifier {
   void setDetectorAccel(String value) {
     detectorAccel = value; _prefs?.setString('viewer_detector_accel', value); notifyListeners();
   }
-  void setOsmSignalMode(OsmSignalMode value) {
-    if (value == osmSignalMode) return;
-    osmSignalMode = value; _prefs?.setString('viewer_osm_signal_mode', value.name); notifyListeners();
-  }
   void setOsmExp(bool value) {
     osmExp = value; _prefs?.setBool('viewer_osm_exp', value); notifyListeners();
   }
   void setOsmRepo(String value) {
     osmRepo = value.trim(); _prefs?.setString('viewer_osm_repo', osmRepo); notifyListeners();
-  }
-  void setOsmEnterDist(String value) {
-    if (value == osmEnterDist) return;
-    osmEnterDist = value; _prefs?.setString('viewer_osm_enter_dist', value); notifyListeners();
   }
   void setOsmCamera(String value) {
     if (value == osmCamera) return;
@@ -257,13 +232,6 @@ class ViewerSettings extends ChangeNotifier {
   void setOsmCameraVoice(bool value) {
     if (value == osmCameraVoice) return;
     osmCameraVoice = value; _prefs?.setBool('viewer_osm_camera_voice', value); notifyListeners();
-  }
-  void setOsmCurveDist(String value) {
-    if (value == osmCurveDist || !curveDistOptions.contains(value)) return;
-    osmCurveDist = value;
-    _prefs?.setString('viewer_osm_curve_dist', value);
-    _prefs?.remove('viewer_osm_curve');
-    notifyListeners();
   }
   void setDetectorModel(String value) {
     detectorModel = value; _prefs?.setString('viewer_detector_model', value); notifyListeners();

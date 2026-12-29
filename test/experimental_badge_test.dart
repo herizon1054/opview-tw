@@ -1,5 +1,5 @@
 // 實驗模式圖示（openpilot HUD 圖案）：直向、橫向都在道路畫面右上角；關閉時不顯示
-// 2026-12-18：只看動態E2E模式-OSM判定（UIState.osmE2E），實驗模式開關已取消
+// 只看 UIState.osmE2E；2026-12-29 起手機不再控制 E2E，App 裡沒有來源會設它，這裡只測畫面
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opview/selfdrive/ui/onroad/augmented_road_view.dart';
@@ -12,7 +12,6 @@ Future<void> _pump(WidgetTester tester, UIState state, {bool? osm}) async {
   await tester.pumpWidget(MaterialApp(theme: ThemeData.dark(),
     home: AugmentedRoadView(uiState: state, onExit: () {})));
   await tester.pump();
-  // AugmentedRoadView 建立時會依 OsmExpService 同步 osmE2E（測試沒開 OSM 判定 → false），之後再設定
   if (osm != null) {
     state.osmE2E = osm;
     await tester.pumpWidget(MaterialApp(theme: ThemeData.dark(),

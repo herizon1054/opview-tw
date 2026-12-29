@@ -1,5 +1,8 @@
 # 右上角實驗模式符號跟著 OSM 判定（2026-12-18）
 
+> **2026-12-29 更新：手機控制 E2E 已移除。** E2E 改由 comma 端自己判斷（dp1.0_crazy「動態 E2E（OSM）」，`dragonpilot/selfdrive/osm_mapd/`），
+> opview 不再呼叫 `/api/opview/exp_command`，comma 端也沒有這個端點。opview 只留前方號誌／測速的距離與語音提示。以下保留作歷史紀錄。
+
 ## 需求
 動態E2E模式-OSM判定要 comma 切實驗模式（E2E）時，opview 道路畫面右上角出現實驗模式符號；交回 comma 判斷就消失。
 不改 comma 分支。
