@@ -18,7 +18,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:opview/services/offline_map.dart';
-import 'package:opview/services/osm/road_tiles.dart';
 import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/services/object_detection.dart' show ObjectDetectionService;
 import 'package:opview/services/viewer_system.dart' as system;
@@ -833,23 +832,6 @@ String get _helpLog => tr('記錄連線、探索、WebRTC、影像與各資料�
         '・Keys are never included');
 
 
-String get _helpRoadData => tr('地圖在隧道、地下道收不到 GPS 時，用這份道路資料沿著路推算車子位置。可以不下載。\n\n'
-    '【使用】\n'
-    '・下載會開車經過的省份就好，依位置自動切換\n'
-    '・下載後不用網路\n'
-    '・也可以用 USB 把 .opj 檔放到手機 Android/data/org.dragonpilot.opview/files/roads/\n\n'
-    '【注意】\n'
-    '・和離線地圖是不同的檔案，要分開下載\n'
-    '・中國大陸 31 個省級行政區；不含香港、澳門\n'
-    '・資料 © OpenStreetMap contributors、Overture Maps Foundation（ODbL）', 'When GPS is lost in tunnels and underpasses, the map uses this road data to keep the car moving along the road. Optional.\n\n'
-        '【How to use】\n'
-        '・Download the provinces you drive in; it switches by location\n'
-        '・No internet needed afterwards\n'
-        '・You can also copy .opj files by USB to Android/data/org.dragonpilot.opview/files/roads/\n\n'
-        '【Notes】\n'
-        '・Separate from the offline map files\n'
-        '・Covers the 31 provinces of mainland China, not Hong Kong or Macau\n'
-        '・© OpenStreetMap contributors, Overture Maps Foundation (ODbL)');
 /// 「關於 opview」連點三下計數
 final _aboutTaps = TripleTap();
 
@@ -1196,8 +1178,6 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
     super.initState();
     _page = widget.initialPage;
     if (OfflineMap.supported) unawaited(OfflineMap.instance.load());
-    unawaited(OfflineMap.roads.load());
-    unawaited(RoadTiles.scanManual());
     // 系統導覽列維持隱藏（2026-12-11 依使用者改回）：設定頁開著時切成顯示會讓 Android 縮短整個 App 視窗，
     // 主畫面往上縮、行車畫面影像重建而卡頓。返回用左上角 ← / ✕；需要系統導覽列時從底部往上滑
   }
@@ -1273,18 +1253,6 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
     return _Opt(indent: true, title: tr('地圖地區', 'Map regions'), status: status,
       statusColor: st.ready || st.busy ? null : _warnColor,
       control: const Icon(Icons.chevron_right), onTap: () => unawaited(showMapRegions(context)));
-  }
-
-  /// 隧道定位用道路資料的地區（點了開地區清單；和離線地圖同一套下載）
-  Widget _roadDataOpt() {
-    final st = OfflineMap.roads.state.value;
-    final manual = RoadTiles.manual.value.length;
-    final ready = st.ready || manual > 0;
-    final names = [for (final r in st.installed) tr(r.fullZh, r.en), if (manual > 0) tr('手動放的檔案 $manual 個', '$manual copied files')].join(tr('、', ', '));
-    final status = st.busy ? tr('下載中 ${st.percent}%，請留在 opview', 'Downloading ${st.percent}%, stay in opview')
-        : ready ? names : tr('尚未下載（可省略）', 'Not downloaded (optional)');
-    return _Opt(indent: true, title: tr('隧道定位資料', 'Tunnel data'), status: status, help: _helpRoadData,
-      control: const Icon(Icons.chevron_right), onTap: () => unawaited(showRoadRegions(context)));
   }
 
   static String _layoutLabel(ViewerLayout l) => switch (l) {
@@ -1476,7 +1444,6 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
                 options: [(true, tr('車頭朝上', 'Heading up')), (false, tr('北方朝上', 'North up'))],
                 onChanged: settings.setMapHeadingUp),
               _mapDataOpt(),
-              _roadDataOpt(),
             ],
           ],
           _Section(tr('3D 與效能', '3D & performance')),
@@ -1759,7 +1726,7 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([settings, FloatWindow.instance.permitted, system.pipSupported,
       system.brightnessSupported, _logResult, devOptionsUnlocked, GeminiConfig.instance, AppLang.instance,
-      AppUpdater.instance.state, OfflineMap.instance.state, OfflineMap.roads.state, RoadTiles.manual,
+      AppUpdater.instance.state, OfflineMap.instance.state,
       AppUpdater.instance.autoCheckEnabled]),
     builder: (context, _) {
       final test = settings.testMode; // 測試模式：顯示全部選項

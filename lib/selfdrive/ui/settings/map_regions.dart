@@ -1,5 +1,4 @@
 // 離線地圖的地區：下載 / 更新 / 刪除（顯示設定「行車畫面 → 離線地圖」與行車畫面的地圖共用）；
-// 道路資料（隧道定位用）的地區也用同一個畫面（showRoadRegions）
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -13,22 +12,14 @@ Future<void> showMapRegions(BuildContext context) {
   return showDialog<void>(context: context, builder: (_) => const MapRegionsDialog());
 }
 
-/// 路口資料的地區（動態E2E模式-OSM判定）
-Future<void> showRoadRegions(BuildContext context) {
-  unawaited(OfflineMap.roads.refreshCatalog());
-  return showDialog<void>(context: context, builder: (_) => MapRegionsDialog(store: OfflineMap.roads));
-}
-
 class MapRegionsDialog extends StatelessWidget {
-  /// null = 離線地圖
-  final OfflineMap? store;
-  const MapRegionsDialog({super.key, this.store});
+  const MapRegionsDialog({super.key});
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([(store ?? OfflineMap.instance).state, AppLang.instance]),
+    listenable: Listenable.merge([OfflineMap.instance.state, AppLang.instance]),
     builder: (context, _) {
-      final m = store ?? OfflineMap.instance;
+      final m = OfflineMap.instance;
       final st = m.state.value;
       // 已下載的排前面；清單裡已經沒有的地區也要能刪除
       final all = [
@@ -40,7 +31,7 @@ class MapRegionsDialog extends StatelessWidget {
       final groups = <String, List<MapRegion>>{};
       for (final r in all) { if (!outside(r)) (groups[r.group!] ??= []).add(r); }
       return AlertDialog(
-        title: Text(m.roadData ? tr('路口資料地區', 'Junction data regions') : tr('地圖地區', 'Map regions')),
+        title: Text(tr('地圖地區', 'Map regions')),
         contentPadding: const EdgeInsets.fromLTRB(20, 12, 12, 0),
         content: SizedBox(width: 380, child: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -59,10 +50,8 @@ class MapRegionsDialog extends StatelessWidget {
                 subtitle: Text(tr('${g.value.length} 個地區，點開選擇', '${g.value.length} regions, tap to choose'),
                     style: const TextStyle(fontSize: 12.5, color: Colors.white54)),
                 children: [for (final r in g.value) _Row(m: m, region: r, state: st)]),
-            Padding(padding: const EdgeInsets.only(top: 8), child: Text(m.roadData
-              ? tr('選會開車經過的省份即可，依位置自動切換。下載時請留在 opview。\n也可以用 USB 把 .opj 檔放到手機 Android/data/org.dragonpilot.opview/files/roads/。\n資料來源 © OpenStreetMap contributors、Overture Maps Foundation（ODbL）',
-                   'Pick the provinces you drive in, they switch by location. Stay in opview while downloading.\nYou can also copy .opj files by USB to Android/data/org.dragonpilot.opview/files/roads/.\n© OpenStreetMap contributors, Overture Maps Foundation (ODbL)')
-              : tr('可以一次選多個地區，會排隊下載，並依位置自動切換。下載時請留在 opview。\n地圖資料 © OpenStreetMap contributors',
+            Padding(padding: const EdgeInsets.only(top: 8), child: Text(
+              tr('可以一次選多個地區，會排隊下載，並依位置自動切換。下載時請留在 opview。\n地圖資料 © OpenStreetMap contributors',
                  'You can pick several regions, they download one after another and the map switches by location. Stay in opview while downloading.\nMap data © OpenStreetMap contributors'),
               style: const TextStyle(fontSize: 12, color: Colors.white54))),
           ]))),

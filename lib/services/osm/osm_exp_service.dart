@@ -335,7 +335,8 @@ class OsmExpService {
     final hint = _hint = _want;
     final gen = ++_gen;
     _publish(status: tr('載入道路資料…', 'Loading road data…'));
-    await _tiles.start(); // 只讀各檔的目錄；道路資料依位置一格一格讀（_onFix）
+    // 2026-12-29：路口資料拿掉，地圖位置不讀它（地圖在隧道裡用離線地圖自己的道路推算，見 map_position.dart coast）
+    if (_want) await _tiles.start();
     if (gen != _gen) return;
     _tiles.onChanged = _onTile;
     _roads = _tiles.roads;

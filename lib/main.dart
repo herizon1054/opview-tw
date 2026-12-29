@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:opview/common/i18n.dart';
 import 'app.dart';
 import 'services/app_log.dart';
+import 'services/offline_map.dart';
 import 'services/osm/osm_exp_log.dart';
 import 'services/webrtc_native_log.dart';
 
@@ -19,6 +20,7 @@ Future<void> main() async {
   AppLog.instance.init();
 
   unawaited(OsmExpLog.pruneOld()); // 前方號誌提示的記錄只留 3 天
+  unawaited(OfflineMap.removeRoadData());
 
   // libwebrtc 原生 warning / error（硬體解碼器退回軟體等）寫進 opview log；須早於任何 WebRTC 呼叫
   WebrtcNativeLog.install();

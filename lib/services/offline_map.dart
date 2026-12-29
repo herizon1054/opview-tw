@@ -3,7 +3,7 @@
 //   地圖檔：各地區的 OpenStreetMap 資料（PMTiles），由 GitHub Actions「Map data」產生，放在 Releases 的 map-data；
 //   地區清單 maps.json（名稱、範圍、大小、檢查碼）也在那裡，新增地區不用更新 App。
 //   只有取得清單、按下載 / 更新時連網；下載完成、核對 SHA256 後才啟用，之後看地圖完全不需要網路。
-//   （2026-12-28 opview-cn）路口資料（.opj，前方號誌提示用）也用這一套下載：[OfflineMap.roads]，清單是 roads.json，格式相同。
+//   （2026-12-28 opview-cn）路口資料（.opj）也用這一套下載：[OfflineMap.roads]；2026-12-29 起 App 不再使用，只剩測試用。
 //   可以同時放多個地區，依車子位置自動換；下載到一半中斷可以續傳。檔案在 App 自己的資料夾（移除 App 時一起刪除）。
 import 'dart:async';
 import 'dart:convert';
@@ -136,6 +136,19 @@ class OfflineMap {
 
   /// 路口資料（前方號誌提示用；和地圖分開存、分開下載）
   static final roads = OfflineMap._(base: _roadBase, catalogName: 'roads.json', ext: 'opj', folder: 'roads', roadData: true);
+
+  /// 路口資料已經不用（2026-12-29）：把以前在 App 內下載的檔案刪掉，空出空間。使用者自己用 USB 放的不動
+  static Future<void> removeRoadData({@visibleForTesting Directory? support}) async {
+    try {
+      final d = Directory('${(support ?? await getApplicationSupportDirectory()).path}/roads');
+      if (d.existsSync()) {
+        await d.delete(recursive: true);
+        debugPrint('[opview] 已刪除不再使用的路口資料');
+      }
+    } catch (e) {
+      debugPrint('[opview] 路口資料刪除失敗：$e');
+    }
+  }
 
   final String base, catalogName, ext, folder;
   final bool roadData;

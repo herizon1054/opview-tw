@@ -151,4 +151,15 @@ void main() {
     expect(RoadTiles.outsideM(p, e, at(300), 116.4), closeTo(300, 1));
     expect(RoadTiles.outsideM(p, e, 39.9, 116.51), closeTo(.01 * 111320 * math.cos(39.9 * math.pi / 180), 2));
   });
+
+  test('不再使用的路口資料：App 內下載的資料夾會刪掉，其他檔案不動', () async {
+    final d = Directory.systemTemp.createTempSync('opview_support');
+    addTearDown(() => d.deleteSync(recursive: true));
+    File('${d.path}/roads/beijing.opj').createSync(recursive: true);
+    File('${d.path}/map/beijing.pmtiles').createSync(recursive: true);
+    await OfflineMap.removeRoadData(support: d);
+    expect(Directory('${d.path}/roads').existsSync(), isFalse);
+    expect(File('${d.path}/map/beijing.pmtiles').existsSync(), isTrue);
+    await OfflineMap.removeRoadData(support: d); // 已經沒有了：不出錯
+  });
 }
