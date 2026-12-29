@@ -48,6 +48,7 @@ import 'package:opview/selfdrive/ui/ui_palette.dart';
 import 'package:opview/selfdrive/ui/op_look.dart';
 import 'package:opview/selfdrive/ui/home/captures_page.dart' show CapturesPage, CaptureKind, askCaptureNotifyPermission;
 import 'about.dart';
+import 'privacy_note.dart';
 import 'offline_perf_test_page.dart';
 import 'replay_test_page.dart';
 
@@ -265,6 +266,11 @@ const _helpOsmSignalMode = '號誌、平交道、路口要不要切 E2E。測速
     '・高架 / 平面分不出哪一層時，不算沒標號誌的路口\n'
     '・高架 / 平行道路 70 km/h 以上沒有相機確認，不切';
 
+const _helpOsmNotice = '用手機 GPS 和 OpenStreetMap 資料，提示前方的號誌、平交道、彎道與測速照相。\n\n'
+    '【說明】\n'
+    '・畫面顯示種類和距離；測速照相可以用語音提醒\n'
+    '・只有提示，不會送任何指令給車子或 comma\n'
+    '・資料可能過期或有誤，請以現場號誌與標誌為準';
 const _helpOsmExp = '接近有號誌的路口時切到 E2E，過路口 10 m 交回 comma 自己判斷。\n\n'
     '【判斷】\n'
     '・GPS＋OSM 道路資料判斷所在道路，往前找 300 m\n'
@@ -517,10 +523,11 @@ const _helpBackgroundIos = '切到其他 App 或關閉螢幕時，繼續連線�
     '・近距離警示、巡航解除、煞車保持提示音\n\n'
     '【需要】\n'
     '・上面至少開一項；全部關閉時離開 App 就暫停連線\n'
-    '・TDX 在背景要抓路況：位置權限選「使用 App 期間」即可\n\n'
+    '・位置權限選「使用 App 期間」即可，不需要「永遠」\n\n'
     '【注意】\n'
-    '・iPhone 靠播放無聲音訊保持連線；從 App 切換器往上滑掉 opview 就會結束\n'
-    '・來電或其他 App 獨佔聲音時可能中斷，回到 opview 會自動重新連線\n'
+    '・背景中持續使用定位（路況提醒、打 P 檔時記錄停車位置），iPhone 會顯示定位指示\n'
+    '・沒有允許位置權限時，離開 App 就會中斷連線\n'
+    '・從 App 切換器往上滑掉 opview 就會結束\n'
     '・耗電與流量和開著畫面相同\n'
     '・開啟「動態E2E模式-OSM判定」時，不論這裡開不開，離開 App 都會保持連線';
 const _helpUpdateIos = 'iPhone 不允許 App 自己安裝新版。\n\n'
@@ -1002,7 +1009,7 @@ class _GeminiPageState extends State<_GeminiPage> {
       // 底下的說明 2026-12-11 依使用者拿掉（長按或右上角「？」看說明）
       _Opt(icon: const Icon(Icons.mic_none, color: Color(0xFF4FC3F7)), title: 'Gemini 語音助理',
         help: helpGeminiAssistant,
-        control: _compactSwitch(on, setGeminiAssistant), onTap: () => setGeminiAssistant(!on)),
+        control: _compactSwitch(on, (v) => setGeminiAssistant(context, v)), onTap: () => setGeminiAssistant(context, !on)),
       if (on && !cfg.hasKey)
         _Opt(icon: const Icon(Icons.vpn_key_outlined, color: _warnColor), indent: true, title: '設定 Gemini 金鑰',
           status: '未設定：只能用手機內建的指令', statusColor: _warnColor, help: helpGeminiKey,
@@ -1040,7 +1047,9 @@ class _GeminiPageState extends State<_GeminiPage> {
 }
 
 /// 開關語音助理：開啟時順便要通知權限（Android 13+，錄影完成通知用；只問一次）
-void setGeminiAssistant(bool v) {
+/// iOS 第一次開啟先說明會送出哪些資料、送給誰，同意才開（App Review Guidelines 5.1.2）
+Future<void> setGeminiAssistant(BuildContext context, bool v) async {
+  if (v && isIosApp && !await askAssistantConsent(context)) return;
   GeminiConfig.instance.setEnabled(v);
   if (v) askCaptureNotifyPermission();
 }
@@ -1134,7 +1143,7 @@ Widget _compactSwitch(bool value, ValueChanged<bool> onChanged) =>
 enum SettingsPage {
   display('行車畫面', Icons.dashboard_outlined),
   alerts('行車提醒', Icons.notifications_active_outlined),
-  assist('駕駛輔助（會控制車）', Icons.directions_car_filled_outlined),
+  assist(osmControlAllowed ? '駕駛輔助（會控制車）' : '駕駛輔助', Icons.directions_car_filled_outlined),
   traffic('路況與停車', Icons.traffic_outlined),
   leaveApp('當啟動或離開APP時', Icons.open_in_new),
   assistant('AI 語音助理', Icons.mic_none),
@@ -1150,7 +1159,8 @@ enum SettingsPage {
 const _pageIntro = <SettingsPage, String>{
   SettingsPage.display: '行車畫面的版面、亮度與 3D 道路畫面。',
   SettingsPage.alerts: '行駛中與停等時的提醒，以及提醒用的聲音。',
-  SettingsPage.assist: '這一頁的功能會改變 openpilot 的行為（送指令給 comma），開啟前請先看說明。',
+  SettingsPage.assist: osmControlAllowed ? '這一頁的功能會改變 openpilot 的行為（送指令給 comma），開啟前請先看說明。'
+      : '前方號誌與測速照相的提示，以及相機辨識設定。',
   SettingsPage.traffic: '交通部 TDX 路況、語音播報與附近停車場。TDX 金鑰在「帳號與工具」。',
   SettingsPage.leaveApp: '打開 App 時，以及切到導航等其他 App 時，opview 要怎麼運作。',
   SettingsPage.assistant: 'AI 語音助理（Gemini）。Gemini 金鑰在「帳號與工具」，說話速度在「行車提醒」。',
@@ -1615,40 +1625,41 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
             child: Row(children: [
               Icon(Icons.warning_amber_rounded, size: 20, color: assistWarnColor()),
               const SizedBox(width: 8),
-              Expanded(child: Text('這頁的功能會改變 openpilot 的行為', style: TextStyle(fontSize: 13, color: assistWarnColor()))),
+              Expanded(child: Text(osmControlAllowed ? '這頁的功能會改變 openpilot 的行為' : '提示僅供參考，請以現場路況為準', style: TextStyle(fontSize: 13, color: assistWarnColor()))),
             ])),
-          const _Section('動態 E2E', warn: true),
+          _Section(osmControlAllowed ? '動態 E2E' : '前方提示', warn: osmControlAllowed),
           // 動態E2E模式-OSM判定（2026-12-08，預設關閉）
-          _switch(icon: const Icon(Icons.alt_route), title: '動態E2E模式-OSM判定', help: _helpOsmExp,
+          _switch(icon: const Icon(Icons.alt_route), title: osmControlAllowed ? '動態E2E模式-OSM判定' : '前方號誌與測速提示',
+            help: osmControlAllowed ? _helpOsmExp : _helpOsmNotice,
             status: !settings.osmExp ? null
                 : OsmExpService.instance.state.value.status.isNotEmpty
                     ? OsmExpService.instance.state.value.status : '連上 comma 後運作',
             value: settings.osmExp, onChanged: settings.setOsmExp),
           if (settings.osmExp || test) ...[
             // 路口號誌 E2E 切換三選一（2026-12-23）：關閉 / 號誌、平交道、路口偵測（預設）/ 全部路口（不用相機）
-            _choice<OsmSignalMode>(context, indent: true, title: '路口E2E切換', help: _helpOsmSignalMode,
+            if (osmControlAllowed) _choice<OsmSignalMode>(context, indent: true, title: '路口E2E切換', help: _helpOsmSignalMode,
               value: settings.osmSignalMode, options: [for (final m in OsmSignalMode.values) (m, m.label)],
               short: (v) => v.short,
               onChanged: settings.setOsmSignalMode),
-            if (settings.osmSignalMode.enabled || test)
+            if (osmControlAllowed && (settings.osmSignalMode.enabled || test))
             _choice<String>(context, indent: true, title: '路口E2E\n切換距離', help: _helpOsmEnterDist,
               value: settings.osmEnterDist, options: _osmDistOptions,
               short: (v) => switch (v) { 'short' => '短 40～160 m', 'long' => '長 依車速計算', _ => '中 50～170 m' },
               onChanged: settings.setOsmEnterDist),
-            _choice<String>(context, indent: true, title: '測速照相提前 E2E', help: _helpOsmCamera,
+            _choice<String>(context, indent: true, title: osmControlAllowed ? '測速照相提前 E2E' : '測速照相提示', help: osmControlAllowed ? _helpOsmCamera : _helpOsmNotice,
               value: settings.osmCamera, options: _osmCameraOptions,
               short: (v) => switch (v) { 'off' => '關', 'all' => '所有道路', _ => '國道 / 快速道路' },
               onChanged: settings.setOsmCamera),
             if (settings.osmCamera != 'off')
-              _choice<int>(context, indent: true, title: '測速照相超速容許值', help: _helpOsmCameraTol,
+              _choice<int>(context, indent: true, title: '測速照相超速容許值', help: osmControlAllowed ? _helpOsmCameraTol : _helpOsmNotice,
                 value: settings.osmCameraTol, options: _osmCameraTolOptions,
                 short: (v) => v == camTolOff ? '關閉（僅語音）' : v == 0 ? '0 km/h' : '+$v km/h',
                 onChanged: settings.setOsmCameraTol),
             if (settings.osmCamera != 'off')
-              _switch(indent: true, title: '測速照相超速語音', help: _helpOsmCameraVoice,
-                status: settings.osmCameraVoice ? null : settings.osmCameraTol == camTolOff ? '靜音，且不切 E2E：不會有任何提示' : '靜音',
+              _switch(indent: true, title: '測速照相超速語音', help: osmControlAllowed ? _helpOsmCameraVoice : _helpOsmNotice,
+                status: settings.osmCameraVoice ? null : osmControlAllowed && settings.osmCameraTol == camTolOff ? '靜音，且不切 E2E：不會有任何提示' : '靜音',
                 value: settings.osmCameraVoice, onChanged: settings.setOsmCameraVoice),
-            _choice<String>(context, indent: true, title: '彎道提前 E2E 距離', help: _helpOsmCurve,
+            if (osmControlAllowed) _choice<String>(context, indent: true, title: '彎道提前 E2E 距離', help: _helpOsmCurve,
               value: settings.osmCurveDist, options: _osmCurveDistOptions,
               short: (v) => switch (v) { 'short' => '短', 'mid' => '中', 'long' => '長', _ => '關閉' },
               onChanged: settings.setOsmCurveDist),
@@ -1876,6 +1887,17 @@ class _ViewerSettingsDialogState extends State<ViewerSettingsDialog> {
             below: OutlinedButton.icon(icon: const Icon(Icons.description_outlined, size: 18),
               label: const Text('開源授權'),
               onPressed: () => showOpviewLicenses(context, AppUpdater.instance.currentVersion))),
+          // iOS（2026-12-29）：Apple 要求 App 裡看得到隱私說明；示範畫面讓沒有 comma 的人（含審核人員）也能看
+          if (isIosApp) ...[
+            _Opt(icon: const Icon(Icons.privacy_tip_outlined), title: '隱私說明', status: '用到哪些資料、送到哪裡',
+              control: const Icon(Icons.chevron_right), onTap: () => showPrivacyNote(context)),
+            _Opt(icon: const Icon(Icons.play_circle_outline), title: '示範畫面', status: '沒有 comma 也能看行車畫面',
+              control: const Icon(Icons.chevron_right), onTap: () {
+                final nav = Navigator.of(context);
+                nav.pop();
+                nav.push(MaterialPageRoute<void>(builder: (_) => OfflinePerfTestPage(settings: settings, demo: true)));
+              }),
+          ],
           // 開發者選項（2026-11-30 依使用者整理）：
           //   測試模式（開啟後多出「TDX 測試模式」「重播測試」）→ 專業模式（開啟後多出各區塊開關）
           //   專業模式開著時開發者選項一律顯示，方便關閉

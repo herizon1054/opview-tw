@@ -25,7 +25,9 @@ String _frameAsset(int k) => 'assets/perf_test/frames/f${k.toString().padLeft(2,
 
 class OfflinePerfTestPage extends StatefulWidget {
   final ViewerSettings? settings;
-  const OfflinePerfTestPage({super.key, this.settings});
+  /// 示範（2026-12-29，iOS 版）：只重播內建資料、一直循環，不做效能測試。沒有 comma 也能看畫面（Apple 審核用）
+  final bool demo;
+  const OfflinePerfTestPage({super.key, this.settings, this.demo = false});
 
   @override
   State<OfflinePerfTestPage> createState() => _OfflinePerfTestPageState();
@@ -80,6 +82,10 @@ class _OfflinePerfTestPageState extends State<OfflinePerfTestPage> {
     _feed = Timer.periodic(const Duration(milliseconds: 50), (_) => _feedOne()); // 20 Hz，同 comma 的 modelV2
     _svc.beginOffline(_st, () async => _jpegs[_j++ % _jpegs.length],
         accel: widget.settings?.detectorAccel, model: widget.settings?.detectorModel);
+    if (widget.demo) {
+      setState(() => _status = '示範畫面：內建的行駛資料，循環播放');
+      return;
+    }
     setState(() => _status = '載入模型、比較辨識硬體速度中…');
     // 第一張含載入模型與比速；有 2 張結果後才開始輪測
     _wait = Timer.periodic(const Duration(milliseconds: 300), (t) {
@@ -129,7 +135,7 @@ class _OfflinePerfTestPageState extends State<OfflinePerfTestPage> {
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
-        title: const Text('離線效能測試'),
+        title: Text(widget.demo ? '示範畫面' : '離線效能測試'),
         actions: [
           if (_done && _svc.lastPerfReport != null)
             TextButton(onPressed: () => showPerfReportDialog(context, _svc.lastPerfReport!, widget.settings),
@@ -145,8 +151,9 @@ class _OfflinePerfTestPageState extends State<OfflinePerfTestPage> {
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(_status, style: const TextStyle(fontSize: 15, color: Colors.white)),
             const SizedBox(height: 2),
-            const Text('內建畫面資料重播，不連 comma、不必開車；約 2 分鐘，測試中請停留在這個畫面',
-              style: TextStyle(fontSize: 12, color: Color(0xFFB8C4D4))),
+            Text(widget.demo ? '實際使用時，這裡是車上 comma 傳來的即時資料。車種辨識用內建的合成圖片，和行駛資料無關'
+                : '內建畫面資料重播，不連 comma、不必開車；約 2 分鐘，測試中請停留在這個畫面',
+              style: const TextStyle(fontSize: 12, color: Color(0xFFB8C4D4))),
           ])))),
       ]),
     );
