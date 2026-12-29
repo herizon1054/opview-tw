@@ -1,5 +1,5 @@
-// 實驗模式圖示：動態E2E模式-OSM判定要 comma 切實驗模式（E2E）時顯示在道路畫面上，交回 comma 判斷就消失。
-// 狀態看 UIState.e2eBadge（= osmE2E；實驗模式開關已取消，不再依開關顯示；2026-12-18），資料中斷時不顯示。
+// 實驗模式圖示：comma 的動態 E2E（OSM）正在切 E2E 時顯示在道路畫面上，結束就消失。
+// 狀態看 UIState.e2eBadge（= osmE2E，comma 送來；2026-12-29），資料中斷時不顯示。
 // 圖案（2026-11-12）：改用 openpilot HUD 的實驗模式圖示 selfdrive/assets/icons/experimental.png
 // （onroad/exp_button.py 的 _txt_exp；檔案 sha256 1e58deb1…，與分支 LFS 指標一致），
 // 畫法同 ExpButton：黑色半透明圓底（alpha 166）＋圖示（openpilot 按鈕 192 / 圖示 140 ≈ 0.73）。

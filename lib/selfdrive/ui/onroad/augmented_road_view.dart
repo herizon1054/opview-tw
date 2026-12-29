@@ -17,6 +17,7 @@ import 'tdx_marquee.dart';
 import 'freeway_info.dart';
 import 'stop_go_overlay.dart';
 import 'experimental_badge.dart';
+import 'osm_exp_badge.dart';
 import 'package:opview/services/stop_go_alerts.dart';
 import 'blindspot_glow.dart';
 import 'vehicle_details.dart';
@@ -738,8 +739,14 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
         // 上方警示列出現時一起往下讓位（2026-11-13：原本資訊框與起步提醒圈都貼右上角 12 dp，會疊在一起）
         final rightBelow = expShown ? expTop + expSize + 8 : null;
         final detailed = widget.settings?.layout == ViewerLayout.detailed;
-        final detailsTop = max(rightBelow ?? (stacked ? 12.0 : _rightTop), bannerOn ? bannerBottom + 6 : 0.0);
-        final stopGoMinTop = detailed ? detailsTop + VehicleDetails.height + 8 : (rightBelow ?? 0.0);
+        // comma 動態 E2E（OSM）的「號誌 / 85 m」等標籤（2026-12-29，comma 送來的資料）：直向左側中上，橫向接在實驗模式圖示下方。
+        // 橫向和車輛資訊框、起步提醒圈同一側 → 標籤出現時它們往下讓位
+        final osmTargets = widget.pip || _stale ? const <OsmTarget>[] : widget.uiState.osmTargets;
+        final osmScale = portrait ? 1.0 : (scale * 1.6).clamp(1.0, 1.4).toDouble();
+        final osmTop = portrait ? hudH * .35 + expSize / 2 + 8 : expTop + expSize + 8;
+        final osmBelow = osmTargets.isEmpty || portrait ? 0.0 : osmTop + OsmExpBadge.heightOf(osmScale, osmTargets.length) + 8;
+        final detailsTop = [rightBelow ?? (stacked ? 12.0 : _rightTop), bannerOn ? bannerBottom + 6 : 0.0, osmBelow].reduce(max);
+        final stopGoMinTop = detailed ? detailsTop + VehicleDetails.height + 8 : max(rightBelow ?? 0.0, osmBelow);
 
         // recompute transform only when inputs change
         final transform = _getTransform(screenW, screenH);
@@ -803,7 +810,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                             every: widget.settings?.hudEvery ?? 4,
                             invalidateKey: (screenW, screenH, _stale,
                               modern, widget.uiState.status,
-                              widget.uiState.e2eBadge, widget.uiState.alertSize,
+                              widget.uiState.e2eBadge, osmTargets.length, widget.uiState.alertSize,
                               widget.uiState.leadDistance != null, widget.settings?.layout,
                               widget.uiState.tdxNextSpeedDisplay, widget.uiState.tdxCongestion,
                               widget.uiState.tdxEnabled,
@@ -836,6 +843,9 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                         // 實驗模式圖示：道路畫面右上角（comma 實際在 E2E 才出現）
                         if (expShown)
                           Positioned(top: expTop, right: 12, child: ExperimentalBadge(size: expSize)),
+                        if (osmTargets.isNotEmpty)
+                          Positioned(top: osmTop, left: portrait ? 12 : null, right: portrait ? null : 12,
+                            child: OsmExpBadge(targets: osmTargets, scale: osmScale, alignEnd: !portrait)),
                       ],
                     ),
                   ),

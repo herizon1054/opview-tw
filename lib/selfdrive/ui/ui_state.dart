@@ -45,6 +45,9 @@ class VisionLead {
   const VisionLead(this.x, this.y, this.prob, {this.index = 0});
 }
 
+/// comma 動態 E2E（OSM）的一個前方目標。kind：signal / junction / rail / camera / curve；e2e = comma 正因為它切 E2E
+typedef OsmTarget = ({String kind, int distM, bool e2e});
+
 /// 雷達點（comma 端 webrtcd 附在 radarState 的 opviewTracks，v2.0.9）：
 /// d = 前方距離（m，同 dRel）、y = 橫向（m，**右正**；已把雷達 yRel 的左正取負號）、v = 相對速度（m/s）
 class RadarPoint {
@@ -152,9 +155,12 @@ class UIState extends ChangeNotifier {
   /// comma 的 selfdriveState 有沒有 experimentalMode 欄位（2026-12-05）：
   ///   null = 還沒收到 selfdriveState；false = 新版 upstream（已移除實驗模式，sptest2 等），預測線改照新版畫法。
   bool? selfdriveHasExperimentalField;
-  /// 右上角 E2E 符號。2026-12-29：手機不再控制 E2E，目前沒有來源、一律 false；
-  /// comma 端判斷的結果（longitudinalPlanExt.osmE2e.active）之後要顯示時寫這裡。
+  /// comma 動態 E2E（OSM）的前方目標與「正在切 E2E」（2026-12-29）：webrtcd 附在 selfdriveState 的 opviewOsm（5 Hz）。
+  /// 舊版 comma、其他分支不送 → 一直是空的。超過 osmTimeout 沒更新就清掉。
+  List<OsmTarget> osmTargets = const [];
   bool osmE2E = false;
+  static const osmTimeout = Duration(milliseconds: 1500);
+  DateTime? _osmAt;
   /// 右上角實驗模式符號要不要亮：只看 OSM 判定（comma 的實驗模式開關已取消，不再依開關顯示）
   bool get e2eBadge => osmE2E;
   /// comma 是否使用 openpilot 縱向控制；null = 不知道（當作有）。新版 upstream 有縱向控制時預測線一律畫加速度漸層，沒有時畫原廠綠色漸層。
@@ -607,6 +613,7 @@ class UIState extends ChangeNotifier {
     final p = data['personality'];
     personality = p is String ? p
         : p is int && p >= 0 && p < _personalityNames.length ? _personalityNames[p] : personality;
+    _applyOsm(data['opviewOsm']);
 
     // update engagement status
     started = true;
@@ -616,6 +623,25 @@ class UIState extends ChangeNotifier {
       status = enabled ? UIStatus.engaged : UIStatus.disengaged;
     }
     // no notify — picked up on next modelV2
+  }
+
+  void _applyOsm(dynamic osm) {
+    if (osm is Map) {
+      final items = osm['items'];
+      osmTargets = [
+        if (items is List)
+          for (final t in items)
+            if (t is List && t.length >= 3 && t[0] is String && t[1] is num && (t[1] as num).isFinite)
+              (kind: t[0] as String, distM: (t[1] as num).round(), e2e: t[2] == true),
+      ];
+      osmE2E = osm['e2e'] == true;
+      _osmAt = clock();
+    } else if (_osmAt != null && clock().difference(_osmAt!) > osmTimeout) {
+      // 換到沒有這個功能的 comma
+      osmTargets = const [];
+      osmE2E = false;
+      _osmAt = null;
+    }
   }
 
   void applyControlsState(Map<String, dynamic> data) {
