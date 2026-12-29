@@ -13,6 +13,7 @@ import 'package:opview/selfdrive/ui/onroad/augmented_road_view.dart';
 import 'package:opview/services/parked_car.dart';
 import 'package:opview/services/debug_link.dart';
 import 'package:opview/selfdrive/ui/home/home_page.dart';
+import 'package:opview/services/comma_assist.dart';
 import 'package:opview/services/connection_manager.dart';
 import 'package:opview/services/viewer_settings.dart';
 import 'package:opview/selfdrive/ui/ui_palette.dart';
@@ -227,6 +228,8 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     // 懸浮窗權限：一打開 App 就查（設定畫面顯示狀態用；之前只在需要顯示時才查，剛開 App 會誤報「尚未允許」）
     unawaited(FloatWindow.instance.refreshPermission());
     _connectionManager.start();
+    // comma 沒有網路或時鐘不準時，由手機補上時間與 GPS 星曆（2026-12-30）
+    CommaAssist.instance.start(() => _connectionManager.commaApiHost);
     // 前車起步 / 綠燈起步：聲音在直向、橫向都播放
     _stopGoSub = StopGoAlerts.instance.events.listen((k) {
       playStopGoSound(k, _settings.alertSound);
@@ -282,6 +285,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     system.stopListeningForPip();
     _settings.dispose();
     // async cleanup — best-effort, State.dispose() is sync
+    CommaAssist.instance.stop();
     _connectionManager.dispose();
     _uiState.dispose();
     super.dispose();
