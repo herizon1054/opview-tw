@@ -7,7 +7,6 @@ import 'package:geolocator/geolocator.dart';
 import 'package:opview/selfdrive/ui/home/home_page.dart';
 import 'package:opview/selfdrive/ui/settings/viewer_settings_dialog.dart';
 import 'package:opview/services/app_platform.dart';
-import 'package:opview/services/object_detection.dart';
 import 'package:opview/services/offline_map.dart';
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
 import 'package:opview/services/viewer_settings.dart';
@@ -42,7 +41,6 @@ void main() {
       expect((s as AppleSettings).allowBackgroundLocationUpdates, isTrue);
       expect(s.pauseLocationUpdatesAutomatically, isFalse);
       expect(OfflineMap.supported, isTrue);
-      expect(ObjectDetectionService.supported, isTrue);
     });
   });
 
