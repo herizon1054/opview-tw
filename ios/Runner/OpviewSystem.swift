@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreLocation
 import Flutter
 import UIKit
 
@@ -7,10 +8,12 @@ import UIKit
 // 和 Android 刻意不同的地方：
 //   ・語音用 iOS 內建的 AVSpeechSynthesizer（zh-TW），念之前不用預先合成；所以沒有 TDX 片段合成進度
 //   ・聲音跟著目前的輸出（喇叭 / 藍牙 / CarPlay）：iOS 的「播放」模式不能指定只走手機喇叭
-//   ・背景執行：iOS 沒有前景服務。離開 App 時播放無聲音訊，讓系統把 opview 當成播放中的 App，連線才不會被暫停
+//   ・背景執行：iOS 沒有前景服務。離開 App 後持續使用定位（路況提醒、記錄停車位置本來就要用），連線才不會被暫停。
+//     2026-12-29 之前是播無聲音訊；App Review Guidelines 2.5.4 只允許背景服務用在原本的用途，會被退件，所以改掉。
+//     提醒語音在背景播放要靠 UIBackgroundModes 的 audio
 //   ・亮度是整支手機的亮度：離開 App 時還原成原本的值
 //   ・LINE 通知、懸浮窗、子母畫面、安裝 APK 沒有對應做法，回傳 notImplemented（Dart 端已處理）
-final class OpviewSystem: NSObject, AVSpeechSynthesizerDelegate {
+final class OpviewSystem: NSObject, AVSpeechSynthesizerDelegate, CLLocationManagerDelegate {
   static let shared = OpviewSystem()
 
   private enum Speech { case alert, tdx, assistant }
@@ -25,7 +28,17 @@ final class OpviewSystem: NSObject, AVSpeechSynthesizerDelegate {
 
   // 背景執行
   private var keepAliveWanted = false
-  private var silence: AVAudioPlayer?
+  private var locating = false
+  private lazy var location: CLLocationManager = {
+    let m = CLLocationManager()
+    m.delegate = self
+    // 精確度太低或設了距離篩選時，iOS 16.4 起會把背景的 App 暫停
+    m.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
+    m.distanceFilter = kCLDistanceFilterNone
+    m.activityType = .automotiveNavigation
+    m.pausesLocationUpdatesAutomatically = false
+    return m
+  }()
 
   // 亮度
   private var wantedBrightness: CGFloat?
@@ -66,7 +79,12 @@ final class OpviewSystem: NSObject, AVSpeechSynthesizerDelegate {
       UIApplication.shared.open(url, options: [:]) { ok in result(ok) }
     case "setBackgroundKeepAlive":
       keepAliveWanted = (call.arguments as? Bool) ?? false
-      if !keepAliveWanted { stopSilence() }
+      if keepAliveWanted {
+        // 還沒問過：在前景先問，離開 App 時才來得及用
+        if location.authorizationStatus == .notDetermined { location.requestWhenInUseAuthorization() }
+      } else {
+        stopBackgroundLocation()
+      }
       result(true)
 
     // 聲音：先把音檔載入，觸發時直接播
@@ -147,11 +165,7 @@ final class OpviewSystem: NSObject, AVSpeechSynthesizerDelegate {
       guard let self = self, Date() >= self.duckUntil, !self.synth.isSpeaking,
         !OpviewAssistant.shared.isListening, !self.players.values.contains(where: { $0.isPlaying })
       else { return }
-      if self.silence?.isPlaying == true {
-        try? self.activate(duck: false)  // 背景執行中：工作階段要留著，只取消壓低
-      } else {
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-      }
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
   }
 
@@ -288,17 +302,17 @@ final class OpviewSystem: NSObject, AVSpeechSynthesizerDelegate {
   // MARK: - 背景執行
 
   @objc private func willResignActive() {
-    // 要在還在前景時開始播，進背景後才啟動會被系統拒絕
-    if keepAliveWanted { startSilence() }
+    // 要在還在前景時開始，「使用 App 期間」的權限才能延續到背景
+    if keepAliveWanted { startBackgroundLocation() }
   }
 
   @objc private func didEnterBackground() {
-    if keepAliveWanted { log("背景執行：\(silence?.isPlaying == true ? "保持連線中" : "無法保持連線，稍後會被系統暫停")") }
+    if keepAliveWanted { log("背景執行：\(locating ? "使用定位保持連線" : "沒有位置權限，稍後會中斷連線")") }
     if let o = originalBrightness { UIScreen.main.brightness = o }
   }
 
   @objc private func didBecomeActive() {
-    stopSilence()
+    stopBackgroundLocation()
     if let b = wantedBrightness { UIScreen.main.brightness = b }
   }
 
@@ -306,41 +320,38 @@ final class OpviewSystem: NSObject, AVSpeechSynthesizerDelegate {
     if let o = originalBrightness { UIScreen.main.brightness = o }
   }
 
-  private func startSilence() {
-    if silence?.isPlaying == true { return }
-    do {
-      try activate(duck: false)
-      if silence == nil {
-        silence = try AVAudioPlayer(data: OpviewSystem.wav([Int16](repeating: 0, count: 44100), rate: 44100))
-        silence?.numberOfLoops = -1
-      }
-      if silence?.play() != true { log("背景執行：無聲音訊播放失敗") }
-    } catch {
-      log("背景執行：音訊啟動失敗 \(error.localizedDescription)")
-    }
+  private func startBackgroundLocation() {
+    guard !locating else { return }
+    let s = location.authorizationStatus
+    guard s == .authorizedWhenInUse || s == .authorizedAlways else { return }
+    location.allowsBackgroundLocationUpdates = true
+    location.showsBackgroundLocationIndicator = true
+    location.startUpdatingLocation()
+    locating = true
   }
 
-  private func stopSilence() {
-    guard let s = silence, s.isPlaying else { return }
-    s.stop()
-    releaseDuck(after: 0.2)
+  private func stopBackgroundLocation() {
+    guard locating else { return }
+    location.stopUpdatingLocation()
+    location.allowsBackgroundLocationUpdates = false
+    locating = false
   }
 
-  /// 來電等中斷結束後接著保持連線
+  // 位置本身由 Dart（geolocator）取用；這裡只要保持定位進行中
+  func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {}
+
+  func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+    // 暫時定不到位（隧道、停車場）會繼續嘗試；權限被關掉才停
+    if (error as? CLError)?.code == .denied { stopBackgroundLocation() }
+  }
+
+  /// 來電等中斷：正在播的提醒音停掉，之後的提醒會重新啟動音訊
   @objc private func interrupted(_ n: Notification) {
-    guard let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-      AVAudioSession.InterruptionType(rawValue: raw) == .ended
-    else { return }
-    DispatchQueue.main.async {
-      if self.keepAliveWanted, UIApplication.shared.applicationState != .active { self.startSilence() }
-    }
+    DispatchQueue.main.async { self.duckUntil = .distantPast }
   }
 
   @objc private func mediaReset() {
-    DispatchQueue.main.async {
-      self.players.removeAll()
-      self.silence = nil
-    }
+    DispatchQueue.main.async { self.players.removeAll() }
   }
 
   // MARK: - 亮度

@@ -3,6 +3,8 @@
 #   build-android  建置 release APK，上傳到這次執行的 Artifacts（下載後解壓縮即可安裝）
 #   build-ios      勾選「只建置 iOS」或「同時建置 iOS」才跑（預設不勾）；產生沒有簽章的 IPA，上傳到 Artifacts。
 #                  macOS 每分鐘費用約是 Linux 的 10 倍，平常不要勾。安裝方式見 IOS_zh-TW.md（2026-12-29）
+#   testflight     勾選「上傳到 TestFlight」才跑：簽章後直接傳給 Apple，不經過 Artifacts。
+#                  要先有付費的 Apple 開發者帳號並設定 5 個項目，步驟見 TESTFLIGHT_zh-TW.md；沒設定會在 Linux 就停下來
 name: CI
 
 on:
@@ -10,6 +12,10 @@ on:
     inputs:
       ios_only:
         description: '只建置 iOS（不跑測試和 APK；macOS 每分鐘費用約 10 倍）'
+        type: boolean
+        default: false
+      testflight:
+        description: '上傳到 TestFlight（不跑測試和 APK；要先設定 Apple 金鑰）'
         type: boolean
         default: false
       ios:
@@ -28,7 +34,7 @@ env:
 jobs:
   test:
     name: 靜態分析與測試
-    if: ${{ !inputs.ios_only }}
+    if: ${{ !inputs.ios_only && !inputs.testflight }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -46,9 +52,12 @@ jobs:
       # expanded：失敗原因直接印在 log（預設的 GitHub 格式會把錯誤收在可展開的群組裡）
       - run: flutter test --exclude-tags golden --reporter expanded
 
+      # TestFlight 版（不送 OSM 指令給車子）的編譯參數
+      - run: flutter test test/osm_notice_test.dart --dart-define=OPVIEW_OSM_CONTROL=false --reporter expanded
+
   build-android:
     name: 建置 Android APK
-    if: ${{ !inputs.ios_only }}
+    if: ${{ !inputs.ios_only && !inputs.testflight }}
     runs-on: ubuntu-latest
     env:
       # 選用：設定這 4 個 repository secrets 後，每次建置都用同一把金鑰簽章，可直接覆蓋安裝舊版
@@ -134,3 +143,52 @@ jobs:
         if: failure() && steps.upload.outcome == 'failure'
         run: |
           echo "- **IPA 已經編好，但沒有上傳成功。** 最常見的原因是 GitHub 帳號的 Artifacts 存放額度用完；額度在每個計費週期開始時歸零，之後再執行一次即可" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  testflight-check:
+    name: 檢查 TestFlight 設定
+    if: ${{ inputs.testflight }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 scripts/asc_check.py
+
+  testflight:
+    name: 簽章並上傳 TestFlight
+    needs: testflight-check
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      # 選用：設成 true 時 TestFlight 版也會送 OSM 指令給車子（退件風險高，見 TESTFLIGHT_zh-TW.md）
+      OPVIEW_OSM_CONTROL: ${{ vars.IOS_OSM_CONTROL || 'false' }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - run: flutter config --no-enable-swift-package-manager
+
+      - run: flutter pub get
+
+      - name: 封裝
+        run: bash scripts/ci_testflight.sh archive
+
+      # 金鑰只給這一步
+      - name: 簽章並上傳
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: bash scripts/ci_testflight.sh upload

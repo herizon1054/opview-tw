@@ -7,6 +7,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:opview/selfdrive/ui/home/home_page.dart';
 import 'package:opview/selfdrive/ui/settings/viewer_settings_dialog.dart';
 import 'package:opview/services/app_platform.dart';
+import 'package:opview/services/assistant/gemini_config.dart';
 import 'package:opview/services/offline_map.dart';
 import 'package:opview/services/tdx/tdx_traffic_service.dart';
 import 'package:opview/services/viewer_settings.dart';
@@ -94,6 +95,32 @@ void main() {
     expect(find.text('進入 opview'), findsOneWidget);
     expect(find.text('離開程式'), findsNothing);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    settings.dispose();
+  }));
+
+  testWidgets('iOS: assistant asks for consent first; privacy note is reachable', (tester) => onIos(() async {
+    final settings = await open(tester, page: SettingsPage.assistant);
+    await tester.tap(find.text('Gemini 語音助理'));
+    await tester.pumpAndSettle();
+    expect(find.text('開啟語音助理前'), findsOneWidget);
+    await tester.tap(find.text('不開啟'));
+    await tester.pumpAndSettle();
+    expect(GeminiConfig.instance.enabled, isFalse);
+    await tester.tap(find.text('Gemini 語音助理'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('同意並開啟'));
+    await tester.pumpAndSettle();
+    expect(GeminiConfig.instance.enabled, isTrue);
+    GeminiConfig.instance.setEnabled(false);
+
+    await open(tester, page: SettingsPage.tools, use: settings);
+    await tester.scrollUntilVisible(find.text('示範畫面'), 200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(find.text('隱私說明'));
+    await tester.pump();
+    await tester.tap(find.text('隱私說明'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('不追蹤使用者'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     settings.dispose();
   }));

@@ -149,6 +149,7 @@ import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 
+import 'package:opview/services/app_platform.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/services/comma_models_api.dart' show commaSettingsPort;
 import 'package:opview/services/detector_perf.dart' show detectorModelLabel;
@@ -1645,7 +1646,11 @@ class OsmExpService {
     final host = _host;
     final now = DateTime.now();
     String? result;
-    if (host == null || host.isEmpty) {
+    if (!osmControlAllowed) {
+      // TestFlight 版：不送指令（commaOk = false → 不顯示 E2E 圖示）
+      _commaStatus = '';
+      _commaOk = false;
+    } else if (host == null || host.isEmpty) {
       _commaStatus = '找不到 comma 的 IP';
       _commaOk = false;
     } else if (_skipUntil != null && now.isBefore(_skipUntil!)) {
@@ -2003,10 +2008,10 @@ class OsmExpService {
             : d == null ? (!_sigMode.enabled ? '路口號誌切換關閉${roadName.isEmpty ? '' : '（$roadName）'}'
                 : '前方 ${OsmRoads.maxAheadM.round()} m 內沒有${_sigMode.allJunctions ? '號誌或路口' : '號誌'}${roadName.isEmpty ? '' : '（$roadName）'}')
             : '前方${target?.kind == roadKindJunction ? '路口' : target?.kind == roadKindRail ? '平交道' : '號誌'} ${d.round()} m'
-              '${_lastCmd == 'blended' ? '｜E2E' : ''}'
+              '${osmControlAllowed && _lastCmd == 'blended' ? '｜E2E' : ''}'
               '${_commaOk == true ? '｜comma 已收到' : ''}')
         + (_spd != null && _spdD != null && _spdD! <= OsmCameras.searchM
-            ? '｜測速 ${_spd!.limitKph} 前方 ${_spdD!.round()} m${_spdDecider.active ? _spdTest ? '（僅語音）' : '（E2E）' : ''}' : '')
+            ? '｜測速 ${_spd!.limitKph} 前方 ${_spdD!.round()} m${_spdDecider.active ? _spdTest || !osmControlAllowed ? '（僅語音）' : '（E2E）' : ''}' : '')
         + (_stacked ? '｜上下重疊' : _heightPicked ? '｜高度判斷${_roads != null && _match != null && _roads!.level(_match!.way) > 0 ? '高架' : '平面'}'
             : _adjacent > 0 ? '｜相鄰平行道路' : '')
         + (wantsCamera ? '｜相機${_cameraNote()}' : '')

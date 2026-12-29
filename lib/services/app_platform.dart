@@ -11,6 +11,11 @@ import 'package:path_provider/path_provider.dart';
 
 bool get isIosApp => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
+/// OSM 判定可不可以送指令給 comma（2026-12-29）。預設可以，Android 與自己安裝的 IPA 都不變。
+/// TestFlight 版用 --dart-define=OPVIEW_OSM_CONTROL=false 編譯：只顯示距離、播測速語音，不送任何指令。
+/// 原因：App Review Guidelines 5.1.5 不允許用手機定位自動控制車輛。
+const osmControlAllowed = bool.fromEnvironment('OPVIEW_OSM_CONTROL', defaultValue: true);
+
 /// 使用者看得到的 App 檔案目錄（OSM 資料、判定記錄、重播檔）。
 /// Android：Android/data/org.dragonpilot.opview/files；iOS：「檔案」App → 我的 iPhone → opview
 Future<Directory?> appFilesDirectory() =>

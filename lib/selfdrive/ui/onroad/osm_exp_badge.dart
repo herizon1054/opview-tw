@@ -11,6 +11,7 @@
 //   橘色外框只加在「這次要 E2E 的那一個」（號誌 / 測速 / 彎道），原本號誌標籤是只要在 E2E 就加框。
 //   直向在道路畫面左側中上、橫向在實驗模式圖示下方（位置照舊），多個標籤由上往下：號誌、測速、彎道。
 import 'package:flutter/material.dart';
+import 'package:opview/services/app_platform.dart';
 import 'package:opview/services/osm/osm_exp_service.dart';
 
 class OsmExpBadge extends StatelessWidget {
@@ -60,7 +61,7 @@ class OsmExpBadge extends StatelessWidget {
 /// 左側標籤：(種類, 距離, 是否加橘框)（由上往下：號誌、測速、彎道），測試用
 List<(String, String, bool)> osmExpBadgeLabels(OsmExpState s) {
   final out = <(String, String, bool)>[];
-  final e2e = s.mode == 'blended';
+  final e2e = osmControlAllowed && s.mode == 'blended';
   final d = s.sigM;
   if (d != null && d >= -20) {
     final name = s.kind == 'junction' ? '路口' : s.kind == 'rail' ? '平交道' : '號誌';
