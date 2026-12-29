@@ -34,7 +34,7 @@ env:
 jobs:
   test:
     name: 靜態分析與測試
-    if: ${{ !inputs.ios_only }}
+    if: ${{ !inputs.ios_only && !inputs.testflight }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -57,7 +57,7 @@ jobs:
 
   build-android:
     name: 建置 Android APK
-    if: ${{ !inputs.ios_only }}
+    if: ${{ !inputs.ios_only && !inputs.testflight }}
     runs-on: ubuntu-latest
     env:
       # 選用：設定這 4 個 repository secrets 後，每次建置都用同一把金鑰簽章，可直接覆蓋安裝舊版
@@ -157,7 +157,7 @@ jobs:
       IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
     steps:
       - uses: actions/checkout@v6
-      - run: python3 scripts/asc_check.py || echo '（測試：沒有設定時應該停在這裡）'
+      - run: python3 scripts/asc_check.py
 
   testflight:
     name: 簽章並上傳 TestFlight
@@ -165,7 +165,8 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 60
     env:
-      IOS_BUNDLE_ID: com.example.opviewtest
+      IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       # 選用：設成 true 時 TestFlight 版也會送 OSM 指令給車子（退件風險高，見 TESTFLIGHT_zh-TW.md）
       OPVIEW_OSM_CONTROL: ${{ vars.IOS_OSM_CONTROL || 'false' }}
     steps:
@@ -184,21 +185,10 @@ jobs:
       - name: 封裝
         run: bash scripts/ci_testflight.sh archive
 
-      - name: 檢查封裝內容（暫時）
-        run: |
-          app=build/ios/testflight/Runner.xcarchive/Products/Applications/Runner.app
-          plutil -p build/ios/testflight/Runner.xcarchive/Info.plist
-          echo "== privacy manifests"; find "$app" -name '*.xcprivacy'
-          echo "== signature"; codesign -dvv "$app" 2>&1 | head -12; codesign -d --entitlements - "$app" 2>&1 | head -20
-          echo "== command string (應該沒有)"; grep -c 'opview/exp_command' "$app/Frameworks/App.framework/App" || true
-          echo "== required reason APIs without manifest"
-          for b in "$app/Runner" "$app"/Frameworks/*.framework; do
-            bin="$b"; [ -d "$b" ] && bin="$b/$(basename "$b" .framework)"
-            m=no; [ -d "$b" ] && [ -n "$(find "$b" -name '*.xcprivacy')" ] && m=yes
-            s=$( (nm -u "$bin" 2>/dev/null; strings - "$bin" 2>/dev/null | grep -E '^(systemUptime|NSURLVolumeAvailableCapacity.*|volumeAvailableCapacity.*)$') | grep -oE '_(stat|fstat|lstat|fstatat|getattrlist|statfs|statvfs|fstatfs|fstatvfs|mach_absolute_time)$|_OBJC_CLASS_\$_NSUserDefaults|systemUptime|NSURL(CreationDate|ContentModificationDate)Key|_NSFile(CreationDate|ModificationDate|SystemFreeSize)|[vV]olumeAvailable.*' | sort -u | tr '\n' ' ')
-            echo "$(basename "$b") manifest=$m : $s"
-          done
-          echo "== purpose APIs"
-          for b in "$app/Runner" "$app"/Frameworks/*.framework; do bin="$b"; [ -d "$b" ] && bin="$b/$(basename "$b" .framework)"; echo "$(basename "$b"): $( (nm -u "$bin"; strings - "$bin") 2>/dev/null | grep -oE 'AVCaptureDevice$|requestAlwaysAuthorization|CBCentralManager$|CNContactStore$|ATTrackingManager$|EKEventStore$|LAContext$|CMMotionActivityManager$|MPMediaLibrary$|SRSensorReader$|INPreferences$' | sort -u | tr '\n' ' ')"; done
-          echo "== min os"; for f in "$app"/Frameworks/*.framework; do echo "$(basename "$f") $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$f/Info.plist") $(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$f/Info.plist" 2>/dev/null)"; done
-          ls build/ios/testflight/Runner.xcarchive/dSYMs
+      # 金鑰只給這一步
+      - name: 簽章並上傳
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: bash scripts/ci_testflight.sh upload
