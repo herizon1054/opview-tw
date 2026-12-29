@@ -937,14 +937,12 @@ final _aboutTaps = TripleTap();
 /// 分組標題（子頁裡的小標題）
 class _Section extends StatelessWidget {
   final String title;
-  /// null = 跟隨介面配色
-  final Color? color;
-  const _Section(this.title, {this.color});
+  const _Section(this.title);
   @override
   Widget build(BuildContext context) {
     // 簡約樣式：原本的小標題＋右側橫線
     if (OpStyle.isSimple) {
-      final c = color ?? Theme.of(context).colorScheme.primary;
+      final c = Theme.of(context).colorScheme.primary;
       return Padding(
         padding: const EdgeInsets.fromLTRB(4, 16, 4, 6),
         // 英文標題較長：放不下就換行，右側橫線至少留 16
@@ -956,7 +954,7 @@ class _Section extends StatelessWidget {
         ])),
       );
     }
-    final c = color ?? OpLook.of(UiPalette.current).statusDot;
+    final c = OpLook.of(UiPalette.current).statusDot;
     // 質感樣式（2026-12-13 跟主畫面一致）：小標題放在面板上方，字距拉開，不再畫橫線
     return Padding(
       padding: const EdgeInsets.fromLTRB(6, 18, 0, 8),
