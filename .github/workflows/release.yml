@@ -77,7 +77,10 @@ jobs:
         id: changelog
         run: |
           prev_tag=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || echo "")
-          if [ -n "$prev_tag" ]; then
+          # 有 release_notes/<標籤>.md 就用整理過的說明，沒有才列出 commit 標題（2026-12-31）
+          if [ -s "release_notes/${TAG}.md" ]; then
+            log=$(cat "release_notes/${TAG}.md")
+          elif [ -n "$prev_tag" ]; then
             log=$(git log --pretty=format:'- %s' "${prev_tag}..${TAG}^")
           else
             log="- Initial release"
