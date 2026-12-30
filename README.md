@@ -6,7 +6,7 @@
 
 **繁體中文** | [English（原版說明）](README_en.md)
 
-目前版本：**v2.1.3**（[更新內容](#更新紀錄)）
+目前版本：**v2.1**（[更新內容](#更新紀錄)）
 
 opview 在手機上即時顯示 [openpilot](https://github.com/commaai/openpilot) 的行車畫面，包括道路影像、預測路徑、車道線、前車和警示，並加上儀表介面與台灣用路資訊。
 
@@ -408,6 +408,9 @@ scripts/release.sh 0.3.0      # 指定版本
 | sunnypilot `e2e_alerts_helper.py`、`circular_alerts.py` | 前車起步、綠燈起步偵測與停等計時 |
 
 ## 更新紀錄
+
+### v2.1（2026-12-31）
+- 版本號改為 v2.1（versionCode 222；高於 v2.1.3 的 221，可直接覆蓋安裝）。
 
 ### v2.1.3（2026-12-14）
 - 版本號更新為 v2.1.3（versionCode 221）。
